@@ -21,6 +21,8 @@ _K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW = 1 << 3
 _K_CF_NUMBER_SINT32 = 3
 _K_CF_STRING_ENCODING_UTF8 = 0x08000100
 _K_CG_HID_EVENT_TAP = 0
+_K_CG_EVENT_SOURCE_STATE_HID_SYSTEM = 1
+_K_CG_MOUSE_EVENT_CLICK_STATE = 1
 _NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS = 1 << 1
 # (down event, up event, CGMouseButton) per MaaNikki button id (0 left, 1 right, 2 middle, 3/4 side)
 _MOUSE_EVENTS = {0: (1, 2, 0), 1: (3, 4, 1), 2: (25, 26, 2), 3: (25, 26, 3), 4: (25, 26, 4)}
@@ -47,6 +49,9 @@ def _libs():
     cg.CGEventCreateMouseEvent.restype = vp
     cg.CGEventCreateMouseEvent.argtypes = [vp, ctypes.c_uint32, _CGPoint, ctypes.c_uint32]
     cg.CGEventPost.argtypes = [ctypes.c_uint32, vp]
+    cg.CGEventSourceCreate.restype = vp
+    cg.CGEventSourceCreate.argtypes = [ctypes.c_int32]
+    cg.CGEventSetIntegerValueField.argtypes = [vp, ctypes.c_uint32, ctypes.c_int64]
     cf.CFRelease.argtypes = [vp]
     cf.CFArrayGetCount.restype = ctypes.c_long
     cf.CFArrayGetCount.argtypes = [vp]
@@ -216,9 +221,15 @@ def mouse_button(button: int, *, down: bool) -> bool:
         return False
     at = cg.CGEventGetLocation(probe)
     cf.CFRelease(probe)
-    event = cg.CGEventCreateMouseEvent(None, down_type if down else up_type, at, cg_button)
+    # Shape it like a hardware click (HID source, click state 1): with the defaults
+    # (null source, click state 0) the game's list tabs ignore the click.
+    source = cg.CGEventSourceCreate(_K_CG_EVENT_SOURCE_STATE_HID_SYSTEM)
+    event = cg.CGEventCreateMouseEvent(source, down_type if down else up_type, at, cg_button)
+    if source:
+        cf.CFRelease(source)
     if not event:
         return False
+    cg.CGEventSetIntegerValueField(event, _K_CG_MOUSE_EVENT_CLICK_STATE, 1)
     cg.CGEventPost(_K_CG_HID_EVENT_TAP, event)
     cf.CFRelease(event)
     return True

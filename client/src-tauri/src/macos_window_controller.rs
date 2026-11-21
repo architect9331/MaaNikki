@@ -210,10 +210,18 @@ impl CustomControllerCallback for MacWindowController {
         self.touch_up(0)
     }
 
-    fn touch_down(&self, contact: i32, x: i32, y: i32, pressure: i32) -> bool {
+    /// Mouse buttons are posted here, not by the inner controller: its events carry
+    /// click state 0 and a null event source, which the game's list tabs (e.g. the shop's
+    /// 甄选礼包) ignore, and its touch_up warps the cursor back afterwards. The inner
+    /// controller still positions the pointer (its window-offset mapping is correct).
+    fn touch_down(&self, contact: i32, x: i32, y: i32, _pressure: i32) -> bool {
         self.wake_if_needed();
         let (ix, iy) = self.map(x, y);
-        self.wait_ok(self.inner.post_touch_down(contact, ix, iy, pressure))
+        if !self.wait_ok(self.inner.post_touch_move(contact, ix, iy, 0)) {
+            return false;
+        }
+        sleep(Duration::from_millis(16));
+        mac::post_mouse_button(contact, true)
     }
 
     fn touch_move(&self, contact: i32, x: i32, y: i32, pressure: i32) -> bool {
@@ -222,7 +230,7 @@ impl CustomControllerCallback for MacWindowController {
     }
 
     fn touch_up(&self, contact: i32) -> bool {
-        self.wait_ok(self.inner.post_touch_up(contact))
+        mac::post_mouse_button(contact, false)
     }
 
     fn click_key(&self, keycode: i32) -> bool {
@@ -254,9 +262,15 @@ impl CustomControllerCallback for MacWindowController {
     }
 
     fn scroll(&self, dx: i32, dy: i32) -> bool {
-        // The pointer was already moved (pipeline Scroll moves to the target first).
+        // The pointer is already over the target (pipeline Scroll moves there first).
+        // Don't forward to `inner.post_scroll`: the inner controller's agent first moves
+        // the pointer to its default target (0, 0), i.e. the title bar, so lists never
+        // receive the wheel. Post the wheel event at the current pointer position instead,
+        // in pixel units like MaaFramework's GlobalEventInput.
         self.wake_if_needed();
-        self.wait_ok(self.inner.post_scroll(dx, dy))
+        // Let the game register the hover from the preceding pointer move first.
+        sleep(Duration::from_millis(100));
+        mac::post_scroll_wheel(dx, dy)
     }
 
     fn relative_move(&self, dx: i32, dy: i32) -> bool {
@@ -460,6 +474,16 @@ mod mac {
         fn CGEventCreateMouseEvent(source: Ref, kind: u32, at: CGPoint, button: u32) -> Ref;
         fn CGEventSetIntegerValueField(event: Ref, field: u32, value: i64);
         fn CGEventPost(tap: u32, event: Ref);
+        fn CGEventSetLocation(event: Ref, at: CGPoint);
+        fn CGEventSourceCreate(state: i32) -> Ref;
+        fn CGEventCreateScrollWheelEvent2(
+            source: Ref,
+            units: u32,
+            wheel_count: u32,
+            wheel1: i32,
+            wheel2: i32,
+            wheel3: i32,
+        ) -> Ref;
         fn CGWindowListCopyWindowInfo(option: u32, window: u32) -> Ref;
         static kCGWindowOwnerPID: Ref;
     }
@@ -511,6 +535,109 @@ mod mac {
             CGEventPost(K_CG_HID_EVENT_TAP, event);
             CFRelease(event);
             true
+        }
+    }
+
+    const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
+    const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM: i32 = 1;
+    const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
+
+    /// Press or release a mouse button at the current pointer position, shaped like a
+    /// hardware click (HID event source, click state 1). Contact: 0 left, 1 right, 2 middle.
+    pub fn post_mouse_button(contact: i32, down: bool) -> bool {
+        // (down event, up event, CGMouseButton)
+        let (down_kind, up_kind, button) = match contact {
+            0 => (1, 2, 0),
+            1 => (3, 4, 1),
+            2 => (25, 26, 2),
+            _ => return false,
+        };
+        unsafe {
+            let probe = CGEventCreate(std::ptr::null());
+            if probe.is_null() {
+                return false;
+            }
+            let at = CGEventGetLocation(probe);
+            CFRelease(probe);
+            let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM);
+            let event = CGEventCreateMouseEvent(source, if down { down_kind } else { up_kind }, at, button);
+            if !source.is_null() {
+                CFRelease(source);
+            }
+            if event.is_null() {
+                return false;
+            }
+            CGEventSetIntegerValueField(event, K_CG_MOUSE_EVENT_CLICK_STATE, 1);
+            CGEventPost(K_CG_HID_EVENT_TAP, event);
+            CFRelease(event);
+            true
+        }
+    }
+
+    const K_CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS: u32 = 88;
+    const K_CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE: u32 = 99;
+    const PHASE_BEGAN: i64 = 1;
+    const PHASE_CHANGED: i64 = 2;
+    const PHASE_ENDED: i64 = 4;
+
+    /// Scroll at the current pointer position like a trackpad swipe: continuous pixel
+    /// deltas with began / changed / ended phases. `dy > 0` scrolls up; `dx > 0` right
+    /// (CGEvent's horizontal wheel is the other way round, hence `-dx`).
+    ///
+    /// Plain (phase-less) wheel events are unreliable in the game's scroll lists: sometimes
+    /// nothing moves, sometimes only the rendering moves while hit-testing keeps the old
+    /// offset, so a following click lands on a different tab. Phased events behave like
+    /// the real trackpad.
+    pub fn post_scroll_wheel(dx: i32, dy: i32) -> bool {
+        let largest = dx.abs().max(dy.abs());
+        if largest == 0 {
+            return true;
+        }
+        let steps = (largest / 30).clamp(4, 40);
+        unsafe {
+            let probe = CGEventCreate(std::ptr::null());
+            if probe.is_null() {
+                return false;
+            }
+            let at = CGEventGetLocation(probe);
+            CFRelease(probe);
+            let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM);
+            let mut sent = (0, 0);
+            let mut ok = true;
+            for i in 0..=steps {
+                // Spread the delta over `steps` events so the totals add up exactly.
+                let (phase, step) = if i == steps {
+                    (PHASE_ENDED, (0, 0))
+                } else {
+                    let tx = dx * (i + 1) / steps;
+                    let ty = dy * (i + 1) / steps;
+                    let step = (tx - sent.0, ty - sent.1);
+                    sent = (tx, ty);
+                    (if i == 0 { PHASE_BEGAN } else { PHASE_CHANGED }, step)
+                };
+                let event = CGEventCreateScrollWheelEvent2(
+                    source,
+                    K_CG_SCROLL_EVENT_UNIT_PIXEL,
+                    2,
+                    step.1,
+                    -step.0,
+                    0,
+                );
+                if event.is_null() {
+                    ok = false;
+                    break;
+                }
+                CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS, 1);
+                CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE, phase);
+                CGEventSetLocation(event, at);
+                CGEventPost(K_CG_HID_EVENT_TAP, event);
+                CFRelease(event);
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+            if !source.is_null() {
+                CFRelease(source);
+            }
+            ok
         }
     }
 
