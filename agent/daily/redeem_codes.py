@@ -5,7 +5,10 @@ import ctypes
 from ctypes import wintypes
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
+import subprocess
+import sys
 from task_control import TaskStopped, task_time as time
 import urllib.error
 import urllib.request
@@ -260,7 +263,21 @@ def _open_clipboard(user32) -> bool:
     return False
 
 
+def _mac_clipboard(*cmd: str, text: str | None = None) -> subprocess.CompletedProcess | None:
+    """pbcopy/pbpaste with UTF-8 (LANG makes them treat the bytes as UTF-8)."""
+    try:
+        return subprocess.run(list(cmd), input=None if text is None else text.encode("utf-8"),
+                              capture_output=True, timeout=3, env={**os.environ, "LANG": "en_US.UTF-8"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def get_clipboard_text() -> tuple[bool, str]:
+    if sys.platform == "darwin":
+        result = _mac_clipboard("pbpaste")
+        if result is None or result.returncode != 0 or not result.stdout:
+            return False, ""
+        return True, result.stdout.decode("utf-8", "replace")
     user32, kernel32 = _setup_win32_clipboard()
     if not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
         return False, ""
@@ -282,6 +299,9 @@ def get_clipboard_text() -> tuple[bool, str]:
 
 
 def set_clipboard_text(text: str) -> bool:
+    if sys.platform == "darwin":
+        result = _mac_clipboard("pbcopy", text=str(text))
+        return result is not None and result.returncode == 0
     user32, kernel32 = _setup_win32_clipboard()
     encoded = (str(text) + "\0").encode("utf-16-le")
     hmem = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(encoded))

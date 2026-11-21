@@ -333,6 +333,8 @@ def navigation_route(model):
 
 class TestInputs(ForegroundInput):
     def focus_details(self):
+        if self.mac is not None:
+            return super().focus_details()
         hwnd = self.user32.GetForegroundWindow()
         text = ctypes.create_unicode_buffer(1024)
         if hwnd:
