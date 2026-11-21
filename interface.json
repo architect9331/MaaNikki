@@ -39,6 +39,19 @@
         "mouse": "Seize",
         "keyboard": "Seize"
       }
+    },
+    {
+      "name": "nikki_macos",
+      "label": "无限暖暖（macOS）",
+      "description": "连接 App Store 版无限暖暖窗口。推荐窗口模式、窗口分辨率 2560×1440（Retina 下即 1280×720 点）；游戏需在前台。",
+      "type": "MacOS",
+      "permission_required": true,
+      "display_short_side": 720,
+      "macos": {
+        "title_regex": "^\\s*(Infinity\\s*Nikki|无限暖暖|無限暖暖)\\s*$",
+        "screencap": "ScreenCaptureKit",
+        "input": "GlobalEvent"
+      }
     }
   ],
   "resource": [

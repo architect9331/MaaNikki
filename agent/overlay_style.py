@@ -17,7 +17,10 @@ import numpy as np
 ROOT_DIR = Path(__file__).resolve().parents[1]
 MXU_CONFIG_FILE = ROOT_DIR / "config/mxu-MaaNikki.json"
 FONT_FAMILY = "Microsoft YaHei"
-PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+# Win32 window procedure type. The overlays that use it only run on Windows; elsewhere a
+# plain pointer keeps the structure definitions below importable.
+PROC = (ctypes.WINFUNCTYPE(ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+        if hasattr(ctypes, "WINFUNCTYPE") else ctypes.c_void_p)
 
 MODE_THEMES = {
     "light": {

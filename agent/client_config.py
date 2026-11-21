@@ -57,6 +57,10 @@ def active_controller(root: Path) -> dict | None:
 
 
 def supports_foreground_inputs(controller):
+    if isinstance(controller, dict) and controller.get("type") == "MacOS":
+        # GlobalEvent posts real HID events to the frontmost game, like Win32 Seize.
+        macos = controller.get("macos")
+        return isinstance(macos, dict) and macos.get("input", "GlobalEvent") == "GlobalEvent"
     if not isinstance(controller, dict) or controller.get("type") != "Win32":
         return False
     win32 = controller.get("win32")

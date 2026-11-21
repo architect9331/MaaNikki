@@ -1,4 +1,6 @@
 pub mod commands;
+#[cfg(target_os = "macos")]
+pub mod macos_window_controller;
 pub mod mouse_guard;
 mod mxu_actions;
 pub mod screenshot_service;

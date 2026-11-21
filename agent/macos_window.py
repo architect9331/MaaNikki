@@ -1,0 +1,255 @@
+"""macOS game-window helpers for the input adapters (ctypes only, no PyObjC).
+
+Covers what ForegroundInput does with user32 on Windows: is the connected window still
+there, is it minimized, is the game the frontmost app, bring it to the front, and press
+or release a mouse button where the pointer already is (scene buttons must not move the
+cursor, otherwise the camera turns).
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+from functools import lru_cache
+import sys
+
+
+class _CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+_K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW = 1 << 3
+_K_CF_NUMBER_SINT32 = 3
+_K_CF_STRING_ENCODING_UTF8 = 0x08000100
+_K_CG_HID_EVENT_TAP = 0
+_NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS = 1 << 1
+# (down event, up event, CGMouseButton) per MaaNikki button id (0 left, 1 right, 2 middle, 3/4 side)
+_MOUSE_EVENTS = {0: (1, 2, 0), 1: (3, 4, 1), 2: (25, 26, 2), 3: (25, 26, 3), 4: (25, 26, 4)}
+
+
+@lru_cache(maxsize=1)
+def _libs():
+    if sys.platform != "darwin":
+        raise OSError("macOS only")
+    cg = ctypes.CDLL(ctypes.util.find_library("CoreGraphics")
+                     or "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation")
+                     or "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+    objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+
+    vp = ctypes.c_void_p
+    cg.CGWindowListCopyWindowInfo.restype = vp
+    cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    cg.CGEventCreate.restype = vp
+    cg.CGEventCreate.argtypes = [vp]
+    cg.CGEventGetLocation.restype = _CGPoint
+    cg.CGEventGetLocation.argtypes = [vp]
+    cg.CGEventCreateMouseEvent.restype = vp
+    cg.CGEventCreateMouseEvent.argtypes = [vp, ctypes.c_uint32, _CGPoint, ctypes.c_uint32]
+    cg.CGEventPost.argtypes = [ctypes.c_uint32, vp]
+    cf.CFRelease.argtypes = [vp]
+    cf.CFArrayGetCount.restype = ctypes.c_long
+    cf.CFArrayGetCount.argtypes = [vp]
+    cf.CFArrayGetValueAtIndex.restype = vp
+    cf.CFArrayGetValueAtIndex.argtypes = [vp, ctypes.c_long]
+    cf.CFDictionaryGetValue.restype = vp
+    cf.CFDictionaryGetValue.argtypes = [vp, vp]
+    cf.CFNumberGetValue.restype = ctypes.c_bool
+    cf.CFNumberGetValue.argtypes = [vp, ctypes.c_long, vp]
+    cf.CFBooleanGetValue.restype = ctypes.c_bool
+    cf.CFBooleanGetValue.argtypes = [vp]
+    cf.CFStringCreateWithCString.restype = vp
+    cf.CFStringCreateWithCString.argtypes = [vp, ctypes.c_char_p, ctypes.c_uint32]
+    objc.objc_getClass.restype = vp
+    objc.objc_getClass.argtypes = [ctypes.c_char_p]
+    objc.sel_registerName.restype = vp
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    objc.objc_autoreleasePoolPush.restype = vp
+    objc.objc_autoreleasePoolPop.argtypes = [vp]
+    return cg, cf, objc
+
+
+def _cfstr(text: str):
+    _, cf, _ = _libs()
+    return cf.CFStringCreateWithCString(None, text.encode(), _K_CF_STRING_ENCODING_UTF8)
+
+
+def _msg(restype, *argtypes):
+    """Typed objc_msgSend (arm64 needs the exact signature)."""
+    _, _, objc = _libs()
+    send = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+    return ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(send)
+
+
+def _sel(name: str):
+    _, _, objc = _libs()
+    return objc.sel_registerName(name.encode())
+
+
+def window_info(window_id: int) -> dict | None:
+    """Owner pid and on-screen flag of a window, or None if it no longer exists."""
+    cg, cf, _ = _libs()
+    array = cg.CGWindowListCopyWindowInfo(_K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, int(window_id))
+    if not array:
+        return None
+    try:
+        if cf.CFArrayGetCount(array) < 1:
+            return None
+        info = cf.CFArrayGetValueAtIndex(array, 0)
+        pid = ctypes.c_int32(0)
+        key_pid, key_onscreen = _cfstr("kCGWindowOwnerPID"), _cfstr("kCGWindowIsOnscreen")
+        try:
+            number = cf.CFDictionaryGetValue(info, key_pid)
+            if not number or not cf.CFNumberGetValue(number, _K_CF_NUMBER_SINT32, ctypes.byref(pid)):
+                return None
+            onscreen_ref = cf.CFDictionaryGetValue(info, key_onscreen)
+            onscreen = bool(onscreen_ref and cf.CFBooleanGetValue(onscreen_ref))
+        finally:
+            cf.CFRelease(key_pid)
+            cf.CFRelease(key_onscreen)
+        return {"pid": int(pid.value), "onscreen": onscreen}
+    finally:
+        cf.CFRelease(array)
+
+
+_K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY = 1 << 0
+_K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS = 1 << 4
+
+
+def frontmost_pid() -> int | None:
+    """Owner pid of the frontmost normal (layer 0) window.
+
+    Not NSWorkspace.frontmostApplication: that property is updated through the main run
+    loop, which the agent process never runs, so it keeps returning its first value.
+    The on-screen window list is ordered front to back and is always current.
+    """
+    cg, cf, _ = _libs()
+    array = cg.CGWindowListCopyWindowInfo(
+        _K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | _K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, 0)
+    if not array:
+        return None
+    key_layer, key_pid = _cfstr("kCGWindowLayer"), _cfstr("kCGWindowOwnerPID")
+    try:
+        for i in range(cf.CFArrayGetCount(array)):
+            info = cf.CFArrayGetValueAtIndex(array, i)
+            layer, pid = ctypes.c_int32(-1), ctypes.c_int32(0)
+            layer_ref = cf.CFDictionaryGetValue(info, key_layer)
+            pid_ref = cf.CFDictionaryGetValue(info, key_pid)
+            if (layer_ref and pid_ref
+                    and cf.CFNumberGetValue(layer_ref, _K_CF_NUMBER_SINT32, ctypes.byref(layer))
+                    and layer.value == 0
+                    and cf.CFNumberGetValue(pid_ref, _K_CF_NUMBER_SINT32, ctypes.byref(pid))):
+                return int(pid.value)
+        return None
+    finally:
+        cf.CFRelease(key_layer)
+        cf.CFRelease(key_pid)
+        cf.CFRelease(array)
+
+
+def frontmost_app() -> tuple[int, str] | None:
+    """(pid, localized name) of the frontmost application (name via NSRunningApplication)."""
+    pid = frontmost_pid()
+    if pid is None:
+        return None
+    return pid, app_name(pid)
+
+
+def app_name(pid: int) -> str:
+    _, _, objc = _libs()
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        app = _msg(ctypes.c_void_p, ctypes.c_int32)(
+            objc.objc_getClass(b"NSRunningApplication"),
+            _sel("runningApplicationWithProcessIdentifier:"), int(pid))
+        name_ref = _msg(ctypes.c_void_p)(app, _sel("localizedName")) if app else None
+        raw = _msg(ctypes.c_char_p)(name_ref, _sel("UTF8String")) if name_ref else None
+        return raw.decode("utf-8", "replace") if raw else ""
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+
+
+def _workspace_frontmost_app() -> tuple[int, str] | None:
+    """NSWorkspace view (stale without a run loop); kept for comparison only."""
+    _, _, objc = _libs()
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        workspace = _msg(ctypes.c_void_p)(objc.objc_getClass(b"NSWorkspace"), _sel("sharedWorkspace"))
+        app = _msg(ctypes.c_void_p)(workspace, _sel("frontmostApplication")) if workspace else None
+        if not app:
+            return None
+        pid = _msg(ctypes.c_int32)(app, _sel("processIdentifier"))
+        name_ref = _msg(ctypes.c_void_p)(app, _sel("localizedName"))
+        name = ""
+        if name_ref:
+            raw = _msg(ctypes.c_char_p)(name_ref, _sel("UTF8String"))
+            name = raw.decode("utf-8", "replace") if raw else ""
+        return int(pid), name
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+
+
+def activate(pid: int) -> bool:
+    """[[NSRunningApplication runningApplicationWithProcessIdentifier:pid] activateWithOptions:...]"""
+    _, _, objc = _libs()
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        cls = objc.objc_getClass(b"NSRunningApplication")
+        app = _msg(ctypes.c_void_p, ctypes.c_int32)(
+            cls, _sel("runningApplicationWithProcessIdentifier:"), int(pid))
+        if not app:
+            return False
+        return bool(_msg(ctypes.c_bool, ctypes.c_ulong)(
+            app, _sel("activateWithOptions:"), _NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS))
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+
+
+def mouse_button(button: int, *, down: bool) -> bool:
+    """Press/release a mouse button at the current pointer position (no cursor move)."""
+    cg, cf, _ = _libs()
+    if button not in _MOUSE_EVENTS:
+        return False
+    down_type, up_type, cg_button = _MOUSE_EVENTS[button]
+    probe = cg.CGEventCreate(None)
+    if not probe:
+        return False
+    at = cg.CGEventGetLocation(probe)
+    cf.CFRelease(probe)
+    event = cg.CGEventCreateMouseEvent(None, down_type if down else up_type, at, cg_button)
+    if not event:
+        return False
+    cg.CGEventPost(_K_CG_HID_EVENT_TAP, event)
+    cf.CFRelease(event)
+    return True
+
+
+class MacGameWindow:
+    """The connected game window, identified by its CGWindowID."""
+
+    def __init__(self, window_id: int):
+        info = window_info(window_id)
+        if info is None:
+            raise LookupError(window_id)
+        self.window_id = int(window_id)
+        self.pid = info["pid"]
+
+    def alive(self) -> bool:
+        info = window_info(self.window_id)
+        return info is not None and info["pid"] == self.pid
+
+    def minimized(self) -> bool:
+        # A minimized window is off screen; so is a full-screen window on another Space,
+        # which ScreenCaptureKit can still capture, so only report it when not frontmost.
+        info = window_info(self.window_id)
+        return info is not None and not info["onscreen"] and not self.frontmost()
+
+    def frontmost(self) -> bool:
+        return frontmost_pid() == self.pid
+
+    def frontmost_name(self) -> str:
+        front = frontmost_app()
+        return front[1] if front else ""
+
+    def activate(self) -> bool:
+        return activate(self.pid)

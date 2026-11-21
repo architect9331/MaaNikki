@@ -278,10 +278,15 @@ fn create_macos_controller(
     {
         let window_id = macos_window_id(handle)?;
         ensure_macos_requirements(input_method != 0)?;
-        catch_macos_maafw_ffi("MaaMacOSControllerCreate", || {
+        let inner = catch_macos_maafw_ffi("MaaMacOSControllerCreate", || {
             Controller::new_macos(window_id, screencap_method, input_method)
         })?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        // Crop the game view out of window screenshots, map coordinates back, translate
+        // Windows VK codes and add relative mouse moves (see macos_window_controller.rs).
+        let wrapper =
+            crate::macos_window_controller::MacWindowController::new(inner, window_id, input_method);
+        Controller::new_custom(wrapper).map_err(|e| e.to_string())
     }
 
     #[cfg(not(target_os = "macos"))]

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
+import sys
 from threading import Lock
 import time
 
@@ -331,7 +332,8 @@ def safe_capture_bounds(
     cap_w = max(1, int(capture_size[0]))
     cap_h = max(1, int(capture_size[1]))
     fallback_max_y = min(cap_h, BASE_CAPTURE_HEIGHT) - 1 if cap_h > BASE_CAPTURE_HEIGHT else cap_h - 1
-    if not hwnd:
+    # Monitor work-area clamping uses user32; elsewhere treat the whole capture as safe.
+    if not hwnd or sys.platform != "win32":
         return 0, 0, cap_w - 1, max(0, fallback_max_y)
     u32 = _user32()
     resolved = _safe_screen_bounds(
