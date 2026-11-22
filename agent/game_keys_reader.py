@@ -299,8 +299,21 @@ class GameKeysReader:
             rows = parse_rows(self.rt, frame)
             positions = {row[0]: row[4] for row in rows}
             shifts = sorted(previous[label]-cy for label, cy in positions.items() if label in previous)
+            if step and previous and positions and not shifts and notches > 1:
+                # Overshot with no overlapping rows: rows in between were never
+                # seen. Scroll back and retry with a smaller step instead of
+                # skipping them (wheel distance per notch varies by platform).
+                frame = self.scroll(-notches)
+                if frame is None:
+                    return False
+                notches = max(1, notches//2)
+                continue
             if step and previous and positions and not shifts:
-                self.warnings.append("列表一次滚动过多，部分键位可能未读取")
+                # With a measured step shorter than the visible list the views
+                # still overlap; the overlap simply held no rows we read
+                # (headers or fixed keys), so nothing was skipped.
+                if pixels_per_notch is None or pixels_per_notch*notches >= span:
+                    self.warnings.append("列表一次滚动过多，部分键位可能未读取")
                 notches = max(1, notches//2)
             elif shifts and shifts[len(shifts)//2] > 0:
                 pixels_per_notch = shifts[len(shifts)//2]/notches
