@@ -105,6 +105,15 @@ pub fn save_user_route(id: String, route: Value) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Reads from the same directory `save_user_route` writes to, which on macOS is
+/// the app data directory rather than the executable's directory.
+#[tauri::command]
+pub fn read_user_route(id: String) -> Result<String, String> {
+    let path = route_path(&id)?;
+    std::fs::read_to_string(&path)
+        .map_err(|e| format!("读取文件失败 [{}]: {}", path.display(), e))
+}
+
 #[tauri::command]
 pub fn delete_user_route(id: String) -> Result<(), String> {
     let path = route_path(&id)?;

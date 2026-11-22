@@ -136,7 +136,7 @@ export function formatRouteValueLabel(
 
 export async function readRoute(summary: Pick<RouteSummary, 'id' | 'builtin'>): Promise<RouteDocument | RouteCollectionDocument> {
   if (!summary.builtin) {
-    return JSON.parse((await readLocalFile(`config/routes/${summary.id}.json`)).replace(/^\uFEFF/, ''));
+    return JSON.parse((await invoke<string>('read_user_route', { id: summary.id })).replace(/^\uFEFF/, ''));
   }
   const dirs = summary.id.startsWith('aoe_')
     ? ['resource/routes/aoe', 'resource/routes/gingerbread', 'resource/routes/daily']
