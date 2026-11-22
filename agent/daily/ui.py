@@ -1,6 +1,8 @@
 """Shared screenshot-driven page, search and reward operations."""
 from __future__ import annotations
 
+import sys
+
 from file_io import write_json
 
 from functools import lru_cache
@@ -656,8 +658,16 @@ class GameUI:
             amount = 120 if amount > 0 else -120 if amount < 0 else 0
         if not (self.rt.action("TouchMove", target=target) and self.rt.pause(.3 if paged else .15)):
             return False
-        return (self.rt.action("Scroll", target=target, dx=0, dy=amount)
-                and self.rt.pause(.6 if paged else .2))
+        if not (self.rt.action("Scroll", target=target, dx=0, dy=amount)
+                and self.rt.pause(.6 if paged else .2)):
+            return False
+        if sys.platform == "darwin":
+            # The macOS cursor stays where the wheel event landed, and the
+            # hovered list row turns cream, which breaks white-glyph matching
+            # (e.g. the fishing icon in the ability list). Park it before the
+            # caller captures the scrolled list.
+            return self.unhover() and self.rt.pause(.15)
+        return True
 
     def menu(self):
         if self.page_matches("MaaNikki_MenuReady") and self.wait_page("MaaNikki_MenuReady"):

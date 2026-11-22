@@ -380,7 +380,15 @@ class ForegroundInput:
         if type(key) is not int or not 0 < key < 256 or not .01 <= seconds <= 1:
             raise NavigationError("后台按键参数无效。")
         if self.mac is not None:
-            raise NavigationError("macOS 暂不支持后台按键，请使用前台模式。")
+            # GlobalEvent keys reach the frontmost app only: press while the game is in front.
+            if self.stopped() or not self.foreground():
+                return False
+            if not self.controller.post_key_down(key).wait().succeeded:
+                raise NavigationError("无法向游戏发送按键。")
+            try:
+                return pause(seconds)
+            finally:
+                self.controller.post_key_up(key).wait()
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
         if not self._post_window_key(key, down=True):
