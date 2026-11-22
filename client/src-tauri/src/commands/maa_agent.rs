@@ -446,6 +446,13 @@ async fn start_single_agent(
             cmd.env("PI_MAANIKKI_DATA_OVERLAY", overlay_dir);
         }
 
+        // macOS keeps user config under ~/Library/Application Support/MXU/config
+        // instead of next to the app; tell the agent where to read it.
+        #[cfg(target_os = "macos")]
+        if let Ok(data_dir) = crate::commands::utils::get_app_data_dir() {
+            cmd.env("MAANIKKI_CONFIG_DIR", data_dir.join("config"));
+        }
+
         if let Some(guard_channel) = crate::mouse_guard::ensure_server_channel() {
             cmd.env("MAANIKKI_MOUSE_GUARD_CHANNEL", guard_channel);
         }

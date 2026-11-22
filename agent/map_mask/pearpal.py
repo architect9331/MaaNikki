@@ -24,6 +24,7 @@ import numpy as np
 
 from file_io import write_json
 from message_log import write_message
+from client_config import config_dir
 
 
 API = "https://myl-api.nuanpaper.com"
@@ -276,7 +277,7 @@ class Tutorial:
 class PearPal:
     """Background network workers, immutable spatial index, non-blocking tutorial cache."""
     def __init__(self, root: Path):
-        self.directory = root / "config/map-mask"
+        self.directory = config_dir(root) / "map-mask"
         self.login = self.directory / "login.dat"
         self.cache = root / "cache/map-mask/public.json"
         self.tutorial_dir = root / "cache/map-mask/tutorials"

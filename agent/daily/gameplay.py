@@ -10,6 +10,7 @@ from task_control import task_time as time
 from .ui import catalog, expected_text, fields
 from .settings import ROOT
 from adventure_report import lookup_monster_drop, normalize_item_name, try_record_adventure_entry
+from client_config import config_dir
 
 
 class Gameplay:
@@ -434,7 +435,7 @@ class Gameplay:
                 or self.rt.read_account_uid(self.rt.frame())
             )
             if not uid:
-                index_path = ROOT / "config/accounts/index.json"
+                index_path = config_dir(ROOT) / "accounts/index.json"
                 if index_path.is_file():
                     index = json.loads(index_path.read_text(encoding="utf-8-sig"))
                     active = index.get("active_game_account") if isinstance(index, dict) else None

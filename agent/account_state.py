@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 from file_io import write_json
+from client_config import config_dir
 
 GAME_TIMEZONE = timezone(timedelta(hours=8))
 PERIOD_TASKS = {
@@ -60,7 +61,7 @@ def read_json(path, default=None):
 
 @contextmanager
 def account_lock(root):
-    path = Path(root) / "config/accounts/store.lock"
+    path = config_dir(root) / "accounts/store.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
         handle.seek(0, 2)
@@ -96,7 +97,7 @@ class AccountState:
             raise ValueError("游戏 UID 无效")
         self.root, self.uid = Path(root), uid
         self.runtime = runtime
-        self.path = self.root / "config/accounts/CN" / (uid + ".json")
+        self.path = config_dir(self.root) / "accounts/CN" / (uid + ".json")
 
     @classmethod
     def for_runtime(cls, root, runtime):
@@ -106,7 +107,7 @@ class AccountState:
     def bind(cls, root, uid):
         account = cls(root, uid)
         with account_lock(root):
-            index_path = Path(root) / "config/accounts/index.json"
+            index_path = config_dir(root) / "accounts/index.json"
             index = read_json(index_path, {"schema_version": 1})
             if not isinstance(index, dict) or index.get("schema_version") != 1:
                 raise ValueError("账号索引格式无效")
@@ -122,7 +123,7 @@ class AccountState:
                 # only that same UID can resume this one-time migration.
                 index["legacy_game_account"] = "CN:" + uid
                 write_json(index_path, index)
-                old_path = Path(root) / "config/account_state.json"
+                old_path = config_dir(root) / "account_state.json"
                 legacy = read_json(old_path, {"schema_version": 2, "tasks": {}, "blessing": {}})
                 if (not isinstance(legacy, dict) or legacy.get("schema_version") != 2
                         or not isinstance(legacy.get("tasks"), dict) or not isinstance(legacy.get("blessing"), dict)):
@@ -137,7 +138,7 @@ class AccountState:
                         if value is not None and data[section].get(key) is None:
                             data[section][key] = deepcopy(value)
                 for key in ("inventory", "last_scan"):
-                    old = read_json(Path(root) / "config/blessing" / (key + ".json"))
+                    old = read_json(config_dir(root) / "blessing" / (key + ".json"))
                     if old is not None and data["blessing"].get(key) is None:
                         data["blessing"][key] = old
                 # Retain the exact original file as migration evidence. It is

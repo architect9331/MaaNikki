@@ -12,10 +12,11 @@ import time
 
 import cv2
 import numpy as np
+from client_config import config_dir
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-MXU_CONFIG_FILE = ROOT_DIR / "config/mxu-MaaNikki.json"
+MXU_CONFIG_FILE = config_dir(ROOT_DIR) / "mxu-MaaNikki.json"
 FONT_FAMILY = "Microsoft YaHei"
 # Win32 window procedure type. The overlays that use it only run on Windows; elsewhere a
 # plain pointer keeps the structure definitions below importable.

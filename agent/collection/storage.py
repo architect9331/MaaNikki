@@ -18,11 +18,12 @@ from .protection import keeper_keys, pending_reward
 from .blessing import SLOTS
 from .policy import capabilities, definition_for, protected_inventory, unregistered_inventory
 from .recovery import operation_scope
+from client_config import config_dir
 
 
 class InventoryStore:
     def __init__(self, root, catalog, runtime):
-        self.directory = Path(root) / "config" / "blessing"
+        self.directory = config_dir(root) / "blessing"
         self.path = self.directory / "inventory.json"
         self.last_scan_path = self.directory / "last_scan.json"
         self.catalog = catalog
