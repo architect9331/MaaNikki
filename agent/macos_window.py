@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 from functools import lru_cache
+import subprocess
 import sys
 
 
@@ -52,6 +53,10 @@ def _libs():
     cg.CGEventSourceCreate.restype = vp
     cg.CGEventSourceCreate.argtypes = [ctypes.c_int32]
     cg.CGEventSetIntegerValueField.argtypes = [vp, ctypes.c_uint32, ctypes.c_int64]
+    cg.CGEventSourceKeyState.restype = ctypes.c_bool
+    cg.CGEventSourceKeyState.argtypes = [ctypes.c_int32, ctypes.c_uint16]
+    cg.CGEventSourceButtonState.restype = ctypes.c_bool
+    cg.CGEventSourceButtonState.argtypes = [ctypes.c_int32, ctypes.c_uint32]
     cf.CFRelease.argtypes = [vp]
     cf.CFArrayGetCount.restype = ctypes.c_long
     cf.CFArrayGetCount.argtypes = [vp]
@@ -233,6 +238,42 @@ def mouse_button(button: int, *, down: bool) -> bool:
     cg.CGEventPost(_K_CG_HID_EVENT_TAP, event)
     cf.CFRelease(event)
     return True
+
+
+# Windows virtual-key code -> macOS kVK code (same table as the Rust controller wrapper).
+_LETTERS = (0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6)
+_VK_TO_MAC = {
+    **{65 + i: code for i, code in enumerate(_LETTERS)},
+    **{48 + i: code for i, code in enumerate((29, 18, 19, 20, 21, 23, 22, 26, 28, 25))},
+    **{96 + i: code for i, code in enumerate((82, 83, 84, 85, 86, 87, 88, 89, 91, 92))},
+    **{112 + i: code for i, code in enumerate((122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111))},
+    8: 51, 9: 48, 13: 36, 16: 56, 160: 56, 161: 60, 17: 59, 162: 59, 163: 62, 18: 58, 164: 58, 165: 61,
+    20: 57, 27: 53, 32: 49, 33: 116, 34: 121, 35: 119, 36: 115, 37: 123, 38: 126, 39: 124, 40: 125,
+    46: 117, 91: 55, 92: 55, 106: 67, 107: 69, 109: 78, 110: 65, 111: 75, 186: 41, 187: 24, 188: 43,
+    189: 27, 190: 47, 191: 44, 192: 50, 219: 33, 220: 42, 221: 30, 222: 39,
+}
+# Windows mouse virtual keys -> CGMouseButton
+_VK_MOUSE_BUTTON = {0x01: 0, 0x02: 1, 0x04: 2, 0x05: 3, 0x06: 4}
+
+
+def key_pressed(vk: int) -> bool:
+    """GetAsyncKeyState-style check: is this Windows virtual key physically held?"""
+    cg = _libs()[0]
+    if vk in _VK_MOUSE_BUTTON:
+        return bool(cg.CGEventSourceButtonState(_K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, _VK_MOUSE_BUTTON[vk]))
+    code = _VK_TO_MAC.get(vk)
+    if code is None:
+        return False
+    return bool(cg.CGEventSourceKeyState(_K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, code))
+
+
+def beep(sound: str = "Tink") -> None:
+    """Short confirmation sound that does not block the caller."""
+    try:
+        subprocess.Popen(["afplay", f"/System/Library/Sounds/{sound}.aiff"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 class MacGameWindow:

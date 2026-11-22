@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import ctypes
+import sys
 from datetime import datetime
 import json
 import math
@@ -54,9 +55,14 @@ class KeyWatcher(threading.Thread):
     def __init__(self, inputs, watched):
         super().__init__(daemon=True)
         self.inputs, self.watched = inputs, watched
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
-        self.user32.GetAsyncKeyState.restype = ctypes.c_short
+        if sys.platform == "darwin":
+            import macos_window
+            self.pressed = macos_window.key_pressed
+        else:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            user32.GetAsyncKeyState.restype = ctypes.c_short
+            self.pressed = lambda code: bool(user32.GetAsyncKeyState(code) & 0x8000)
         self.finished = threading.Event()
         self.lock = threading.Lock()
         self.events = []
@@ -68,7 +74,7 @@ class KeyWatcher(threading.Thread):
             focused = self.inputs.foreground()
             now = wall_time.monotonic()
             for code, kind in self.watched.items():
-                down = focused and bool(self.user32.GetAsyncKeyState(code) & 0x8000)
+                down = focused and self.pressed(code)
                 if down and code not in held:
                     held[code] = now
                     # Game keys are kept on release, once their hold time is known.
@@ -89,6 +95,10 @@ class KeyWatcher(threading.Thread):
     def confirm(kind):
         # Marks are pressed with the game in front, where the editor is not visible.
         if kind in HOTKEYS.values():
+            if sys.platform == "darwin":
+                import macos_window
+                macos_window.beep("Tink")
+                return
             import winsound
             winsound.Beep(1046, 70)
 
@@ -119,6 +129,10 @@ def _load_map_checkpoints(map_id: str) -> list[dict]:
 
 def _beep_confirm(freq=1318, duration=90):
     try:
+        if sys.platform == "darwin":
+            import macos_window
+            macos_window.beep("Glass")
+            return
         import winsound
         winsound.Beep(freq, duration)
     except Exception:
@@ -166,7 +180,8 @@ class RouteRecorder(Runtime):
                     hud_sink=hud,
                     allow_background=bool(session is not None and session._background_mode()),
                 )
-                if getattr(inputs, "hwnd", 0) else None
+                # The route minimap overlay is a Win32 layered window; macOS records without it.
+                if getattr(inputs, "hwnd", 0) and sys.platform == "win32" else None
             )
             watched = {virtual_key(self.game_keys.get("jump")): "jump",
                        virtual_key(self.game_keys.get("interact")): "interact", **HOTKEYS}
