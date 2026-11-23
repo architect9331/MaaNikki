@@ -327,6 +327,33 @@ fn classify_child_exec(child_exec: &str) -> ChildExecKind {
 /// 可执行路径会相对“父进程当前目录”而非子进程 `current_dir` 解析，因此必须在拼好
 /// 绝对路径后再交给 `Command`，否则会出现“系统找不到指定的路径 (os error 3)”。
 pub(crate) fn resolve_child_exec_path(child_exec: &str, cwd: &str) -> PathBuf {
+    unix_venv_python(resolve_child_exec_path_raw(child_exec, cwd))
+}
+
+/// interface.json names the embedded Windows interpreter (`python/python.exe`).
+/// A Unix virtual environment keeps it at `python/bin/python3` instead, so map the
+/// Windows path there when that interpreter exists.
+#[cfg(not(windows))]
+fn unix_venv_python(path: PathBuf) -> PathBuf {
+    if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("python.exe")) {
+        if let Some(dir) = path.parent() {
+            for candidate in ["bin/python3", "bin/python"] {
+                let unix = dir.join(candidate);
+                if unix.is_file() {
+                    return unix;
+                }
+            }
+        }
+    }
+    path
+}
+
+#[cfg(windows)]
+fn unix_venv_python(path: PathBuf) -> PathBuf {
+    path
+}
+
+fn resolve_child_exec_path_raw(child_exec: &str, cwd: &str) -> PathBuf {
     match classify_child_exec(child_exec) {
         // 空字符串由上层提前校验；这里保守返回原值，避免误拼 cwd。
         ChildExecKind::Empty => PathBuf::from(child_exec),
@@ -1192,4 +1219,28 @@ pub fn maa_stop_agent(
     stop_agent_impl(&state, &instance_id)?;
     super::maa_core::schedule_release_idle_desktop_controller(&app, &state, &instance_id);
     Ok(())
+}
+
+#[cfg(all(test, not(windows)))]
+mod unix_venv_python_tests {
+    use super::*;
+
+    #[test]
+    fn maps_windows_interpreter_to_venv_bin() {
+        let root = std::env::temp_dir().join(format!("mxu-venv-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("python/bin")).unwrap();
+        std::fs::write(root.join("python/bin/python3"), b"").unwrap();
+        let cwd = root.to_string_lossy().to_string();
+        assert_eq!(resolve_child_exec_path("./python/python.exe", &cwd), root.join("python/bin/python3"));
+        // Other executables and bare commands are untouched.
+        assert_eq!(resolve_child_exec_path("python3", &cwd), PathBuf::from("python3"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn keeps_windows_path_without_venv() {
+        let cwd = std::env::temp_dir().join("mxu-no-venv").to_string_lossy().to_string();
+        let resolved = resolve_child_exec_path("./python/python.exe", &cwd);
+        assert!(resolved.ends_with("python/python.exe"));
+    }
 }
