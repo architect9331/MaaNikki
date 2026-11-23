@@ -9,6 +9,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
+import sys
 
 import cv2
 import numpy as np
@@ -60,6 +61,11 @@ COL_PITCH = 176
 CARD_W = 150
 CARD_H = 188
 ROW_PITCH_EXACT = 245.33
+# One scroll step in the 16:9 window must stay inside what
+# _measure_rejuv_scroll_delta can see (~300 px). The macOS controller's
+# trackpad-style scroll moves this grid ~1.7 px per unit, so 480 would overshoot
+# a whole screen; 150 moves ~256 px, just over one row.
+REGULAR_STEP_DY = -150 if sys.platform == "darwin" else -480
 GRID_TOP = 94
 GRID_BOTTOM_MARGIN = 10
 GRID_SCROLL_TARGET = [620, 360]
@@ -1853,7 +1859,7 @@ class RenewalScanner:
                 complete = True
                 break
 
-            step_dy = -9600 if is_tall else -480
+            step_dy = -9600 if is_tall else REGULAR_STEP_DY
             partial_bottom = len(last_cols) < COLS
             moved = False
             for attempt_dy in (step_dy, step_dy // 2, step_dy // 4):
