@@ -400,9 +400,15 @@ export function FileInput({
     if (!isTauri() || disabled) return;
 
     try {
+      // macOS has no wildcard file type: an "All Files" (*) filter is taken as the
+      // literal extension "*" and greys out everything else (e.g. route .json files).
+      const macAllFiles =
+        typeof navigator !== 'undefined' &&
+        /Mac/i.test(navigator.userAgent) &&
+        filters.some((filter) => filter.extensions.includes('*'));
       const selected = await open({
         multiple: false,
-        filters,
+        filters: macAllFiles ? undefined : filters,
       });
 
       if (selected && typeof selected === 'string') {
