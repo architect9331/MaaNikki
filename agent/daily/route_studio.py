@@ -38,7 +38,20 @@ LOST_RESET_SECONDS = 1.5
 # Same distance the route teleport step uses to tell a transport from a short walk.
 TELEPORT_DISTANCE = 15
 VK_MOUSE = {0: 0x01, 1: 0x02, 2: 0x04, 3: 0x05, 4: 0x06}
-HOTKEYS = {0x75: "point", 0x76: "collect", 0x77: "wait", 0x78: "fishing", 0x79: "fall"}
+if sys.platform == "darwin":
+    # On a Mac keyboard F6-F10 need fn, F10 is mute without it, and the macOS game binds
+    # F1-F7 to outfit presets and F10 to co-op; use number-row keys the game leaves free.
+    HOTKEYS = {0x39: "point", 0x30: "collect", 0xBD: "wait", 0xBB: "fishing", 0xDB: "fall"}
+    HOTKEY_LABELS = ("9", "0", "-", "=", "[")
+    # The game ignores these keys, so macOS plays its own alert at the press; play the
+    # confirmation a moment later so it is not drowned out.
+    MARK_SOUND = "Glass"
+    MARK_SOUND_DELAY = 0.35
+else:
+    HOTKEYS = {0x75: "point", 0x76: "collect", 0x77: "wait", 0x78: "fishing", 0x79: "fall"}
+    HOTKEY_LABELS = ("F6", "F7", "F8", "F9", "F10")
+    MARK_SOUND = ""
+    MARK_SOUND_DELAY = 0.0
 # Game actions replayed as key points, with how long each was held. Movement,
 # jump and dive stay with the walk itself; a later name sharing a physical key
 # with an earlier one is the same input and is not watched twice.
@@ -97,7 +110,7 @@ class KeyWatcher(threading.Thread):
         if kind in HOTKEYS.values():
             if sys.platform == "darwin":
                 import macos_window
-                macos_window.beep("Tink")
+                threading.Timer(MARK_SOUND_DELAY, macos_window.beep, (MARK_SOUND,)).start()
                 return
             import winsound
             winsound.Beep(1046, 70)
@@ -154,7 +167,8 @@ class RouteRecorder(Runtime):
             return False
         self.document = {"schema_version": 1, "map": spec.id, "state": "starting", "message": "",
                          "started_at": datetime.now().astimezone().isoformat(),
-                         "pose": None, "samples": [], "events": []}
+                         "pose": None, "samples": [], "events": [],
+                         "hotkeys": [[label, kind] for label, kind in zip(HOTKEY_LABELS, HOTKEYS.values())]}
         self.published_at = 0
         self.publish(force=True)
         session = active_session()
