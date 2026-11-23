@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from pathlib import Path
+import sys
 import time
 
 import cv2
@@ -191,7 +192,8 @@ class Exploration(Runtime):
                          if binding.kind != "key" else
                          "当前仅开启前台辅助，切回游戏后继续")
                     )
-                    self.log({"foreground": "辅助功能在游戏前台运行，键盘交互使用 PostMessage。",
+                    self.log({"foreground": ("辅助功能在游戏前台运行，键盘交互使用系统按键事件。" if sys.platform == "darwin"
+                                             else "辅助功能在游戏前台运行，键盘交互使用 PostMessage。"),
                               "background": "辅助功能继续后台识别，交互键通过 PostMessage 发往游戏窗口。",
                               "minimized": "游戏已最小化，辅助功能暂停识别和输入。",
                               "paused": paused_detail}[mode],
