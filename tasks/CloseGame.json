@@ -6,7 +6,7 @@
             "entry": "MaaNikki_CloseGame",
             "group": ["launch_close"],
             "default_check": false,
-            "description": "请放队列末尾；执行前倒计时 15 秒，超时默认不强制结束也不关启动器（选项可开）。",
+            "description": "请放队列末尾；执行前倒计时 15 秒，超时默认不强制结束也不关启动器（选项可开）。macOS 会结束窗口关闭后残留的游戏进程。",
             "option": ["ForceCloseOnTimeout", "CloseLauncher"]
         }
     ],

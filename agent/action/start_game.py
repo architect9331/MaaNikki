@@ -155,6 +155,15 @@ _U32 = None
 _K32 = None
 
 
+def _entry_menu_visible(frame) -> bool:
+    """Whether the entry screen's right-side icon column (sound/settings/exit) is shown."""
+    if frame is None or frame.shape[0] < 340 or frame.shape[1] < 1245:
+        return True
+    import cv2
+    gray = cv2.cvtColor(frame[30:340, 1165:1245], cv2.COLOR_BGR2GRAY)
+    return float((gray > 225).mean()) > .015 or float(cv2.Canny(gray, 80, 160).mean()) > 6
+
+
 def _startup_user32():
     global _U32
     if os.name != "nt":
@@ -574,6 +583,7 @@ class StartGameAction(CustomAction):
                     or st["version_check"]
                     or (kind == "login" and st["enter_box"])
                     or runtime.ui.asset("IconUILoading", image=nxt, threshold=.99)
+                    or (kind == "enter" and not _entry_menu_visible(nxt))
                 )
                 if not still_here and progressed:
                     unknown_since = None
@@ -813,6 +823,13 @@ class StartGameAction(CustomAction):
                     runtime.log("已进入游戏主页。" if waiting_logged
                                 else "游戏已在主页，跳过启动流程，继续后续任务。")
                     return complete()
+            elif enter and entered and not _entry_menu_visible(cur_frame):
+                # After a successful click the side menu fades out while the
+                # "点击进入游戏" caption lingers until the world loads; slower
+                # machines (macOS) keep it for several seconds. Wait, don't re-click.
+                if not runtime.pause(.5):
+                    return incomplete()
+                continue
             elif enter:
                 if entered >= 3:
                     return incomplete("点击进入游戏后仍停留在入口页面")

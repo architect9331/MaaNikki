@@ -305,3 +305,116 @@ class MacGameWindow:
 
     def activate(self) -> bool:
         return activate(self.pid)
+
+
+GAME_BUNDLE_ID = "com.papegames.infinitynikki"
+
+
+def running_pids(bundle_id: str = GAME_BUNDLE_ID) -> list[int]:
+    """Pids of running applications with this bundle id (NSRunningApplication)."""
+    _, _, objc = _libs()
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        bid = _msg(ctypes.c_void_p, ctypes.c_char_p)(
+            objc.objc_getClass(b"NSString"), _sel("stringWithUTF8String:"), bundle_id.encode())
+        apps = _msg(ctypes.c_void_p, ctypes.c_void_p)(
+            objc.objc_getClass(b"NSRunningApplication"),
+            _sel("runningApplicationsWithBundleIdentifier:"), bid)
+        if not apps:
+            return []
+        count = _msg(ctypes.c_ulong)(apps, _sel("count"))
+        pids = []
+        for i in range(count):
+            app = _msg(ctypes.c_void_p, ctypes.c_ulong)(apps, _sel("objectAtIndex:"), i)
+            if app:
+                pids.append(int(_msg(ctypes.c_int32)(app, _sel("processIdentifier"))))
+        return pids
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+
+
+def main_window_id(pid: int, min_height: float = 300) -> int | None:
+    """Id of a normal (layer 0) window of this process that is at least min_height tall."""
+    cg, cf, _ = _libs()
+    array = cg.CGWindowListCopyWindowInfo(_K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, 0)
+    if not array:
+        return None
+    keys = {k: _cfstr(k) for k in ("kCGWindowLayer", "kCGWindowOwnerPID", "kCGWindowNumber",
+                                     "kCGWindowBounds", "Height")}
+    try:
+        for i in range(cf.CFArrayGetCount(array)):
+            info = cf.CFArrayGetValueAtIndex(array, i)
+            layer, owner, number = ctypes.c_int32(-1), ctypes.c_int32(0), ctypes.c_int32(0)
+            refs = [cf.CFDictionaryGetValue(info, keys[k])
+                    for k in ("kCGWindowLayer", "kCGWindowOwnerPID", "kCGWindowNumber")]
+            if not all(refs):
+                continue
+            cf.CFNumberGetValue(refs[0], _K_CF_NUMBER_SINT32, ctypes.byref(layer))
+            cf.CFNumberGetValue(refs[1], _K_CF_NUMBER_SINT32, ctypes.byref(owner))
+            cf.CFNumberGetValue(refs[2], _K_CF_NUMBER_SINT32, ctypes.byref(number))
+            if layer.value != 0 or owner.value != pid:
+                continue
+            bounds = cf.CFDictionaryGetValue(info, keys["kCGWindowBounds"])
+            height_ref = cf.CFDictionaryGetValue(bounds, keys["Height"]) if bounds else None
+            height = ctypes.c_double(0)
+            if height_ref:
+                cf.CFNumberGetValue(height_ref, 13, ctypes.byref(height))  # kCFNumberDoubleType
+            if height.value >= min_height:
+                return int(number.value)
+        return None
+    finally:
+        for ref in keys.values():
+            cf.CFRelease(ref)
+        cf.CFRelease(array)
+
+
+def terminate(pid: int, *, force: bool = False) -> bool:
+    """Ask an application to quit (terminate) or kill it (forceTerminate)."""
+    _, _, objc = _libs()
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        app = _msg(ctypes.c_void_p, ctypes.c_int32)(
+            objc.objc_getClass(b"NSRunningApplication"),
+            _sel("runningApplicationWithProcessIdentifier:"), int(pid))
+        if not app:
+            return False
+        return bool(_msg(ctypes.c_bool)(app, _sel("forceTerminate" if force else "terminate")))
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+
+
+def process_alive(pid: int) -> bool:
+    import os
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def send_command_q(pid: int) -> bool:
+    """Bring an app to the front and press ⌘Q, like quitting it from the keyboard."""
+    cg, cf, _ = _libs()
+    if not activate(pid):
+        return False
+    import time
+    time.sleep(.4)
+    if frontmost_pid() != pid:
+        return False
+    cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+    cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+    cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    source = cg.CGEventSourceCreate(_K_CG_EVENT_SOURCE_STATE_HID_SYSTEM)
+    try:
+        for down in (True, False):
+            event = cg.CGEventCreateKeyboardEvent(source, 12, down)  # kVK_ANSI_Q
+            cg.CGEventSetFlags(event, 1 << 20)  # kCGEventFlagMaskCommand
+            cg.CGEventPost(_K_CG_HID_EVENT_TAP, event)
+            cf.CFRelease(event)
+            time.sleep(.05)
+    finally:
+        if source:
+            cf.CFRelease(source)
+    return True
