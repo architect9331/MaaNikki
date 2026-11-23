@@ -648,7 +648,8 @@ def closest_16_9_geometry(
 
 def heal_16_9_window(controller=None, *, hwnd: int | None = None, context=None):
     """Repair a windowed 16:9 game window whose physical client size is off by border/DPI rounding."""
-    if (TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT) in ALLOWED_FRAME_SIZES:
+    # The macOS controller crops the window to 16:9 itself; only Win32 windows are resized.
+    if sys.platform != "win32" or (TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT) in ALLOWED_FRAME_SIZES:
         return None
     u32 = _user32()
     target_hwnd = int(hwnd) if hwnd else _resolve_hwnd(controller=controller)
@@ -1186,7 +1187,7 @@ def restore_session_16_9_windows():
         _SESSION_NOTIFIED.clear()
         _HWND_STATE.clear()
         _TALL_FAILED.clear()
-    if not snapshots:
+    if not snapshots or sys.platform != "win32":
         return
     u32 = _user32()
     for snap in snapshots:
@@ -1271,7 +1272,7 @@ def ensure_16_9_window(
     fit_work_area: bool = False,
 ):
     """Ensure the game window renders an unclipped 16:9 frame, adjusting resolution when enabled."""
-    if (TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT) in ALLOWED_FRAME_SIZES:
+    if sys.platform != "win32" or (TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT) in ALLOWED_FRAME_SIZES:
         return None
     target_hwnd = int(hwnd) if hwnd else _resolve_hwnd(controller=controller)
     if not target_hwnd:
@@ -1454,6 +1455,9 @@ def temporary_window_resize(
     fail_message: str | None = None,
 ):
     """Temporarily switch the game window to a target borderless resolution and restore on exit."""
+    if sys.platform != "win32":
+        yield False
+        return
     u32 = _user32()
     hwnd = _resolve_hwnd(rt)
     if not hwnd:
@@ -1556,7 +1560,8 @@ def temporary_window_resize(
 @contextmanager
 def tall_window(rt):
     """Temporarily resize the game window to 1440x5760 (1280x5120 capture) and restore on exit."""
-    if not is_auto_adjust_resolution_enabled(getattr(rt, "context", None)):
+    # Resizing beyond the screen relies on Win32; elsewhere callers read in the 16:9 window.
+    if sys.platform != "win32" or not is_auto_adjust_resolution_enabled(getattr(rt, "context", None)):
         yield False
         return
     u32 = _user32()
