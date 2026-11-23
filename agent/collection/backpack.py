@@ -38,6 +38,8 @@ CARD_HEIGHT = 90
 ROW_PITCH_EXACT = 170.0 * 2.0 / 3.0
 GRID_TOP = 115
 GRID_BOTTOM_MARGIN = 80
+# Quantity badges within this many px of the grid bottom are covered by the list's fade.
+BADGE_FADE_MARGIN = 40
 
 _SHIFTS = [(dy, dx) for dy in (-2, -1, 0, 1, 2) for dx in (-2, -1, 0, 1, 2)]
 _NEIGHBOR_SHIFTS = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
@@ -761,7 +763,7 @@ def _scan_tab(
             capture_width=frame.shape[1],
             margin_px=8,
         )
-        pending_qty: list[tuple[int, int, str]] = []  # (cy, col, storage_key)
+        pending_qty: list[tuple[int, int, str, tuple[int, int]]] = []  # (cy, col, storage_key, slot_key)
         blocked_cy: int | None = None
         cur_panel = frame[80:280, 885:1245]
         max_visible_row = -1
@@ -826,24 +828,36 @@ def _scan_tab(
                         stats["clicked"] = max(0, stats["clicked"] - 1)
                         continue
                     if tb_id is None and cat_fallback is not None:
-                        pending_qty.append((cy, col, cat_fallback))
+                        pending_qty.append((cy, col, cat_fallback, slot_key))
                         continue
                 if tb_id is None:
                     stats["unknown"] += 1
+                    title = ""
+                    try:
+                        title = rt.text(RIGHT_TITLE_ROI) or ""
+                    except Exception:
+                        pass
+                    rt.log(f"背包未识别格子：第 {tab} 页 行 {slot_key[0]} 列 {slot_key[1]}（屏幕 y={cy}），"
+                           f"模板 {tmpl and tmpl.get('names')}，右侧标题「{title}」。", detail=True)
                     continue
                 meta = model.items.get(tb_id) or {}
                 storage_key = meta.get("catalog_id") or tb_id
-                pending_qty.append((cy, col, str(storage_key)))
+                pending_qty.append((cy, col, str(storage_key), slot_key))
 
         if pending_qty:
-            qty_map = batch_read_badge_qtys(rt, frame, [(cy, col) for cy, col, _ in pending_qty])
-            for cy, col, storage_key in pending_qty:
+            qty_map = batch_read_badge_qtys(rt, frame, [(cy, col) for cy, col, _, _ in pending_qty])
+            for cy, col, storage_key, slot_key in pending_qty:
                 qty = qty_map.get((cy, col))
                 if qty is not None:
                     counts[storage_key] = counts.get(storage_key, 0) + int(qty)
                     stats["items"] += 1
+                elif cy + 90 > grid_bottom - BADGE_FADE_MARGIN and not reached_list_end:
+                    # The lowest visible row sits under the list's bottom fade, which hides
+                    # the quantity badge. Re-read the row after the next scroll lifts it.
+                    seen_slots.discard(slot_key)
                 else:
                     stats["unknown"] += 1
+                    rt.log(f"背包数量未读出：第 {tab} 页 屏幕 y={cy} 列 {col}，材料 {storage_key}。", detail=True)
 
         remaining_targets = (target_slots - seen_slots - deferred_slots) if target_slots is not None else set()
         if (
@@ -907,6 +921,8 @@ def _scan_tab(
                     stats["traversed"] = True
                     _finalize_tab_stats(stats, deferred_slots)
                     return counts, stats, deferred_slots
+            rt.log(f"背包滚动：第 {tab} 页 dy={attempt_dy}，测得位移 {delta}，"
+                   f"累计 {scroll_y}{'（未变化）' if same else ''}。", detail=True)
             if delta is not None and delta > 0:
                 if attempt_dy != 0:
                     px_per_unit = max(0.08, min(2.0, delta / abs(attempt_dy)))
