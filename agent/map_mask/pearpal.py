@@ -14,6 +14,7 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -106,6 +107,9 @@ class Blob(ctypes.Structure):
 
 def credentials(path):
     """DPAPI is tied to the current Windows user; never log the decrypted value."""
+    if sys.platform != "win32":
+        # On macOS the client keeps the login in the Keychain, readable only by the client.
+        raise DataError("地图遮罩暂只支持 Windows。")
     raw = path.read_bytes()
     buffer = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
     source, target = Blob(len(raw), buffer), Blob()

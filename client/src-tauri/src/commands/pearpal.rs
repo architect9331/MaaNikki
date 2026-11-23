@@ -1,5 +1,6 @@
 //! Isolated official login and silent browser session keep-alive.
-//! Credentials stay in a Windows DPAPI file.
+//! Credentials stay in a Windows DPAPI file, or in the macOS Keychain with
+//! `login.dat` holding only a marker.
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{
@@ -290,9 +291,37 @@ fn unprotect(bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod keychain {
+    pub(super) const SERVICE: &str = "MaaNikki.pearpal";
+    pub(super) const ACCOUNT: &str = "login";
+    /// Written to `login.dat` so existing "is logged in" checks keep working.
+    pub(super) const MARKER: &[u8] = b"maanikki-keychain-v1";
+}
+
+#[cfg(target_os = "macos")]
+fn unprotect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes != keychain::MARKER {
+        return Err("请重新登录美鸭梨。".into());
+    }
+    security_framework::passwords::get_generic_password(keychain::SERVICE, keychain::ACCOUNT)
+        .map_err(|_| "请重新登录美鸭梨。".into())
+}
+
+#[cfg(target_os = "macos")]
+fn forget_protected() {
+    let _ = security_framework::passwords::delete_generic_password(
+        keychain::SERVICE,
+        keychain::ACCOUNT,
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+fn forget_protected() {}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn unprotect(_bytes: &[u8]) -> Result<Vec<u8>, String> {
-    Err("美鸭梨登录支持 Windows。".into())
+    Err("美鸭梨登录支持 Windows 和 macOS。".into())
 }
 
 #[cfg(windows)]
@@ -325,9 +354,16 @@ fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    security_framework::passwords::set_generic_password(keychain::SERVICE, keychain::ACCOUNT, bytes)
+        .map_err(|_| "macOS 钥匙串无法保存美鸭梨登录信息。")?;
+    Ok(keychain::MARKER.to_vec())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn protect(_bytes: &[u8]) -> Result<Vec<u8>, String> {
-    Err("地图标记首版支持 Windows。".into())
+    Err("美鸭梨登录支持 Windows 和 macOS。".into())
 }
 
 #[tauri::command]
@@ -355,8 +391,8 @@ pub async fn pearpal_open_login(
     switch_account: Option<bool>,
 ) -> Result<(), String> {
     desktop(&window)?;
-    if !cfg!(windows) {
-        return Err("地图标记首版支持 Windows。".into());
+    if !cfg!(any(windows, target_os = "macos")) {
+        return Err("美鸭梨登录支持 Windows 和 macOS。".into());
     }
     let clear_session = switch_account.unwrap_or(false);
     let map_url: tauri::Url = MAP_URL.parse().unwrap();
@@ -925,6 +961,7 @@ pub async fn pearpal_logout(app: tauri::AppHandle, window: WebviewWindow) -> Res
                 std::fs::remove_file(path).map_err(|_| "清理美鸭梨登录信息失败。")?;
             }
         }
+        forget_protected();
     }
     let _ = app.emit_to("main", "pearpal-login-changed", false);
     super::resonance::login_changed(&app);
