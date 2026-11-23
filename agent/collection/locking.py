@@ -17,7 +17,8 @@ from .blessing import SLOTS
 from .details import COLOR_OCR_THRESHOLD, HEADER, tooltip_facts
 from file_io import write_json
 from .policy import capabilities
-from .scanner import FocusRetryBudget, IncompleteObservation, InventoryScanner, RescanSlot, clean_text
+from .scanner import (FocusRetryBudget, IncompleteObservation, InventoryScanner, RescanSlot, clean_text,
+                      platform_scroll_layout)
 
 
 READY = "MaaNikki_Blessing_InventoryReady"
@@ -36,7 +37,7 @@ class BlessingLocker(InventoryScanner):
             raise ValueError("解锁不符合要求的闪光选项必须为布尔值")
         self.allow_unlock = allow_unlock
         self.read_only = bool(read_only)
-        self.layout = parameters(runtime.context, "MaaNikki_BlessingLock_Layout")
+        self.layout = platform_scroll_layout(parameters(runtime.context, "MaaNikki_BlessingLock_Layout"))
         self._base_layout = deepcopy(self.layout)
         self._tall_mode = False
         self._sort_verified = False

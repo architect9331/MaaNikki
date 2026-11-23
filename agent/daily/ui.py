@@ -646,6 +646,19 @@ class GameUI:
             self.last_pickup_diagnostics["method"] = "pickup_text"
         return found
 
+    @staticmethod
+    def next_page_amount(roi, windows_amount=-600):
+        """Wheel amount for one downward page in a list search.
+
+        On Windows a 600-unit wheel step moves these lists roughly half a view.
+        macOS phased trackpad scrolls move ~2 px per unit, so the same amount
+        jumps several views and skips entries; size the step to ~60% of the
+        visible list height instead.
+        """
+        if sys.platform != "darwin":
+            return windows_amount
+        return -max(40, min(abs(windows_amount), round(roi[3] * 0.6 / 2.1)))
+
     def scroll(self, roi, amount, *, paged=False):
         x, y, w, h = roi
         # post_scroll(dx, dy) uses a default target of (0, 0) and moves
@@ -1272,7 +1285,7 @@ class GameUI:
                 reset = True
                 scroll_steps += 1
                 continue
-            if not self.scroll(scroll_roi, -600, paged=paged):
+            if not self.scroll(scroll_roi, self.next_page_amount(scroll_roi), paged=paged):
                 return False
             self.rt.check_focus()
             next_gen = self.rt._focus_generation

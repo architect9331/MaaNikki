@@ -817,7 +817,7 @@ class Gameplay:
             if clicked_current:
                 continue
             before = frame[ry:ry + rh, rx:rx + rw].copy()
-            if not self.ui.scroll(self.REALM_SCROLL_ROI, -600):
+            if not self.ui.scroll(self.REALM_SCROLL_ROI, self.ui.next_page_amount(self.REALM_SCROLL_ROI)):
                 return expanded_any
             after = self.rt.capture()
             if after is None:

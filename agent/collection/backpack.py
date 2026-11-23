@@ -7,6 +7,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
+import sys
 
 import cv2
 import numpy as np
@@ -872,6 +873,16 @@ def _scan_tab(
                 step_dy = -960
         else:
             step_dy = -4200 if is_tall else -960
+        if sys.platform == "darwin" and not is_tall:
+            # macOS phased trackpad scrolls move inventory grids ~2 px per unit instead of
+            # ~0.21, so the Windows budgets above overshoot the overlap window by ~10x.
+            rate = px_per_unit if px_per_unit is not None else 2.0
+            want_px = 200.0
+            if target_slots is not None and remaining_targets and max_visible_row >= 0:
+                min_target_row = min(r for r, _ in remaining_targets)
+                if min_target_row > max_visible_row + 1:
+                    want_px = min(330.0, max(180.0, (min_target_row - max_visible_row - 1) * ROW_PITCH_EXACT))
+            step_dy = -max(40, min(200, round(want_px / rate)))
 
         moved = False
         for attempt_dy in (step_dy, step_dy // 2, step_dy // 4):
