@@ -31,6 +31,12 @@ COLLECTION_STATISTICS = (
 )
 CRYSTAL_DUPLICATE_RADIUS = 6
 HUB = {"name": "无界枢纽", "province": "星海", "region": "星海", "x": 834.327, "y": 1019.073}
+# The bell only reveals star souls within a limited range, so a route far from the hub shows
+# no markers there. The calendar's 星海拾光 「召唤摇铃」 card (「到流转之枢旁…召唤摇铃」) has a
+# 「立即前往」 that jumps the map to today's 流转之枢 (checkpoint) next to the route; ring there.
+CRYSTAL_GO_RE = r"^(立即)?前往$"
+CRYSTAL_GO_ROI = [250, 450, 1030, 250]
+CRYSTAL_GO_MAX_DISTANCE = 60
 
 
 def marker_location(pose, boxes, scale):
@@ -213,8 +219,12 @@ class Starsea:
                     return False
             self.rt.log("正在长按摇铃键（4 秒）。", detail=True)
             ok = self.rt.hold("bell", 4)
-            if ok:
-                ok = self.rt.ui.wait_page("MaaNikki_MainDetected", seconds=8 if timed else 10)
+            if ok and timed:
+                # Star soul markers fade about 10s after the bell: the caller opens the map right
+                # away instead of waiting for a confirmed main screen (that wait can take ~10s).
+                pass
+            elif ok:
+                ok = self.rt.ui.wait_page("MaaNikki_MainDetected", seconds=10)
                 if not ok and not self.rt.stopped:
                     ok = self.rt.main()
             if not ok and not self.rt.stopped:
@@ -345,7 +355,13 @@ class Starsea:
         # The map animation takes about .65s before the first feature hit;
         # wait_page then needs a second fresh confirmation at least .25s later.
         # This is an upper bound, not an added delay.
-        scan["map_opened"] = self.rt.ui.open_map(self.events.append, attempts=2, seconds=2.0)
+        # Markers fade ~10s after the bell; the full main-screen check in open_map can take
+        # ~9s on macOS, so press the map key straight away when the HUD is already visible.
+        quick = False
+        if self.rt.hit("MaaNikki_MainDetected") and self.rt.key("map", 0):
+            quick = self.rt.ui.wait_page("MaaNikki_Navigation_MapFeature", seconds=3)
+        scan["map_opened"] = quick or self.rt.ui.open_map(self.events.append, attempts=2, seconds=2.0)
+        self.events.append({"type": "crystal_map_open", "quick": quick})
         if not scan["map_opened"]:
             scan["reason"] = "map_unavailable"
             self.events.append({"type": "crystal_snapshot_missing", "reason": "map_unavailable",
@@ -543,6 +559,89 @@ class Starsea:
         with self.rt.input_guard():
             return self._crystals(mode, card)
 
+    def crystal_checkpoints(self):
+        """The distinct teleport checkpoints the crystal routes start from."""
+        checkpoints = {}
+        for n in CRYSTAL_ROUTE_ORDER:
+            route = load_route(self.resource, f"xinghai_crystal_{n}")
+            checkpoint = (route.document.get("teleport") or {}) if route is not None else {}
+            if checkpoint.get("name"):
+                checkpoints.setdefault(checkpoint["name"], dict(checkpoint))
+        return list(checkpoints.values())
+
+    def calendar_crystal_checkpoint(self, teleporter):
+        """Open the 召唤摇铃 card's 「立即前往」 and read which checkpoint the map jumped to."""
+        from .planner import classify
+        from .runtime import parameters
+        checkpoints = self.crystal_checkpoints()
+        if not checkpoints:
+            return None
+        if not (self.rt.ui.calendar() and self.rt.click_template("MaaNikki_Xinghai_Entrance")):
+            self.events.append({"type": "crystal_go", "result": "calendar_unavailable"})
+            return None
+        layout = parameters(self.rt.context, "MaaNikki_Xinghai_DailyLayout")
+        centers, roi = layout["card_centers"], layout["detail_roi"]
+        slot = None
+        for index, center in enumerate(centers):
+            if self.rt.stopped or not self.rt.action("Click", target=center):
+                return None
+            if not self.rt.pause(.6):
+                return None
+            current = classify("xinghai", self.rt.text(roi), index)
+            if current.rule and current.rule.key == "bell":
+                slot = index
+                break
+        self.events.append({"type": "crystal_go_card", "slot": slot})
+        if slot is None:
+            self.rt.log("日历星海拾光里没有找到召唤摇铃任务卡，改在无界枢纽摇铃。", detail=True)
+            return None
+        result = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": CRYSTAL_GO_ROI, "expected": CRYSTAL_GO_RE})
+        box = getattr(getattr(result, "best_result", None), "box", None) if result and result.hit else None
+        if not box:
+            self.events.append({"type": "crystal_go", "result": "button_missing"})
+            self.rt.log("召唤摇铃任务卡上没有「立即前往」，改在无界枢纽摇铃。", detail=True)
+            return None
+        x, y, w, h = [int(v) for v in list(box)[:4]]
+        if not self.rt.action("Click", target=[x+w//2, y+h//2]):
+            return None
+        if not self.rt.ui.wait_page("MaaNikki_Navigation_MapFeature", seconds=8):
+            # A bottom dialogue like the meteor one can hide the normal map marker.
+            if self.rt.hit("MaaNikki_Xinghai_MeteorClose"):
+                self.rt.click_template("MaaNikki_Xinghai_MeteorClose", attempts=1, wait_seconds=0, verify=False)
+            if not self.rt.ui.wait_page("MaaNikki_Navigation_MapFeature", seconds=4):
+                self.events.append({"type": "crystal_go", "result": "map_not_opened"})
+                return None
+        teleporter.deadline = time.monotonic()+20
+        teleporter.zoom()
+        deadline = time.monotonic()+10
+        anchor, since = None, None
+        while not self.rt.stopped and time.monotonic() < deadline:
+            frame = self.rt.capture()
+            nearest = None
+            if frame is not None:
+                try:
+                    pose, _ = teleporter.map_pose(frame)
+                except NavigationError:
+                    pose = None
+                if pose is not None and pose[2] >= .6 and pose[3] >= .01:
+                    nearest = min(((math.hypot(pose[0]-c["x"], pose[1]-c["y"]), c) for c in checkpoints),
+                                  key=lambda item: item[0])
+                    self.events.append({"type": "crystal_go_center", "pose": [pose[0], pose[1]],
+                                        "nearest": nearest[1]["name"], "distance": round(nearest[0], 1)})
+            if nearest is not None and nearest[0] <= CRYSTAL_GO_MAX_DISTANCE:
+                if anchor is None or anchor != nearest[1]["name"]:
+                    anchor, since = nearest[1]["name"], time.monotonic()
+                elif time.monotonic()-since >= .6:
+                    self.rt.log(f"日历「立即前往」指向传送点「{anchor}」，到那里摇铃定位结晶。", detail=True)
+                    return nearest[1]
+            else:
+                anchor, since = None, None
+            if not self.rt.pause(.25):
+                return None
+        self.events.append({"type": "crystal_go", "result": "center_unmatched"})
+        self.rt.log("日历「立即前往」的地图位置没有对上已知传送点，改在无界枢纽摇铃。", detail=True)
+        return None
+
     def _crystals(self, mode, card):
         try:
             teleporter = self.teleporter()
@@ -551,7 +650,15 @@ class Starsea:
                 self.collection_start = self.read_collection_statistics("before")
                 souls = self.collection_start.get("star_soul")
                 return souls is None or souls["collected"] < souls["total"]
-            teleporter.transport(HUB, on_map_ready=record_start)
+            checkpoint = None
+            try:
+                checkpoint = self.calendar_crystal_checkpoint(teleporter)
+            except NavigationError as error:
+                self.events.append({"type": "crystal_go", "result": "error", "reason": str(error)})
+            if checkpoint is None and not self.rt.stopped:
+                self.rt.main()
+            teleporter.transport(checkpoint or HUB, on_map_ready=record_start,
+                                 reuse_map=checkpoint is not None)
             souls = (self.collection_start or {}).get("star_soul")
             if souls is not None and souls["collected"] == souls["total"]:
                 self.events.append({"type": "crystals_already_collected", "source": "before_statistics",
@@ -601,6 +708,40 @@ class Starsea:
                     break
                 if index+1 < len(CRYSTAL_VIEWS):
                     self.rt.log("切换地图视野，继续定位剩余结晶。", detail=True)
+            if selected is None and not self.rt.stopped and not self.crystal_locations:
+                # The bell only reaches nearby star souls: ring at the other checkpoints in turn.
+                tried = {(checkpoint or HUB)["name"]}
+                for other in self.crystal_checkpoints():
+                    if self.rt.stopped or other["name"] in tried:
+                        continue
+                    tried.add(other["name"])
+                    self.rt.log(f"附近没有摇出结晶标记，传送到「{other['name']}」再摇铃。")
+                    if not self.rt.main():
+                        return False
+                    teleporter.transport(other)
+                    for attempt in range(2):
+                        self.prepare_crystals((other["x"], other["y"]))
+                        if not self.ring(at_hub=True, timed=True):
+                            return False
+                        location = self.locate_crystals(teleporter)
+                        if self.crystal_scans[-1]["reason"] == "already_collected":
+                            self.rt.log("星之魄已收集 3/3，本次跑图结晶任务已完成。")
+                            return self.report_collection_statistics()
+                        if location is not None:
+                            selected, distances = self.crystal_selection
+                            self.events.append({"type": "crystal_route_selection", "location": list(location),
+                                                "marker_count": self.crystal_marker_count,
+                                                "ring_checkpoint": other["name"],
+                                                "candidates": distances, "selected": selected})
+                            self.events.append({"type": "crystal_map_handoff", "route": selected["route"]})
+                            break
+                        if not self.rt.main():
+                            return False
+                        if self.crystal_locations or self.crystal_scans[-1]["reason"] not in {
+                                "map_unavailable", "markers_disappeared", "scan_timeout", "click_limit"}:
+                            break
+                    if selected is not None or self.crystal_locations:
+                        break
             if selected is None and not self.rt.stopped and len(self.crystal_locations) >= 2:
                 if self.crystal_routes is None:
                     self.crystal_routes = [load_route(self.resource, f"xinghai_crystal_{n}")
@@ -618,6 +759,22 @@ class Starsea:
                         self.events.append({"type": "crystal_route_selection", "location": list(location),
                                             "marker_count": total, "partial_match": True,
                                             "candidates": distances, "selected": selected})
+            self.crystal_fallback_rest = []
+            if selected is None and not self.rt.stopped and checkpoint is not None:
+                # No markers in bell range: trust the calendar's checkpoint and walk its routes.
+                candidates = []
+                for n in CRYSTAL_ROUTE_ORDER:
+                    route = load_route(self.resource, f"xinghai_crystal_{n}")
+                    if route is not None and (route.document.get("teleport") or {}).get("name") == checkpoint["name"]:
+                        candidates.append(f"xinghai_crystal_{n}")
+                if candidates:
+                    selected = {"route": candidates[0], "distance": None}
+                    self.crystal_fallback_rest = candidates[1:]
+                    self.crystal_marker_count = len(self.crystal_locations)
+                    self.events.append({"type": "crystal_route_selection", "source": "calendar_checkpoint",
+                                        "checkpoint": checkpoint["name"], "candidates": candidates})
+                    self.rt.log(f"摇铃没有显示结晶标记，按日历指向的「{checkpoint['name']}」"
+                                f"选择路线 {'、'.join(candidates)}。")
             if selected is None:
                 # Absence only counts after every known viewport was reached
                 # on a reliable map frame. Partial markers still need routing.
@@ -646,63 +803,70 @@ class Starsea:
                 else:
                     self.rt.log("未能完成结晶地图定位检查，本次停止收集。")
                 return False
-            name = selected["route"]
-            self.rt.log(f"已发现 {self.crystal_marker_count} 个结晶路线标记，"
-                        f"匹配路线 {name}，开始完整跑图收集。", detail=True)
-            nav_ok = False
-            after = None
-            try:
-                nav_ok = self.rt.navigate(name, mode, card, crystal_map_open=True, defer_telemetry=True)
-            finally:
-                if not self.rt.stopped and self.rt.ui.open_map(self.events.append):
-                    after = self.read_collection_statistics("after")
-                before_counts = {
-                    key: value["collected"]
-                    for key, value in (self.collection_start or {}).items()
-                    if isinstance(value, dict) and isinstance(value.get("collected"), int)
-                }
-                after_counts = {
-                    key: value["collected"]
-                    for key, value in (after or {}).items()
-                    if isinstance(value, dict) and isinstance(value.get("collected"), int)
-                }
-                deltas = {
-                    key: after_counts[key] - before_counts[key]
-                    for key in ("star_soul", "starlight_crystal", "starlight_dust")
-                    if key in before_counts and key in after_counts
-                }
-                gained_items = {
-                    label: deltas[key]
-                    for key, label, _, _ in COLLECTION_STATISTICS
-                    if deltas.get(key, 0) > 0
-                }
-                if gained_items:
-                    try_record_adventure_entry(
-                        ROOT,
-                        self.rt,
-                        category="starsea",
-                        task="crystals",
-                        title="星光结晶跑图收集",
-                        detail="、".join(f"{k} +{v}" for k, v in gained_items.items()),
-                        runs=1,
-                        items=gained_items,
-                        status="completed" if nav_ok else "partial",
-                    )
-                crystal_info = {
-                    "selected_route": name,
-                    "marker_count": self.crystal_marker_count,
-                    "partial_match": bool(getattr(self, "crystal_partial_match", False)),
-                    "route_success": bool(nav_ok),
-                    **({"before": before_counts} if before_counts else {}),
-                    **({"after": after_counts} if after_counts else {}),
-                    **({"delta": deltas} if deltas else {}),
-                }
-                self.rt.flush_route_telemetry(crystal=crystal_info)
-            if not nav_ok:
-                if after is not None:
-                    self.report_collection_statistics(result=after, before_only=False)
-                return False
-            return self.report_collection_statistics(result=after, before_only=False)
+            route_names = [selected["route"], *getattr(self, "crystal_fallback_rest", [])]
+            for route_index, name in enumerate(route_names):
+                self.rt.log(f"已发现 {self.crystal_marker_count} 个结晶路线标记，"
+                            f"匹配路线 {name}，开始完整跑图收集。", detail=True)
+                nav_ok = False
+                after = None
+                try:
+                    nav_ok = self.rt.navigate(name, mode, card, crystal_map_open=True, defer_telemetry=True)
+                finally:
+                    if not self.rt.stopped and self.rt.ui.open_map(self.events.append):
+                        after = self.read_collection_statistics("after")
+                    before_counts = {
+                        key: value["collected"]
+                        for key, value in (self.collection_start or {}).items()
+                        if isinstance(value, dict) and isinstance(value.get("collected"), int)
+                    }
+                    after_counts = {
+                        key: value["collected"]
+                        for key, value in (after or {}).items()
+                        if isinstance(value, dict) and isinstance(value.get("collected"), int)
+                    }
+                    deltas = {
+                        key: after_counts[key] - before_counts[key]
+                        for key in ("star_soul", "starlight_crystal", "starlight_dust")
+                        if key in before_counts and key in after_counts
+                    }
+                    gained_items = {
+                        label: deltas[key]
+                        for key, label, _, _ in COLLECTION_STATISTICS
+                        if deltas.get(key, 0) > 0
+                    }
+                    if gained_items:
+                        try_record_adventure_entry(
+                            ROOT,
+                            self.rt,
+                            category="starsea",
+                            task="crystals",
+                            title="星光结晶跑图收集",
+                            detail="、".join(f"{k} +{v}" for k, v in gained_items.items()),
+                            runs=1,
+                            items=gained_items,
+                            status="completed" if nav_ok else "partial",
+                        )
+                    crystal_info = {
+                        "selected_route": name,
+                        "marker_count": self.crystal_marker_count,
+                        "partial_match": bool(getattr(self, "crystal_partial_match", False)),
+                        "route_success": bool(nav_ok),
+                        **({"before": before_counts} if before_counts else {}),
+                        **({"after": after_counts} if after_counts else {}),
+                        **({"delta": deltas} if deltas else {}),
+                    }
+                    self.rt.flush_route_telemetry(crystal=crystal_info)
+                if (route_index+1 < len(route_names) and not self.rt.stopped
+                        and not deltas.get("star_soul", 0) > 0):
+                    self.rt.log(f"路线 {name} 没有收集到星之魄，改跑同一传送点的另一条路线 {route_names[route_index+1]}。")
+                    if after is not None:
+                        self.collection_start = after
+                    continue
+                if not nav_ok:
+                    if after is not None:
+                        self.report_collection_statistics(result=after, before_only=False)
+                    return False
+                return self.report_collection_statistics(result=after, before_only=False)
         except (ValueError, KeyError, OSError, RuntimeError, cv2.error) as error:
             self.events.append({"type": "stopped", "reason": str(error)})
             self.rt.log(f"星光结晶收集停止：{error}")
