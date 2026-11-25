@@ -65,8 +65,8 @@ FALLBACK_TAB_TARGETS = (
     [761, 38],
     [882, 38],
 )
-SHARD_SWITCH_SECONDS = 5.0
-SHARD_SWITCH_ATTEMPTS = 2
+SHARD_SWITCH_SECONDS = 6.0
+SHARD_SWITCH_ATTEMPTS = 3
 # Bottom-left zoom controls at 1280x720 (verified against live screenshots)
 ZOOM_OUT_BTN = [88, 661]
 ZOOM_MIN_TRACK = [128, 661]
