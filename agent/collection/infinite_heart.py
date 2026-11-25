@@ -15,6 +15,7 @@ and local ring-background subtraction removes screen-edge radial vignette fade.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from task_control import task_time as time
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -43,6 +44,11 @@ HEADER_TITLE_ROI = [60, 14, 170, 44]
 SHARD_NAME_ROI = [1040, 72, 230, 52]
 HUD_CURRENCY_ROI = [995, 14, 275, 44]
 HUD_HOME_MANAGE_ROI = [760, 0, 520, 90]
+# The two counters sit either side of a thin divider at x≈1132. On blurrier frames (macOS
+# Retina captures scaled to 1280x720) OCR can read "157 | 494058" as one "157494058", so read
+# each half on its own and only fall back to the combined ROI when a half is unreadable.
+HUD_TOKEN_ROI = [995, 14, 137, 44]
+HUD_BLING_ROI = [1134, 14, 136, 44]
 
 # Known Infinite Heart regional shards (tab order & count vary as players unlock regions,
 # and 3.0 added a 5th top-bar tab plus 西西亚碎片 ver 4 — tabs are discovered dynamically).
@@ -59,6 +65,8 @@ FALLBACK_TAB_TARGETS = (
     [761, 38],
     [882, 38],
 )
+SHARD_SWITCH_SECONDS = 5.0
+SHARD_SWITCH_ATTEMPTS = 2
 # Bottom-left zoom controls at 1280x720 (verified against live screenshots)
 ZOOM_OUT_BTN = [88, 661]
 ZOOM_MIN_TRACK = [128, 661]
@@ -734,12 +742,20 @@ class InfiniteHeartScanner:
                 out.append({"text": str(text), "box": list(box) if box else [0, 0, 0, 0]})
         return out
 
-    def _read_hud_currencies(self, image) -> tuple[int | None, int | None]:
-        tok_cnt, bling_cnt = _parse_hud_currencies(self._ocr_box(image, HUD_CURRENCY_ROI))
+    def _read_hud_currencies(self, frame) -> tuple[int | None, int | None]:
+        def number(roi):
+            digits = [re.sub(r"[,，\s]", "", str(item.get("text") or "")) for item in self._ocr_box(frame, roi)]
+            found = [int(m) for text in digits for m in re.findall(r"\d+", text)]
+            return found[0] if len(found) == 1 else None
+        tok_cnt, bling_cnt = number(HUD_TOKEN_ROI), number(HUD_BLING_ROI)
+        if tok_cnt is None or bling_cnt is None:
+            fb_tok, fb_bling = _parse_hud_currencies(self._ocr_box(frame, HUD_CURRENCY_ROI))
+            tok_cnt = tok_cnt if tok_cnt is not None else fb_tok
+            bling_cnt = bling_cnt if bling_cnt is not None else fb_bling
         if tok_cnt is None:
             # Single-digit token counts (e.g. '1') beside the shard icon can be skipped by full-bar
             # text detection; fall back to direct recognition on the token slot left of the divider.
-            slot = self._ocr_box(image, [1068, 18, 56, 26], only_rec=True)
+            slot = self._ocr_box(frame, [1068, 18, 56, 26], only_rec=True)
             joined = re.sub(r"[,，\s]", "", "".join(it["text"] for it in slot))
             m = re.search(r"\d+", joined)
             if m:
@@ -1161,20 +1177,28 @@ class InfiniteHeartScanner:
                 raise TaskStopped()
             if len(shards_result) >= len(SHARD_NAMES):
                 break
-            if not self.rt.action("Click", target=tab_target) or not self.rt.pause(0.6):
-                raise TaskStopped()
             frame = None
             header = last_header
-            for _ in range(4):
-                if self.rt.stopped:
+            # Switching shards can take ~2s, and on macOS each capture + OCR poll is slow, so wait
+            # by time and click the tab again. Right after the teleport from Home the first shard
+            # took ~16s to open on macOS; give the first open more clicks.
+            attempts = 1 if shards_result else SHARD_SWITCH_ATTEMPTS
+            for _attempt in range(attempts):
+                if not self.rt.action("Click", target=tab_target) or not self.rt.pause(0.6):
                     raise TaskStopped()
-                frame = self.rt.capture()
-                if frame is None:
+                deadline = time.monotonic() + SHARD_SWITCH_SECONDS
+                while time.monotonic() < deadline:
+                    if self.rt.stopped:
+                        raise TaskStopped()
+                    frame = self.rt.capture()
+                    if frame is None:
+                        break
+                    header = (self.rt.text(SHARD_NAME_ROI, image=frame) or "").strip()
+                    if header != last_header:
+                        break
+                    self.rt.pause(0.25)
+                if frame is None or header != last_header:
                     break
-                header = (self.rt.text(SHARD_NAME_ROI, image=frame) or "").strip()
-                if header != last_header:
-                    break
-                self.rt.pause(0.25)
             if frame is None:
                 continue
             last_header = header
