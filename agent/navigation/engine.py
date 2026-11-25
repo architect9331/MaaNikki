@@ -1287,6 +1287,7 @@ class Navigator:
         steady_since = None
         page_ready = False
         failures = 0
+        waited_for_page = False
         while time.monotonic() < end:
             self.inputs.check()
             if self.stopped():
@@ -1295,7 +1296,14 @@ class Navigator:
             if time.monotonic() >= end:
                 break
             page_ready = self.inputs.ready()
+            if page_ready and waited_for_page:
+                waited_for_page = False
+                # A reconnect banner or reward layer can hold the page for most
+                # of the window; give the position checks their own time once
+                # the main page returns (minimap reads take ~1s on macOS).
+                end = min(deadline, max(end, time.monotonic()+15))
             if not page_ready:
+                waited_for_page = True
                 if self.point_action and self.point_action.rt.ui.dismiss_reward() is False:
                     raise NavigationError("未能跳过获取提示。")
                 if self.scene_recovery:
