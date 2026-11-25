@@ -63,9 +63,12 @@ CARD_H = 188
 ROW_PITCH_EXACT = 245.33
 # One scroll step in the 16:9 window must stay inside what
 # _measure_rejuv_scroll_delta can see (~300 px). The macOS controller's
-# trackpad-style scroll moves this grid ~1.7 px per unit, so 480 would overshoot
-# a whole screen; 150 moves ~256 px, just over one row.
-REGULAR_STEP_DY = -150 if sys.platform == "darwin" else -480
+# trackpad-style scroll moves this grid ~1.7-2.1 px per unit, so 480 would overshoot
+# a whole screen. Keep the step near half a row (75 -> ~125-155 px): a step close
+# to one row pitch (245 px) leaves the next row almost where the anchor row was, and
+# rows of look-alike cards (e.g. unrenewed hair busts) then match one row off, so a
+# row is merged into the previous one and lost (full read: 发型 243/278 cards).
+REGULAR_STEP_DY = -75 if sys.platform == "darwin" else -480
 GRID_TOP = 94
 GRID_BOTTOM_MARGIN = 10
 GRID_SCROLL_TARGET = [620, 360]
