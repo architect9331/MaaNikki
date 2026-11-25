@@ -974,7 +974,9 @@ class MinigameBlingRun(Runtime):
                 else:
                     stats["fallback_start_rounds"] = int(stats.get("fallback_start_rounds", 0)) + 1
             if aligned_t_go is not None:
-                unlock_s = aligned_t_go - trigger_at
+                # The wait restarts its trigger after a dialogue press; total_wait_s and the
+                # unlock time are both measured from that (possibly later) trigger.
+                unlock_s = total_wait_s - (course_start - aligned_t_go)
                 launch_tag = "预按前进" if fwd_preheld else "读秒起步"
                 launch_delta = course_start - aligned_t_go
                 self.log(
