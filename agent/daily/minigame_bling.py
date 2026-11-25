@@ -10,6 +10,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import math
 import re
+import sys
 
 import cv2
 from file_io import write_json
@@ -31,6 +32,7 @@ NPC_Y = 10054.80
 NPC_BOOTH_X = 10152.50
 NPC_BOOTH_Y = 10053.50
 NEAR_NPC_RADIUS_PX = 1.6
+NEAR_NPC_PROMPT_RADIUS_PX = 4.0
 POST_ROUTE_NPC_RADIUS_PX = 1.6
 # Historical telemetry (12/12 successes at x <= 10153.425; 3/3 east-side failures at x >= 10153.775)
 # shows the east side of Qimiya's booth blocks interaction even inside a loose arrival radius.
@@ -84,8 +86,13 @@ COURSE_STATIC_POST_LOST_MAX_WAIT = 2.50
 COURSE_STATIC_SINGLE_HIT_EXTEND_SECONDS = 1.50
 COURSE_GO_OFFSET_CAMERA_ASSIST_ON = 0.0
 COURSE_GO_OFFSET_CAMERA_ASSIST_OFF = 0.0
+# On macOS the course can take several seconds longer to load after the entry/retry press, so
+# the countdown is often not visible yet when the blind fallback would start. Keep looking for
+# the timer this much longer before falling back.
+COURSE_TIMER_LATE_EXTRA_SECONDS = 10.0 if sys.platform == "darwin" else 0.0
 ENTRY_FEE_BLING = 100
-CLEAR_REWARD_BLING = 700
+# The 「恭喜获得」 panel after a clear shows 600 Bling (checked on macOS, 2026-11-24).
+CLEAR_REWARD_BLING = 600
 # Fallback start waits when timer OCR never triggers (normal NPC dialogue vs failure retry),
 # wide enough that slower fade/3-2-1 countdowns (4.0-5.5s on retry, 4.5-6.5s on normal)
 # still align via live ticking OCR instead of launching early while movement is locked.
@@ -109,6 +116,13 @@ COURSE_TURNS_CAMERA_ASSIST_OFF: tuple[tuple[str, float, float], ...] = (
     ("right", 2.45, 3.25),
 )
 MAX_CONSECUTIVE_FAILURES = 6
+MAX_START_DIALOGUE_PRESSES = 8
+# The 「挑战成功！」 banner shows for about 2s after the finish line; a round counts only once it is seen.
+ROUND_RESULT_WAIT_SECONDS = 5.0
+ROUND_RESULT_POLL_SECONDS = 0.25
+# Without the banner, keep watching until the 25s course timer runs out and the failure panel appears.
+ROUND_UNCONFIRMED_EXTRA_SECONDS = 15.0
+LEAVE_AFTER_LAST_ROUND_SECONDS = 30.0
 REENTER_NPC_ON_CONSECUTIVE_FAILURE = 3
 MAX_CONSECUTIVE_OVERWORLD_RETURNS = 3
 AT_NPC_VERIFY_RADIUS_PX = 15.0
@@ -117,15 +131,21 @@ AT_NPC_VERIFY_MIN_SCORE = 0.45
 _CAP_RE = re.compile(r"已达.*上限|今日.*上限|获取上限|达到上限|无法获得更多")
 _NO_BLING_RE = re.compile(r"噗灵不足|余额不足")
 _FAIL_BANNER_RE = re.compile(r"挑战失败")
+_CLEAR_BANNER_RE = re.compile(r"挑战成功")
 _RETRY_CONFIRM_RE = re.compile(r"消耗.*噗灵.*重试|是否.*重试")
 _RETRY_BTN_RE = re.compile(r"^重试$")
 _EXIT_BTN_RE = re.compile(r"^退出$")
 _OK_BTN_RE = re.compile(r"^(好的|确认|确定)$")
 _CANCEL_BTN_RE = re.compile(r"^取消$")
-_DIALOGUE_EXIT_RE = re.compile(r"不用了|再见|离开|下次再说|取消|稍候|改天|算了|结束")
+_DIALOGUE_EXIT_RE = re.compile(r"不用了|不了|再见|离开|下次|取消|稍候|改天|算了|结束")
 _DIALOGUE_OPTION_RE = re.compile(r"开始|挑战|规则|介绍|说明|准备|继续|重新")
 _DIALOGUE_MODE_RE = re.compile(r"手动|自动")
 _DIALOGUE_SKIP_RE = re.compile(r"跳过")
+# The 「恭喜获得」 reward panel after a clear waits for F or a click: 「F / 空白区域继续」.
+_CONTINUE_HINT_RE = re.compile(r"空白区域继续|区域继续")
+# After a clear she asks 「要不要再挑战一次？」, explains the rules again and asks for the fee;
+# F picks the highlighted first option (「是的，我想再挑战一次！」 / 「没问题！给你噗灵。」).
+_PAY_CHOICE_RE = re.compile(r"给你噗灵|再挑战一次")
 # Do NOT include the NPC's floating overhead 3D nameplate ('奇米亚') here: AreaPickup spans
 # almost the entire screen and matching '奇米亚' false-positives when Nikki is meters away
 # with no F-interact prompt. When the real F-interact pill is visible, IconTalkFeature hits.
@@ -247,6 +267,7 @@ class MinigameBlingRun(Runtime):
         frame=None,
         enforce_front_zone: bool = False,
     ):
+        self._last_npc_pose = None
         try:
             spec = maps(RESOURCE).get("miraland")
             if spec is None:
@@ -261,13 +282,25 @@ class MinigameBlingRun(Runtime):
                 return None
             locator = Locator(spec)
             pose = locator.locate(frame, hint=(NPC_X, NPC_Y), search_radius=45.0, commit=False)
+            self._last_npc_pose = pose
             if pose and pose.position_reliable and pose.score >= min_score:
                 if math.hypot(pose.x - NPC_X, pose.y - NPC_Y) <= max_radius_px:
                     if not enforce_front_zone or pose.x <= NPC_INTERACT_MAX_X:
                         return pose
-        except Exception:
+        except Exception as error:
+            self._last_npc_pose = f"{type(error).__name__}: {error}"
             return None
         return None
+
+    def _describe_npc_pose(self) -> str:
+        pose = getattr(self, "_last_npc_pose", None)
+        if pose is None:
+            return "未定位到（不在主界面或小地图匹配失败）"
+        if isinstance(pose, str):
+            return f"定位出错（{pose}）"
+        dist = math.hypot(pose.x - NPC_X, pose.y - NPC_Y)
+        return (f"({pose.x:.2f}, {pose.y:.2f})，距 NPC {dist:.2f}，"
+                f"匹配分 {pose.score:.2f}，位置可靠 {pose.position_reliable}")
 
     def _already_near_npc(
         self,
@@ -445,6 +478,33 @@ class MinigameBlingRun(Runtime):
             return bool(self.hit("MaaNikki_MainDetected"))
         return True
 
+    def _leave_after_last_round(self, inputs: ForegroundInput) -> bool:
+        """Close the post-clear screens after the final round and answer 「不了，谢谢你。」.
+
+        The task ends while the screen is still fading back from the course, so wait for her
+        congratulation line or the 「恭喜获得」 panel before handing over to the dialogue exit.
+        """
+        deadline = time.monotonic() + LEAVE_AFTER_LAST_ROUND_SECONDS
+        while not self.stopped and time.monotonic() < deadline:
+            frame = self.capture()
+            if frame is None:
+                return False
+            if self.hit("MaaNikki_MainDetected", image=frame):
+                return True
+            hint = self.text(DIALOGUE_SKIP_ROI, _CONTINUE_HINT_RE.pattern, image=frame)
+            if _CONTINUE_HINT_RE.search(hint):
+                inputs.hold("interact", 0.2, restore=False)
+                if not self.pause(0.8):
+                    return False
+                continue
+            if self._still_in_dialogue(frame):
+                if self._dismiss_npc_dialogue(inputs):
+                    return True
+                continue
+            if not self.pause(0.3):
+                return False
+        return False
+
     def _run_sequence(self, inputs: ForegroundInput, seq: tuple[tuple[str, float] | float, ...]) -> bool:
         for step in seq:
             if self.stopped:
@@ -521,8 +581,8 @@ class MinigameBlingRun(Runtime):
             if is_retry
             else COURSE_TIMER_POLL_START_NORMAL_SECONDS
         )
-        poll_deadline = trigger_at + fallback_wait
-        max_poll_deadline = trigger_at + max(fallback_wait, COURSE_TIMER_MAX_POLL_EXTEND_SECONDS)
+        poll_deadline = trigger_at + fallback_wait + COURSE_TIMER_LATE_EXTRA_SECONDS
+        max_poll_deadline = trigger_at + max(fallback_wait, COURSE_TIMER_MAX_POLL_EXTEND_SECONDS) + COURSE_TIMER_LATE_EXTRA_SECONDS
         allow_prehold = go_offset <= 0.0 and straight_seconds >= 1.0
         post_static_window = (
             min(max(0.5, straight_seconds - 0.35), COURSE_STATIC_POST_LOST_MAX_WAIT)
@@ -539,6 +599,8 @@ class MinigameBlingRun(Runtime):
         fwd_down_at: float | None = None
         aligned_t_go: float | None = None
         last_frame = None
+        dialogue_presses = 0
+        last_dialogue_check = 0.0
 
         def _effective_deadline() -> float:
             deadline = poll_deadline
@@ -636,6 +698,28 @@ class MinigameBlingRun(Runtime):
                     elif not self.pause(sleep_s):
                         return "stopped", 0.0, None, None, False
                     continue
+            elif (
+                first_sample is None
+                and static_hits == 0
+                and fwd_down_at is None
+                and dialogue_presses < MAX_START_DIALOGUE_PRESSES
+                and t_after - last_dialogue_check >= 0.5
+            ):
+                last_dialogue_check = t_after
+                if self._still_in_dialogue(frame):
+                    # Qimiya can say one more line (e.g. the previous best time) after the entry
+                    # fee is paid, and after a clear the reward panel and the fee choice come
+                    # first; the course only starts once they are dismissed.
+                    dialogue_presses += 1
+                    self.log("起跑前仍停留在「奇米亚」对话或奖励弹窗，补按交互键继续。", detail=True)
+                    inputs.hold("interact", 0.2, restore=False)
+                    trigger_at = time.monotonic()
+                    poll_deadline = trigger_at + fallback_wait + COURSE_TIMER_LATE_EXTRA_SECONDS
+                    max_poll_deadline = (trigger_at + max(fallback_wait, COURSE_TIMER_MAX_POLL_EXTEND_SECONDS)
+                                         + COURSE_TIMER_LATE_EXTRA_SECONDS)
+                    if not self._wait_sliced(inputs, trigger_at + COURSE_TIMER_POLL_START_RETRY_SECONDS):
+                        return "stopped", 0.0, None, None, False
+                    continue
             sleep_s = min(
                 COURSE_TIMER_POLL_INTERVAL_SECONDS,
                 max(0.0, _effective_deadline() - time.monotonic()),
@@ -686,6 +770,8 @@ class MinigameBlingRun(Runtime):
         # Never execute the blind movement sequence when the timer never appeared
         # and two consecutive frames confirm the game is still on the overworld main screen.
         if self._confirm_overworld_main(last_frame):
+            return "not_in_course", time.monotonic() - trigger_at, None, None, False
+        if self._still_in_dialogue():
             return "not_in_course", time.monotonic() - trigger_at, None, None, False
         if self.stopped:
             return "stopped", 0.0, None, None, False
@@ -747,6 +833,21 @@ class MinigameBlingRun(Runtime):
                 course_start = max(aligned_t_go + go_offset, fwd_down_at)
                 return "timer_aligned", course_start - trigger_at, aligned_t_go, course_start, fwd_preheld
         return "fallback", fwd_down_at - trigger_at, None, fwd_down_at, False
+
+    def _still_in_dialogue(self, frame=None) -> bool:
+        """NPC dialogue ('跳过'), the reward panel ('空白区域继续') or the fee choice is up, so the course has not started."""
+        if frame is None:
+            frame = self.capture()
+        if frame is None or self.hit("MaaNikki_MainDetected", image=frame):
+            return False
+        hint = self.text(
+            DIALOGUE_SKIP_ROI, f"{_DIALOGUE_SKIP_RE.pattern}|{_CONTINUE_HINT_RE.pattern}", image=frame
+        )
+        if _CONTINUE_HINT_RE.search(hint):
+            return True
+        if hint and "跳过全部" not in hint:
+            return True
+        return bool(self.text(DIALOGUE_CHOICE_ROI, _PAY_CHOICE_RE.pattern, image=frame))
 
     def _confirm_overworld_main(self, initial_frame=None) -> bool:
         """Confirm on two frames that the game is idle on the overworld main screen."""
@@ -938,6 +1039,7 @@ class MinigameBlingRun(Runtime):
         )
         info["has_retry_confirm"] = has_retry_confirm
         info["has_failed"] = has_failed
+        info["cleared"] = bool(_CLEAR_BANNER_RE.search(joined))
         if _NO_BLING_RE.search(joined):
             info["state"] = "no_bling"
         elif _CAP_RE.search(joined):
@@ -946,6 +1048,29 @@ class MinigameBlingRun(Runtime):
             info["state"] = "retry_confirm"
         elif has_failed:
             info["state"] = "failed"
+        return info
+
+    def _await_round_result(self, inputs) -> dict:
+        """Watch the screen after the course keys and report whether 「挑战成功」 was seen.
+
+        Pressing on through the result screens blindly can land on 「重试」 after a timed-out
+        round and pay again, so success needs the banner and failure needs the failure panel.
+        """
+        started = time.monotonic()
+        cleared = False
+        info = self._inspect_settlement()
+        while not self.stopped:
+            cleared = cleared or info.get("cleared", False)
+            if info["state"] != "continue":
+                break
+            elapsed = time.monotonic() - started
+            if elapsed >= ROUND_RESULT_WAIT_SECONDS and (cleared or self._is_main_detected(info)):
+                break
+            if elapsed >= ROUND_RESULT_WAIT_SECONDS + ROUND_UNCONFIRMED_EXTRA_SECONDS:
+                break
+            inputs.wait(ROUND_RESULT_POLL_SECONDS, restore=False)
+            info = self._inspect_settlement()
+        info["cleared"] = cleared
         return info
 
     def _click_guarded(self, box: list[int], generation: int, *, cursor_pos: bool = True) -> bool | None:
@@ -1438,6 +1563,16 @@ class MinigameBlingRun(Runtime):
 
     def _enter_via_npc_dialogue(self, inputs: ForegroundInput, stats: dict) -> str:
         """Open Qimiya dialogue, verify entry, then finish menu selection before marking paid."""
+        if not self._wait_for_npc_interact(timeout_s=1.5) and not self._approach_npc_for_interact(inputs):
+            if self.stopped:
+                return "stopped"
+            # Leaving the course can drop Nikki further from Qimiya than the short nudge reaches.
+            self.log("退出挑战后不在「奇米亚」交互范围内，重新走回 NPC…")
+            nav_ok = self._run_route(getattr(self, "_route_name", DEFAULT_ROUTE))
+            if self.stopped:
+                return "stopped"
+            if not self._verify_post_route(inputs, nav_ok):
+                return "not_entered"
         open_state = self._open_npc_dialogue(inputs)
         if open_state != "opened":
             if open_state == "not_entered":
@@ -1651,12 +1786,15 @@ class MinigameBlingRun(Runtime):
                     self.log("未能确认大世界主界面，无法开始小游戏。")
                     return {"action": "stop", "success": False}
             if navigate:
-                if self._already_near_npc(enforce_front_zone=True) and (
-                    self._can_interact_with_npc()
-                    or self._already_near_npc(max_radius_px=1.0, enforce_front_zone=True)
-                ):
+                # Standing right beside her can still read ~2.5 px off on the minimap, so a visible
+                # 「对话」 prompt is trusted within a wider radius.
+                if (
+                    self._already_near_npc(max_radius_px=NEAR_NPC_PROMPT_RADIUS_PX, enforce_front_zone=True)
+                    and self._can_interact_with_npc()
+                ) or self._already_near_npc(max_radius_px=1.0, enforce_front_zone=True):
                     self.log("检测到已位于「穿梭大冒险」NPC 交互范围内，直接开始挑战。")
                 else:
+                    self.log(f"未判定为已在 NPC 旁，需要跑图：{self._describe_npc_pose()}。", detail=True)
                     need_route = True
             elif not self._verify_near_npc():
                 stats["stop_reason"] = "not_near_npc"
@@ -1835,9 +1973,10 @@ class MinigameBlingRun(Runtime):
                         )
                         break
                     continue
-                inputs.wait(5.0, restore=False)
-
-                info = self._inspect_settlement()
+                info = self._await_round_result(inputs)
+                if self.stopped:
+                    stats["stop_reason"] = "stopped"
+                    break
                 if info["state"] in ("failed", "retry_confirm"):
                     _settle_entry(stats)
                     stats["failed_rounds"] += 1
@@ -1916,6 +2055,13 @@ class MinigameBlingRun(Runtime):
                         break
                     continue
 
+                if not info["cleared"]:
+                    _settle_entry(stats)
+                    stats["failed_rounds"] += 1
+                    stats["stop_reason"] = "result_unconfirmed"
+                    self.log("本局跑完后没有看到「挑战成功」，也没有出现失败界面，无法确认结果；"
+                             "为避免误按重试继续扣噗灵，任务停止。本局按失败计。")
+                    return False
                 stats["completed_rounds"] += 1
                 _settle_entry(stats)
                 consecutive_failures = 0
@@ -2010,6 +2156,7 @@ class MinigameBlingRun(Runtime):
                 if end_info["state"] in ("failed", "retry_confirm"):
                     self._exit_failure_to_main(inputs, end_info)
                 elif not self._is_main_detected(end_info):
+                    self._leave_after_last_round(inputs)
                     self.main()
         finally:
             self._log_run_summary(stats, started_at)
@@ -2027,8 +2174,13 @@ class MinigameBlingRun(Runtime):
             camera_assist = bool(raw_assist)
         navigate = bool(settings.get("navigate", True))
         route_name = str(settings.get("route") or DEFAULT_ROUTE).strip()
+        self._route_name = route_name
         global_background = self.background_mode()
         allow_background = bool(settings.get("background", True)) or global_background
+        if sys.platform == "darwin" and allow_background:
+            # macOS cannot send input the game accepts while it is in the background.
+            self.log("macOS 不支持后台运行，刷噗灵全程在前台进行，请保持游戏在前台。")
+            allow_background = False
 
         if not allow_background and not inputs_allowed():
             self.log("关闭后台运行时，小游戏刷噗灵需要当前连接使用前台鼠标和键盘（Seize）。")
