@@ -687,8 +687,14 @@ class Navigator:
                 raise SceneUnavailable("小地图位置或主界面需要重新确认。")
             if pose.heading is None:
                 stable_since = origin = None
+                if time.monotonic() >= deadline:
+                    break
                 continue
-            if time.monotonic() >= deadline:
+            # A frame that arrives after the deadline still counts if it agrees with the
+            # previous one: on slower captures (about 1s per minimap read on macOS) the
+            # second read of a 2s window always lands just past it.
+            late = time.monotonic() >= deadline
+            if late and stable_since is None:
                 break
             now = self.pose_at
             offset = angle_delta(pose.heading, origin) if origin is not None else 0
@@ -705,6 +711,8 @@ class Navigator:
                 self.heading_last_frame = self.locator.last_frame
                 self.heading_evidence_saved = False
                 return pose
+            if late:
+                break
         self.event({"type": "heading_unstable", "diagnostics": dict(self.locator.heading_diagnostics)})
         raise HeadingUncertain("小地图方向未能稳定，已停止移动。")
 
