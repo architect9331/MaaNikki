@@ -16,6 +16,10 @@
 //!    frontmost, the wrapper clicks the title bar once (windowed mode).
 //! 3. **No relative mouse move** (camera turn) on macOS. Implemented here with
 //!    CGEvent mouse-moved events carrying deltas.
+//! 4. **The window can move after connecting.** Right after launch the game window jumps
+//!    between displays for a few seconds, and the inner controller keeps mapping pointer
+//!    moves to the position it saw first (clicks landed ~150 pt low). Pointer moves are
+//!    posted here from the window's current bounds instead.
 //!
 //! Key codes: MaaNikki sends Windows virtual-key codes; the macOS controller expects
 //! macOS virtual key codes (kVK_*). They are translated here.
@@ -82,6 +86,8 @@ pub struct MacWindowController {
     window_id: u32,
     input_method: u64,
     geometry: Mutex<Option<Geometry>>,
+    /// Mouse button held by touch_down, so touch_move posts drag events.
+    held: Mutex<Option<i32>>,
 }
 
 impl MacWindowController {
@@ -91,7 +97,34 @@ impl MacWindowController {
             window_id,
             input_method,
             geometry: Mutex::new(None),
+            held: Mutex::new(None),
         }
+    }
+
+    /// Screen point (global display coordinates) of a game-view point, from the window's
+    /// current bounds. None in background input mode or before the first screenshot.
+    fn screen_point(&self, x: i32, y: i32) -> Option<(f64, f64)> {
+        if self.input_method & INPUT_GLOBAL_EVENT == 0 {
+            return None;
+        }
+        let g = self.geometry()?;
+        let (bx, by, bw, bh) = mac::window_bounds(self.window_id)?;
+        if g.inner_w == 0 || g.inner_h == 0 || bw <= 0.0 || bh <= 0.0 {
+            return None;
+        }
+        let (ix, iy) = g.to_inner(x, y);
+        Some((
+            bx + ix as f64 * bw / g.inner_w as f64,
+            by + iy as f64 * bh / g.inner_h as f64,
+        ))
+    }
+
+    fn held(&self) -> Option<i32> {
+        *self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_held(&self, contact: Option<i32>) {
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = contact;
     }
 
     fn geometry(&self) -> Option<Geometry> {
@@ -216,20 +249,36 @@ impl CustomControllerCallback for MacWindowController {
     /// controller still positions the pointer (its window-offset mapping is correct).
     fn touch_down(&self, contact: i32, x: i32, y: i32, _pressure: i32) -> bool {
         self.wake_if_needed();
-        let (ix, iy) = self.map(x, y);
-        if !self.wait_ok(self.inner.post_touch_move(contact, ix, iy, 0)) {
+        let moved = match self.screen_point(x, y) {
+            Some((sx, sy)) => mac::post_mouse_move(sx, sy, None),
+            None => {
+                let (ix, iy) = self.map(x, y);
+                self.wait_ok(self.inner.post_touch_move(contact, ix, iy, 0))
+            }
+        };
+        if !moved {
             return false;
         }
         sleep(Duration::from_millis(16));
-        mac::post_mouse_button(contact, true)
+        let pressed = mac::post_mouse_button(contact, true);
+        if pressed {
+            self.set_held(Some(contact));
+        }
+        pressed
     }
 
     fn touch_move(&self, contact: i32, x: i32, y: i32, pressure: i32) -> bool {
-        let (ix, iy) = self.map(x, y);
-        self.wait_ok(self.inner.post_touch_move(contact, ix, iy, pressure))
+        match self.screen_point(x, y) {
+            Some((sx, sy)) => mac::post_mouse_move(sx, sy, self.held()),
+            None => {
+                let (ix, iy) = self.map(x, y);
+                self.wait_ok(self.inner.post_touch_move(contact, ix, iy, pressure))
+            }
+        }
     }
 
     fn touch_up(&self, contact: i32) -> bool {
+        self.set_held(None);
         mac::post_mouse_button(contact, false)
     }
 
@@ -465,6 +514,15 @@ mod mac {
         y: f64,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CGRect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+
     type Ref = *const c_void;
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -485,7 +543,9 @@ mod mac {
             wheel3: i32,
         ) -> Ref;
         fn CGWindowListCopyWindowInfo(option: u32, window: u32) -> Ref;
+        fn CGRectMakeWithDictionaryRepresentation(dict: Ref, rect: *mut CGRect) -> bool;
         static kCGWindowOwnerPID: Ref;
+        static kCGWindowBounds: Ref;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -638,6 +698,51 @@ mod mac {
                 CFRelease(source);
             }
             ok
+        }
+    }
+
+    /// Current window frame in global display coordinates (points, top-left origin).
+    pub fn window_bounds(window_id: u32) -> Option<(f64, f64, f64, f64)> {
+        unsafe {
+            let list = CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, window_id);
+            if list.is_null() {
+                return None;
+            }
+            let mut rect = CGRect::default();
+            let mut found = false;
+            if CFArrayGetCount(list) > 0 {
+                let info = CFArrayGetValueAtIndex(list, 0);
+                let bounds = CFDictionaryGetValue(info, kCGWindowBounds);
+                if !bounds.is_null() {
+                    found = CGRectMakeWithDictionaryRepresentation(bounds, &mut rect);
+                }
+            }
+            CFRelease(list);
+            (found && rect.w > 0.0 && rect.h > 0.0).then_some((rect.x, rect.y, rect.w, rect.h))
+        }
+    }
+
+    /// Move the pointer to a global point; a drag event while a button is held.
+    pub fn post_mouse_move(x: f64, y: f64, held: Option<i32>) -> bool {
+        let kind = match held {
+            None => K_CG_EVENT_MOUSE_MOVED,
+            Some(0) => 6,  // kCGEventLeftMouseDragged
+            Some(1) => 7,  // kCGEventRightMouseDragged
+            Some(_) => 27, // kCGEventOtherMouseDragged
+        };
+        let button = held.map(|c| c.clamp(0, 2) as u32).unwrap_or(0);
+        unsafe {
+            let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM);
+            let event = CGEventCreateMouseEvent(source, kind, CGPoint { x, y }, button);
+            if !source.is_null() {
+                CFRelease(source);
+            }
+            if event.is_null() {
+                return false;
+            }
+            CGEventPost(K_CG_HID_EVENT_TAP, event);
+            CFRelease(event);
+            true
         }
     }
 
