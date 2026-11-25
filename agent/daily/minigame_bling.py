@@ -90,6 +90,15 @@ COURSE_GO_OFFSET_CAMERA_ASSIST_OFF = 0.0
 # the countdown is often not visible yet when the blind fallback would start. Keep looking for
 # the timer this much longer before falling back.
 COURSE_TIMER_LATE_EXTRA_SECONDS = 10.0 if sys.platform == "darwin" else 0.0
+# On macOS each capture + timer OCR takes ~0.4s, so waiting for two ticking frames starts the
+# course ~0.8s after the unlock and Gate 1's laser is already there. The timer is also hidden
+# during the 3-2-1 countdown there (no frozen 00:25.000 frame), so watch the countdown badge
+# instead: on 「2」/「1」 or 「挑战开始」, pre-hold forward and the first turn key (the game ignores
+# movement until the unlock) and trust the first ticking frame for the turn timeline.
+MAC_PREHOLD_LAUNCH = sys.platform == "darwin"
+MAC_PREHOLD_POST_STATIC_SECONDS = 1.2
+COUNTDOWN_BADGE_ROI = [570, 280, 140, 150]
+_COUNTDOWN_BADGE_RE = re.compile(r"^[12]$|战开|开始")
 ENTRY_FEE_BLING = 100
 # The 「恭喜获得」 panel after a clear shows 600 Bling (checked on macOS, 2026-11-24).
 CLEAR_REWARD_BLING = 600
@@ -550,6 +559,18 @@ class MinigameBlingRun(Runtime):
                 saw_static = True
         return None, saw_static
 
+    def _detect_countdown_unlock(self, frame, captured_at: float) -> float | None:
+        """Estimate the unlock time from the 3-2-1 badge or the 「挑战开始」 banner (macOS)."""
+        text = self.text(COUNTDOWN_BADGE_ROI, _COUNTDOWN_BADGE_RE.pattern, image=frame)
+        if not text:
+            return None
+        text = text.strip()
+        if text == "2":
+            return captured_at + 1.5
+        if text == "1":
+            return captured_at + 0.5
+        return captured_at - 0.1
+
     def _detect_course_timer(self, frame) -> float | None:
         """Read the ticking top-center 00:25.000 countdown directly via OCR."""
         remaining, _ = self._detect_course_timer_state(frame)
@@ -564,6 +585,7 @@ class MinigameBlingRun(Runtime):
         straight_seconds: float,
         camera_assist: bool,
         is_retry: bool,
+        presteer=None,
     ) -> tuple[str, float, float | None, float | None, bool]:
         """Launch immediately on countdown unlock via static-timer pre-hold and live t_go sync."""
         fallback_wait = (
@@ -583,9 +605,12 @@ class MinigameBlingRun(Runtime):
         )
         poll_deadline = trigger_at + fallback_wait + COURSE_TIMER_LATE_EXTRA_SECONDS
         max_poll_deadline = trigger_at + max(fallback_wait, COURSE_TIMER_MAX_POLL_EXTEND_SECONDS) + COURSE_TIMER_LATE_EXTRA_SECONDS
-        allow_prehold = go_offset <= 0.0 and straight_seconds >= 1.0
+        mac_prehold = MAC_PREHOLD_LAUNCH and go_offset <= 0.0 and straight_seconds < 1.0
+        allow_prehold = go_offset <= 0.0 and (straight_seconds >= 1.0 or mac_prehold)
         post_static_window = (
-            min(max(0.5, straight_seconds - 0.35), COURSE_STATIC_POST_LOST_MAX_WAIT)
+            MAC_PREHOLD_POST_STATIC_SECONDS
+            if mac_prehold
+            else min(max(0.5, straight_seconds - 0.35), COURSE_STATIC_POST_LOST_MAX_WAIT)
             if allow_prehold
             else COURSE_STATIC_SINGLE_HIT_EXTEND_SECONDS
         )
@@ -598,6 +623,7 @@ class MinigameBlingRun(Runtime):
         last_static_at: float | None = None
         fwd_down_at: float | None = None
         aligned_t_go: float | None = None
+        countdown_unlock_est: float | None = None
         last_frame = None
         dialogue_presses = 0
         last_dialogue_check = 0.0
@@ -605,7 +631,10 @@ class MinigameBlingRun(Runtime):
         def _effective_deadline() -> float:
             deadline = poll_deadline
             if fwd_down_at is not None and last_static_at is not None:
-                deadline = min(deadline, last_static_at + post_static_window)
+                anchor = last_static_at
+                if countdown_unlock_est is not None:
+                    anchor = max(anchor, countdown_unlock_est)
+                deadline = min(deadline, anchor + post_static_window)
             return deadline
 
         while not self.stopped and time.monotonic() < _effective_deadline():
@@ -646,6 +675,8 @@ class MinigameBlingRun(Runtime):
                     and static_hits >= COURSE_STATIC_PREHOLD_MIN_HITS
                 ):
                     inputs._down(fwd)
+                    if mac_prehold and presteer is not None:
+                        inputs._down(presteer)
                     fwd_down_at = time.monotonic()
             elif remaining is not None:
                 t_go = captured_at - (COURSE_TIMER_INITIAL_SECONDS - remaining)
@@ -664,6 +695,11 @@ class MinigameBlingRun(Runtime):
                         ):
                             aligned_t_go = 0.5 * (prev_t_go + t_go)
                             break
+                    if mac_prehold and last_static_at is not None:
+                        # Keys are already down; one ticking frame after the frozen 00:25.000
+                        # is enough to anchor the turn timeline, a second OCR costs ~0.4s.
+                        aligned_t_go = t_go
+                        break
                     # When a prior frozen 00:25.000 already confirmed the 3-2-1 countdown,
                     # a freshly ticking frame already completes a 2-frame 25.000 -> 24.xxx
                     # transition; launch immediately without paying a third OCR cycle.
@@ -698,6 +734,25 @@ class MinigameBlingRun(Runtime):
                     elif not self.pause(sleep_s):
                         return "stopped", 0.0, None, None, False
                     continue
+            elif (
+                mac_prehold
+                and fwd_down_at is None
+                and (unlock_est := self._detect_countdown_unlock(frame, captured_at)) is not None
+            ):
+                countdown_unlock_est = unlock_est
+                last_static_at = captured_at
+                static_hits = COURSE_STATIC_PREHOLD_MIN_HITS
+                first_sample = None
+                inputs._down(fwd)
+                if presteer is not None:
+                    inputs._down(presteer)
+                fwd_down_at = time.monotonic()
+                poll_deadline = min(
+                    max_poll_deadline,
+                    max(poll_deadline, max(captured_at, unlock_est) + post_static_window),
+                )
+                self.log("起跑对齐：识别到倒数，已预按前进和第一个转向。", detail=True)
+                continue
             elif (
                 first_sample is None
                 and static_hits == 0
@@ -758,6 +813,9 @@ class MinigameBlingRun(Runtime):
             if first_sample is not None:
                 est_t_go = first_sample[2]
                 align_mode = "timer_aligned"
+            elif countdown_unlock_est is not None:
+                est_t_go = countdown_unlock_est
+                align_mode = "countdown_fallback"
             else:
                 est_t_go = (last_static_at + 0.10) if last_static_at is not None else fwd_down_at
                 align_mode = "static_fallback"
@@ -896,6 +954,7 @@ class MinigameBlingRun(Runtime):
                     straight_seconds=straight_seconds,
                     camera_assist=camera_assist,
                     is_retry=retry_started_at is not None,
+                    presteer=(steer_keys[turns[0][0]] if straight_seconds <= 0 and turns else None),
                 )
             )
             if align_mode == "stopped" or self.stopped:
