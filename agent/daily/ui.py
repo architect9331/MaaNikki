@@ -39,6 +39,9 @@ _RE_SAFE_AREA_BODY = re.compile(r"是否返回安全[区區]域")
 DISCONNECT_NOTICE_ROI = [360, 220, 560, 300]
 _RE_DISCONNECT_NOTICE_BODY = re.compile(r"返回登[录錄]界面|尝试重新进入游[戏戲]")
 _RE_UPDATE_RESTART_BODY = re.compile(r"更新完成.*(?:请|請)重[启啟啓]|(?:请|請)重[启啟啓]游[戏戲]")
+# stable() needs four similar frames. A macOS capture takes ~0.5s, so the short
+# remainder of a wait_page deadline cannot hold four of them there.
+STABLE_MIN_SECONDS = 2.5 if sys.platform == "darwin" else .6
 BLESSING_OVERFLOW_MODAL_ROI = [360, 195, 560, 315]
 _RE_BLESSING_OVERFLOW_TITLE = re.compile(r"祝福[闪閃]光[数數]量溢出")
 _RE_BLESSING_OVERFLOW_BODY = re.compile(r"祝福[闪閃]光[数數]量已超[过過]容量上限")
@@ -1411,7 +1414,7 @@ class GameUI:
                 confirmations += 1
                 if confirmations >= 2:
                     if stable:
-                        remaining = max(.6, deadline-time.monotonic())
+                        remaining = max(STABLE_MIN_SECONDS, deadline-time.monotonic())
                         if not self.stable(.98, seconds=remaining, roi=roi):
                             return False
                         if self.rt.stopped:
