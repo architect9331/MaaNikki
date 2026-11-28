@@ -9,6 +9,7 @@ pretask 声明的 entry（MaaNikki_StartGame）会在客户端连上窗口后继
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 
@@ -18,12 +19,31 @@ WINDOW_SETTLE_SECONDS = 3.0
 LINGER_EXIT_SECONDS = 10.0
 
 
+# Same filter as the nikki_macos controller's title_regex in interface.json.
+CLIENT_TITLE_RE = re.compile(r"^\s*(Infinity\s*Nikki|无限暖暖|無限暖暖)\s*$")
+
+
 def _game_window():
     for pid in mw.running_pids():
         window_id = mw.main_window_id(pid)
         if window_id:
             return pid, window_id
     return None
+
+
+def _client_can_find_window() -> bool:
+    """Whether the client's title search would find the game window now.
+
+    The window exists a second or two before the game gives it its title, and
+    the client connects by title right after this pretask exits.
+    """
+    try:
+        from maa.toolkit import Toolkit
+        windows = Toolkit.find_desktop_windows()
+    except Exception:
+        return True  # Cannot check here; keep the old size-only wait.
+    return any(w.class_name == mw.GAME_BUNDLE_ID and CLIENT_TITLE_RE.match(w.window_name)
+               for w in windows)
 
 
 def _clear_lingering(log) -> None:
@@ -65,7 +85,7 @@ def start(timeout: float, record: dict, save_record, log=print) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         found = _game_window()
-        if found:
+        if found and _client_can_find_window():
             pid, window_id = found
             # Let the window finish its first layout before the client connects to it.
             time.sleep(WINDOW_SETTLE_SECONDS)
