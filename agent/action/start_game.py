@@ -160,8 +160,12 @@ def _entry_menu_visible(frame) -> bool:
     if frame is None or frame.shape[0] < 340 or frame.shape[1] < 1245:
         return True
     import cv2
+    # Count only the near-white icon strokes. An edge-density test also fired
+    # on the shop-window entry scene's frames (Canny 10.8 with the column gone),
+    # so the click was repeated until the task gave up while the world loaded.
+    # Column shown: 4.5% white; hidden: 0.1-0.2% on both entry scenes seen.
     gray = cv2.cvtColor(frame[30:340, 1165:1245], cv2.COLOR_BGR2GRAY)
-    return float((gray > 225).mean()) > .015 or float(cv2.Canny(gray, 80, 160).mean()) > 6
+    return float((gray > 225).mean()) > .01
 
 
 def _startup_user32():
