@@ -710,8 +710,12 @@ class Teleporter:
         after = frame[y0:y1, x0:x1]
         # A newly opened candidate list row renders a translucent dark banner
         # over the map terrain; a baked map label at the same pixel position
-        # remains visually identical before and after the click.
-        return self.rt.ui.similarity(before, after) < .96
+        # remains visually identical before and after the click. Over the flat
+        # green Home map the darkened banner keeps nearly the same colour
+        # direction (CCORR 0.962 for 星实之树), so also accept a large mean
+        # pixel change (41 there; a static label stays near 0).
+        return (self.rt.ui.similarity(before, after) < .96
+                or float(cv2.absdiff(before, after).mean()) > 12)
 
     def _find_candidate_entry(self, name, *, click=False):
         """Find a freshly appeared candidate list entry, ignoring static map labels."""
