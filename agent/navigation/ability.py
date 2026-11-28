@@ -497,10 +497,16 @@ class Ability:
         header = self.ui.roi("AreaAbilityPlanChangeButton")
         entry = self.ui.roi(f"AreaAbilityPlan{plan}Button")
         entries = [self.ui.roi(f"AreaAbilityPlan{index}Button") for index in (1, 2, 3)]
+        last_names = []
         def plan_list_visible():
             names = [self.plan_name(roi) for roi in entries]
             self.rt.evidence.observe("ability_plan", requested=plan, roi=entry, names=names)
-            return all(names)
+            # The list slides down when it opens. A fast capture mid-slide can
+            # cut a thin final glyph (方案二 read as 方案), so accept the names
+            # only once the next frame reads them the same.
+            settled = all(names) and names == last_names
+            last_names[:] = names
+            return settled
         def open_plan_list():
             return self.ui.ability_page() and self.ui.enter_page(
                 lambda: self.rt.action("Click", target=header), plan_list_visible,
