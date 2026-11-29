@@ -1001,6 +1001,10 @@ class RenewalScanner:
         }
         self.scanned_levels: dict[str, int] = {}
         self.scanned_renewed: dict[str, bool] = {}
+        # Full mode saves after every category, and each save only sees what the
+        # earlier saves have not written yet; these keep the run's running totals.
+        self._saved_added = 0
+        self._saved_levels = 0
         self._last_scan_frame: np.ndarray | None = None
 
     def _owned_groups(self, role: dict) -> set[str]:
@@ -1917,7 +1921,7 @@ class RenewalScanner:
         now = datetime.now(timezone.utc).isoformat()
         self.summary["updated_at"] = now
 
-        added_total = [0]
+        saved = {}
 
         def update(data):
             wardrobe = data.setdefault("wardrobe", {})
@@ -1949,9 +1953,9 @@ class RenewalScanner:
                     wardrobe["scoring"] = scoring
 
             added, _inv_complete = self._merge_wardrobe_inventory(data, now)
-            added_total[0] = added
-            self.summary["added_items"] = added
-            self.summary["updated_levels"] = changed_levels
+            saved.update(added=added, levels=changed_levels)
+            self.summary["added_items"] = self._saved_added + added
+            self.summary["updated_levels"] = self._saved_levels + changed_levels
             wardrobe["renewal_scan"] = dict(self.summary)
 
             if self.summary.get("complete"):
@@ -1969,6 +1973,9 @@ class RenewalScanner:
                 mats["crafted_consumed"] = {}
 
         self.account.update(update)
+        # Count them only once they are on disk; a failed write is retried by the next save.
+        self._saved_added += saved.get("added", 0)
+        self._saved_levels += saved.get("levels", 0)
 
     def run(self) -> bool:
         if not self.open():
