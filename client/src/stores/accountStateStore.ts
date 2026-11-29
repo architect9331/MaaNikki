@@ -83,6 +83,15 @@ export interface AccountView {
       scanned_cards?: number;
       matched_groups?: number;
       unmatched_count?: number;
+      pending_review?: {
+        id: string;
+        part: string;
+        part_name?: string;
+        ocr_name?: string;
+        level?: number;
+        renewed?: boolean;
+        style?: number | null;
+      }[];
     };
   };
   infinite_heart?: {

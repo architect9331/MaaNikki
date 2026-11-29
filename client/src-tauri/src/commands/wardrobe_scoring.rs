@@ -268,6 +268,355 @@ pub async fn save_material_plan(account_key: String, mut materials: Value) -> Re
     .map_err(|error| error.to_string())?
 }
 
+fn clean_ocr_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| ch.is_alphanumeric() || *ch == '_' || ('\u{4e00}'..='\u{9fff}').contains(ch))
+        .collect()
+}
+
+struct GroupCatalogRecord {
+    part: String,
+    base_gid: i64,
+    name: String,
+    quality: i64,
+    reward_gid: Option<i64>,
+    reward_name: Option<String>,
+    reward_quality: Option<i64>,
+}
+
+fn resolve_catalog_group(catalog: &Value, group_id: &str) -> Option<GroupCatalogRecord> {
+    let game_items = catalog.get("game_items")?.as_object()?;
+    let mut matches: Vec<(i64, &Value)> = game_items
+        .iter()
+        .filter_map(|(gid_str, meta)| {
+            if meta.get("group").and_then(Value::as_str) != Some(group_id) {
+                return None;
+            }
+            let gid = gid_str.parse::<i64>().ok()?;
+            Some((gid, meta))
+        })
+        .collect();
+    if matches.is_empty() {
+        return None;
+    }
+    matches.sort_by_key(|(gid, meta)| {
+        let is_not_base = meta.get("group").and_then(Value::as_str) != Some(&gid.to_string());
+        (is_not_base, *gid)
+    });
+    let (base_gid, first) = matches[0];
+    let part = first.get("part").and_then(Value::as_str)?.to_owned();
+    let name = first
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let quality = first.get("quality").and_then(Value::as_i64).unwrap_or(3);
+    let mut reward_gid = None;
+    let mut reward_name = None;
+    let mut reward_quality = None;
+    for (gid, meta) in &matches {
+        if meta.get("glow_reward").and_then(Value::as_bool) == Some(true) {
+            reward_gid = Some(*gid);
+            reward_name = meta.get("name").and_then(Value::as_str).map(str::to_owned);
+            reward_quality = Some(
+                meta.get("quality")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(quality),
+            );
+            break;
+        }
+    }
+    Some(GroupCatalogRecord {
+        part,
+        base_gid,
+        name,
+        quality,
+        reward_gid,
+        reward_name,
+        reward_quality,
+    })
+}
+
+fn merge_confirmed_item_into_snapshot(
+    snapshot: &mut Value,
+    rec: &GroupCatalogRecord,
+    part_name: &str,
+    is_renewed: bool,
+    now: &str,
+) {
+    let Some(snap_obj) = snapshot.as_object_mut() else {
+        return;
+    };
+    let parts = snap_obj
+        .entry("parts")
+        .or_insert_with(|| json!({}));
+    let Some(parts_obj) = parts.as_object_mut() else {
+        return;
+    };
+    let pstate = parts_obj.entry(rec.part.clone()).or_insert_with(|| {
+        json!({
+            "name": part_name,
+            "items": [],
+            "scanned_count": 0,
+            "reused_count": 0,
+            "ambiguous_count": 0,
+            "unconfirmed_count": 0,
+            "complete": false,
+        })
+    });
+    let Some(pstate_obj) = pstate.as_object_mut() else {
+        return;
+    };
+    let items = pstate_obj
+        .entry("items")
+        .or_insert_with(|| json!([]))
+        .as_array_mut();
+    let Some(items_arr) = items else {
+        return;
+    };
+    let has_gid = |arr: &Vec<Value>, target: i64| -> bool {
+        arr.iter().any(|row| {
+            row.get("item_ids")
+                .and_then(Value::as_array)
+                .is_some_and(|ids| ids.iter().any(|id| id.as_i64() == Some(target)))
+        })
+    };
+    if !has_gid(items_arr, rec.base_gid) {
+        items_arr.push(json!({
+            "class_id": -1,
+            "item_ids": [rec.base_gid],
+            "names": [rec.name],
+            "qualities": [rec.quality],
+            "source": "rejuvenate_manual",
+        }));
+    }
+    if is_renewed {
+        if let Some(rgid) = rec.reward_gid {
+            if !has_gid(items_arr, rgid) {
+                items_arr.push(json!({
+                    "class_id": -1,
+                    "item_ids": [rgid],
+                    "names": [rec.reward_name.as_deref().unwrap_or(&rec.name)],
+                    "qualities": [rec.reward_quality.unwrap_or(rec.quality)],
+                    "source": "rejuvenate_renewed",
+                }));
+            }
+        }
+    }
+    let part_len = items_arr.len() as u64;
+    pstate_obj.insert("scanned_count".into(), json!(part_len));
+    let total_scanned: u64 = parts_obj
+        .values()
+        .filter_map(|p| p.get("scanned_count").and_then(Value::as_u64))
+        .sum();
+    snap_obj.insert("scanned_count".into(), json!(total_scanned));
+    snap_obj.insert("updated_at".into(), json!(now));
+}
+
+#[tauri::command]
+pub async fn get_pending_renewal_reviews() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let key = active_key()?;
+        let role = read_role(&key)?;
+        let pending = role
+            .get("wardrobe")
+            .and_then(|w| w.get("renewal_scan"))
+            .and_then(|r| r.get("pending_review"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(json!({
+            "account_key": key,
+            "uid": role["uid"],
+            "pending_review": pending,
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn resolve_pending_renewal_review(
+    account_key: String,
+    review_id: String,
+    action: String,
+    group_id: Option<String>,
+    save_alias: Option<bool>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_account_key(&account_key) {
+            return Err("账号 UID 无效。".into());
+        }
+        if action != "confirm" && action != "dismiss" {
+            return Err("无效的确认操作类型。".into());
+        }
+        let scoring_path = resolve_data_file("resource/data/wardrobe_scoring.json")?;
+        let catalog = read_json(&scoring_path)?.ok_or("缺少搭配计分资料，请更新资源。")?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut remaining_out = Vec::<Value>::new();
+        let mut confirmed_name: Option<String> = None;
+
+        update_role(&account_key, |role| {
+            if active_key()? != account_key {
+                return Err("账号已切换，请刷新页面。".into());
+            }
+            let wardrobe = role
+                .as_object_mut()
+                .ok_or("账号数据格式无效。")?
+                .entry("wardrobe")
+                .or_insert_with(|| json!({}));
+            let pending_list = wardrobe
+                .get("renewal_scan")
+                .and_then(|r| r.get("pending_review"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let target = pending_list
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(review_id.as_str()))
+                .cloned()
+                .ok_or("该待确认记录已处理或不存在，请刷新后重试。")?;
+
+            if action == "confirm" {
+                let gid = group_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or("请选择对应的服装条目。")?;
+                let rec = resolve_catalog_group(&catalog, gid)
+                    .ok_or("所选服装不在当前图鉴资料中。")?;
+                let level = target
+                    .get("level")
+                    .and_then(Value::as_u64)
+                    .map(|v| v.min(11))
+                    .unwrap_or(0);
+                let is_renewed = level == 11
+                    || target
+                        .get("renewed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                let part_name = catalog
+                    .get("part_names")
+                    .and_then(|m| m.get(&rec.part))
+                    .and_then(Value::as_str)
+                    .or_else(|| target.get("part_name").and_then(Value::as_str))
+                    .unwrap_or(&rec.part);
+                confirmed_name = Some(rec.name.clone());
+
+                // 1) Update wardrobe.scoring.levels
+                let scoring_val = wardrobe
+                    .as_object_mut()
+                    .ok_or("衣柜数据格式无效。")?
+                    .entry("scoring")
+                    .or_insert_with(|| {
+                        json!({
+                            "schema_version": 1,
+                            "heart": { "flat": [0, 0, 0, 0, 0], "stat": [0, 0, 0, 0, 0, 0], "part": [0, 0, 0, 0, 0, 0], "display": 0 },
+                            "levels": {},
+                            "rank_thresholds": {},
+                        })
+                    });
+                if let Some(sobj) = scoring_val.as_object_mut() {
+                    let levels = sobj
+                        .entry("levels")
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                        .ok_or("衣服等级数据格式无效。")?;
+                    levels.insert(gid.to_owned(), json!(level));
+                    sobj.insert("updated_at".into(), json!(now));
+                }
+
+                // 2) Merge into wardrobe.inventory and wardrobe.last_scan
+                for snap_key in ["inventory", "last_scan"] {
+                    if let Some(snap) = wardrobe.get_mut(snap_key) {
+                        if snap.is_object() {
+                            merge_confirmed_item_into_snapshot(
+                                snap, &rec, part_name, is_renewed, &now,
+                            );
+                        }
+                    }
+                }
+
+                // 3) Remember confirmed OCR alias so future scans match automatically
+                if save_alias.unwrap_or(true) {
+                    let ocr_raw = target
+                        .get("ocr_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let clean_ocr = clean_ocr_key(ocr_raw);
+                    if !clean_ocr.is_empty() {
+                        let aliases = wardrobe
+                            .as_object_mut()
+                            .ok_or("衣柜数据格式无效。")?
+                            .entry("renewal_confirmed_aliases")
+                            .or_insert_with(|| json!({}));
+                        if let Some(aobj) = aliases.as_object_mut() {
+                            if aobj.len() >= 500 {
+                                if let Some(first_k) = aobj.keys().next().cloned() {
+                                    aobj.remove(&first_k);
+                                }
+                            }
+                            aobj.insert(format!("{}:{}", rec.part, clean_ocr), json!(gid));
+                        }
+                    }
+                }
+            }
+
+            // 4) Remove handled item from pending_review and refresh unmatched_count
+            let remaining: Vec<Value> = pending_list
+                .into_iter()
+                .filter(|entry| entry.get("id").and_then(Value::as_str) != Some(review_id.as_str()))
+                .collect();
+            let rem_len = remaining.len();
+            remaining_out = remaining.clone();
+            if let Some(rscan) = wardrobe.get_mut("renewal_scan").and_then(Value::as_object_mut) {
+                rscan.insert("pending_review".into(), Value::Array(remaining));
+                rscan.insert("unmatched_count".into(), json!(rem_len));
+                rscan.insert("updated_at".into(), json!(now));
+            }
+
+            // 5) Reset material consumption baselines when a new item was confirmed
+            if action == "confirm" {
+                let wb_snap = wardrobe
+                    .get("inventory")
+                    .filter(|v| v["complete"] == true)
+                    .or_else(|| wardrobe.get("last_scan"));
+                let wb_key = wb_snap.map(|s| {
+                    format!(
+                        "{}:{}",
+                        s.get("updated_at").and_then(Value::as_str).unwrap_or(""),
+                        s.get("scanned_count").and_then(Value::as_u64).unwrap_or(0)
+                    )
+                });
+                if let Some(wb_key) = wb_key {
+                    let mats = role
+                        .as_object_mut()
+                        .ok_or("账号数据格式无效。")?
+                        .entry("materials")
+                        .or_insert_with(|| json!({}));
+                    if let Some(mobj) = mats.as_object_mut() {
+                        mobj.insert("wardrobe_baseline_key".into(), json!(wb_key));
+                        mobj.insert("crafted_consumed".into(), json!({}));
+                        mobj.insert(
+                            "renewal_baseline_key".into(),
+                            json!(format!("{wb_key}|{now}")),
+                        );
+                        mobj.insert("renewal_consumed".into(), json!({}));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+
+        Ok(json!({
+            "pending_review": remaining_out,
+            "confirmed_name": confirmed_name,
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 fn find_x6game_dirs() -> Vec<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {

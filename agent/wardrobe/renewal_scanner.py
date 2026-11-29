@@ -1,6 +1,7 @@
 """Full tall-window Clothing Glow-Up (服装焕新) scanner for clothing levels & renewal state."""
 from __future__ import annotations
 
+import base64
 from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -17,7 +18,12 @@ from collection.backpack import wardrobe_snapshot, wardrobe_snapshot_key
 from collection.material_pursuit import load_catalogs, record_material_history
 from daily.settings import ROOT
 from tall_window import clamp_capture_park_point, safe_capture_y_range, tall_window, window_hwnd
-from .glyph_match import clean_clothing_name, match_catalog_candidates, parse_style_major
+from .glyph_match import (
+    clean_clothing_name,
+    match_catalog_candidates,
+    parse_style_major,
+    rank_catalog_candidates,
+)
 from .model import WardrobeCatalog
 from .scanner import MAKEUP_PARTS, PEAR_PAL_NEXT_PAGE, PEAR_PAL_PREV_PAGE
 
@@ -237,6 +243,47 @@ class RejuvenateModel:
             allow_short_drop=True,
             allow_visual=True,
         )
+
+    def suggest_groups(
+        self,
+        part: str,
+        raw_names: list[str] | tuple[str, ...],
+        *,
+        exclude_groups: set[str] | None = None,
+        style: int | None = None,
+        limit: int = 6,
+    ) -> list[dict]:
+        """Return top ranked unmatched catalog candidates for manual user confirmation."""
+        entries = self.part_entries.get(part) or []
+        if not entries:
+            return []
+        if exclude_groups:
+            pool: list[tuple[str, tuple[str, ...], int | None]] = []
+            for key, groups, maj in entries:
+                rem = tuple(g for g in groups if g not in exclude_groups)
+                if rem:
+                    pool.append((key, rem, maj))
+        else:
+            pool = entries
+        ranked = rank_catalog_candidates(list(raw_names), pool, style=style, limit=limit)
+        out: list[dict] = []
+        seen_grp: set[str] = set()
+        for _key, groups, sc in ranked:
+            grp = groups[0]
+            if grp in seen_grp:
+                continue
+            meta = self.group_meta.get(grp)
+            if not meta:
+                continue
+            seen_grp.add(grp)
+            out.append({
+                "group": grp,
+                "name": meta["name"],
+                "quality": int(meta.get("quality") or 3),
+                "major": meta.get("major"),
+                "score": round(float(sc), 3),
+            })
+        return out
 
     def category_name(self, cid: str) -> str:
         meta = self.meta_by_id.get(cid)
@@ -730,6 +777,34 @@ def has_renewed_star(frame: np.ndarray, bx: int, by: int) -> bool:
     return int(np.sum(gray > 235)) >= 25
 
 
+def _encode_card_thumbnail(crop: np.ndarray | None) -> str | None:
+    """Encode an unmatched card crop as a compact JPEG data URL (~5-8 KB) for manual confirmation."""
+    if crop is None or crop.size == 0:
+        return None
+    h, w = crop.shape[:2]
+    if h < 20 or w < 20:
+        return None
+    target_w = 136
+    target_h = max(24, int(round(h * (target_w / float(w)))))
+    resized = cv2.resize(crop, (target_w, target_h), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+    if not ok:
+        return None
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def _extract_card_crop(frame: np.ndarray, bx: int, by: int) -> np.ndarray | None:
+    if frame is None:
+        return None
+    y0 = max(0, by - 4)
+    y1 = min(frame.shape[0], by + 226)
+    x0 = max(0, bx - 6)
+    x1 = min(frame.shape[1], bx + CARD_W + 6)
+    if y1 - y0 < 40 or x1 - x0 < 40:
+        return None
+    return frame[y0:y1, x0:x1].copy()
+
+
 def _read_single_ocr(
     rt,
     frame: np.ndarray,
@@ -1086,10 +1161,12 @@ class RenewalScanner:
             "updated_levels": 0,
             "unmatched_count": 0,
             "unmatched_samples": [],
+            "pending_review": [],
             "parts": {},
         }
         self.scanned_levels: dict[str, int] = {}
         self.scanned_renewed: dict[str, bool] = {}
+        self._confirmed_aliases: dict[str, str] = {}
         # Full mode saves after every category, and each save only sees what the
         # earlier saves have not written yet; these keep the run's running totals.
         self._saved_added = 0
@@ -1541,6 +1618,7 @@ class RenewalScanner:
         # faded by RetainerBox_0's BottomMask or mid-FadeIn can be re-read cleanly once scrolled
         # away from the viewport edge, and remaining OCR misreads can be reconciled after the scan.
         unmatched_slots: dict[tuple[int, int], tuple[int, str, int | None, bool, list[str], int | None]] = {}
+        unmatched_crops: dict[tuple[int, int], np.ndarray] = {}
         matched_groups_in_cat: set[str] = set()
         renewed_slots: set[tuple[int, int]] = set()
         known_tail_streak = 0
@@ -1550,6 +1628,7 @@ class RenewalScanner:
 
         def _record_matched_slot(slot_key: tuple[int, int], groups: list[str], lv: int, renewed: bool) -> bool:
             unmatched_slots.pop(slot_key, None)
+            unmatched_crops.pop(slot_key, None)
             matched_slots.add(slot_key)
             owned_hits = [g for g in groups if g in owned_groups]
             targets = owned_hits if owned_hits else [groups[0]]
@@ -1645,6 +1724,9 @@ class RenewalScanner:
                                     else (prev_u[5] if prev_u else None)
                                 )
                                 unmatched_slots[slot_key] = (by, best_raw, lv, renewed, merged_vars, merged_style)
+                                crop = _extract_card_crop(src_frame, FIRST_X + col * COL_PITCH, by)
+                                if crop is not None:
+                                    unmatched_crops[slot_key] = crop
                             known_tail_streak = 0
                             continue
                         was_known = _record_matched_slot(slot_key, groups, lv, renewed)
@@ -1816,11 +1898,31 @@ class RenewalScanner:
                     self._last_scan_frame = settled
                     _process_ocr_rows(settled, retry_spec, allow_incremental_stop=False)
 
-        # Post-category background reconciliation: exclude every group already matched cleanly in
-        # this category and match remaining OCR misreads using style-pill + glyph visual similarity
-        # + 2-char edge-drop recovery, assigning greedily from highest confidence to prevent clashes.
+        # Post-category background reconciliation:
+        # 1) Apply any user-confirmed OCR aliases remembered from prior manual confirmations.
+        # 2) Exclude every group already matched cleanly in this category and match remaining
+        #    OCR misreads using style-pill + glyph visual similarity + 2-char edge-drop recovery.
         if unmatched_slots and not self.rt.stopped:
             reconciled_notes: list[str] = []
+            if self._confirmed_aliases:
+                for slot_key, (_u_by, raw_name, lv, renewed, variants, _style_major) in list(sorted(unmatched_slots.items())):
+                    if lv is None or not variants:
+                        continue
+                    alias_grp: str | None = None
+                    for alt in variants:
+                        clean_alt = clean_clothing_name(alt)
+                        if not clean_alt:
+                            continue
+                        cand_grp = self._confirmed_aliases.get(f"{cid}:{clean_alt}")
+                        if cand_grp and cand_grp not in matched_groups_in_cat:
+                            meta = self.model.group_meta.get(cand_grp)
+                            if meta and meta.get("part") == cid:
+                                alias_grp = cand_grp
+                                break
+                    if alias_grp is not None:
+                        _record_matched_slot(slot_key, [alias_grp], lv, renewed)
+                        meta_name = (self.model.group_meta.get(alias_grp) or {}).get("name") or alias_grp
+                        reconciled_notes.append(f"{raw_name}->{meta_name}(记忆)")
             while True:
                 best_pick: tuple[float, tuple[int, int], str, list[str], str, int, bool, str] | None = None
                 for slot_key, (_u_by, raw_name, lv, renewed, variants, style_major) in sorted(unmatched_slots.items()):
@@ -1855,10 +1957,31 @@ class RenewalScanner:
         cat_renewed = len(renewed_slots)
         self.summary["scanned_cards"] += cat_cards
         self.summary["unmatched_count"] += cat_unmatched
-        for _slot_key, (_u_by, raw_name, lv, _u_ren, _u_vars, _u_style) in sorted(unmatched_slots.items()):
+        part_label = self.model.category_name(cid)
+        for slot_key, (_u_by, raw_name, lv, u_ren, u_vars, u_style) in sorted(unmatched_slots.items()):
             if lv is not None and len(self.summary["unmatched_samples"]) < 20:
                 self.summary["unmatched_samples"].append({
                     "part": cid, "name": raw_name, "level": lv,
+                })
+            if lv is not None and len(self.summary["pending_review"]) < 30:
+                clean_ocr = clean_clothing_name(raw_name)
+                row_idx, col_idx = slot_key
+                self.summary["pending_review"].append({
+                    "id": f"{cid}:{row_idx}:{col_idx}:{clean_ocr or 'blank'}",
+                    "part": cid,
+                    "part_name": part_label,
+                    "ocr_name": raw_name,
+                    "level": int(lv),
+                    "renewed": bool(lv == RENEWED_LEVEL or u_ren),
+                    "style": u_style,
+                    "image": _encode_card_thumbnail(unmatched_crops.get(slot_key)),
+                    "candidates": self.model.suggest_groups(
+                        cid,
+                        u_vars,
+                        exclude_groups=matched_groups_in_cat,
+                        style=u_style,
+                        limit=6,
+                    ),
                 })
         if cat_unmatched > 0:
             rem_preview = "、".join(
@@ -2130,7 +2253,33 @@ class RenewalScanner:
             saved.update(added=added, levels=changed_levels)
             self.summary["added_items"] = self._saved_added + added
             self.summary["updated_levels"] = self._saved_levels + changed_levels
-            wardrobe["renewal_scan"] = dict(self.summary)
+            summary_copy = dict(self.summary)
+            if self.mode == "incremental":
+                prev_pending = (
+                    (wardrobe.get("renewal_scan") or {}).get("pending_review")
+                    if isinstance(wardrobe.get("renewal_scan"), dict)
+                    else None
+                )
+                if isinstance(prev_pending, list) and prev_pending:
+                    new_pending = list(summary_copy.get("pending_review") or [])
+                    seen_keys = {
+                        (str(item.get("part") or ""), clean_clothing_name(item.get("ocr_name") or ""))
+                        for item in new_pending
+                        if isinstance(item, dict)
+                    }
+                    merged_pending = list(new_pending)
+                    for old_item in prev_pending:
+                        if not isinstance(old_item, dict):
+                            continue
+                        key = (str(old_item.get("part") or ""), clean_clothing_name(old_item.get("ocr_name") or ""))
+                        if key in seen_keys:
+                            continue
+                        seen_keys.add(key)
+                        merged_pending.append(old_item)
+                        if len(merged_pending) >= 30:
+                            break
+                    summary_copy["pending_review"] = merged_pending
+            wardrobe["renewal_scan"] = summary_copy
 
             if self.summary.get("complete"):
                 cn = (((data.get("observations") or {}).get("pearpal_notebook") or {}).get("summary") or {}).get("cloth_num")
@@ -2157,6 +2306,12 @@ class RenewalScanner:
         if not self.ensure_list_view():
             raise RuntimeError("未能确认服装焕新列表页面")
         role = self.account.load()
+        raw_aliases = (role.get("wardrobe") or {}).get("renewal_confirmed_aliases")
+        self._confirmed_aliases = (
+            {str(k): str(v) for k, v in raw_aliases.items() if k and v}
+            if isinstance(raw_aliases, dict)
+            else {}
+        )
         owned_groups = self._owned_groups(role)
         prev_levels = {
             str(k): int(v)

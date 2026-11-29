@@ -266,6 +266,8 @@ pub fn run() {
             commands::wardrobe_scoring::get_wardrobe_scoring,
             commands::wardrobe_scoring::save_wardrobe_scoring,
             commands::wardrobe_scoring::save_material_plan,
+            commands::wardrobe_scoring::get_pending_renewal_reviews,
+            commands::wardrobe_scoring::resolve_pending_renewal_review,
             commands::wardrobe_scoring::list_game_photos,
             commands::wardrobe_scoring::read_game_photo_base64,
             commands::infinite_heart::get_infinite_heart,

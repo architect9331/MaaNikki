@@ -38,6 +38,7 @@ import { REALM_GOAL_LABELS } from '@/utils/nikkiOptions';
 import { CollectionRegionFilter } from './CollectionRegionFilter';
 import { GlowPrepConfigPanel } from './GlowPrepConfigPanel';
 import { ManualReadButton, ManualReadLogStrip } from './ManualReadControls';
+import { PendingRenewalReviewButton, PendingRenewalReviewModal } from './PendingRenewalReviewModal';
 import { secondaryButton } from './ui/FeaturePage';
 import { PlanEmpty, PlanLayout, PlanListPanel, PlanPanel, bulkButton, planCheckbox, planField } from './CollectionPlan';
 import { MaterialForecastPanel } from './RealmForecastPanel';
@@ -61,7 +62,9 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
   const [listRegion, setListRegion] = useState<'all' | CollectionRegion>('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [showManual, setShowManual] = useState(false);
+  const [showPendingReview, setShowPendingReview] = useState(false);
   const [extraEnergy, setExtraEnergy] = useState(0);
+  const pendingReviewCount = account?.wardrobe?.renewal_scan?.pending_review?.length ?? 0;
 
   useEffect(() => {
     if (activeUid) void load(`${activeUid}:${account?.updated_at ?? wardrobeUpdatedAt}:${refreshToken}`);
@@ -405,6 +408,13 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
   return (
     <div className="space-y-4">
       <ManualReadLogStrip modes={['renewal', 'renewal_inc', 'backpack']} />
+      <PendingRenewalReviewModal
+        open={showPendingReview}
+        onClose={() => setShowPendingReview(false)}
+        onResolved={() => {
+          if (activeUid) void load(`${activeUid}:manual:${Date.now()}`);
+        }}
+      />
       <PlanPanel
         goal="renewal"
         tone={unknownLevels ? 'warn' : 'ok'}
@@ -420,6 +430,7 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
         }
         actions={
           <>
+            <PendingRenewalReviewButton count={pendingReviewCount} onClick={() => setShowPendingReview(true)} />
             {hasRenewalBaseline && (
               <ManualReadButton targetMode="renewal_inc" idleLabel="增量同步" primary={unknownLevels > 0} />
             )}

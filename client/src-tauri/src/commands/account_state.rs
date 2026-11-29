@@ -354,6 +354,20 @@ fn read_account_state_cached(
             }
         }
     }
+    // Keep account-state polling lightweight by stripping inline card thumbnails from pending_review;
+    // the full payload (with images & candidates) is fetched on demand when opening the review modal.
+    if let Some(pending) = wardrobe
+        .get_mut("renewal_scan")
+        .and_then(|v| v.get_mut("pending_review"))
+        .and_then(Value::as_array_mut)
+    {
+        for entry in pending.iter_mut() {
+            if let Some(object) = entry.as_object_mut() {
+                object.remove("image");
+                object.remove("candidates");
+            }
+        }
+    }
     let infinite_heart = source
         .and_then(|v| v.get("infinite_heart"))
         .cloned()

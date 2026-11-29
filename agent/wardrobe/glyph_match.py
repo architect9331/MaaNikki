@@ -396,3 +396,77 @@ def match_catalog_candidates(
             return best_overall[1], best_overall[2], best_overall[3], best_overall[0]
 
     return None, [], None, 0.0
+
+
+def rank_catalog_candidates(
+    raw_names: list[str] | tuple[str, ...],
+    entries: list[tuple[str, tuple[str, ...], int | None]],
+    *,
+    style: int | None = None,
+    limit: int = 6,
+) -> list[tuple[str, tuple[str, ...], float]]:
+    """Rank top catalog candidates for manual user confirmation of stubborn unmatched cards.
+
+    Combines style agreement, substring containment, character overlap, and GDI glyph
+    visual similarity so the true clothing item rises to the top even under heavy OCR noise.
+    """
+    candidates: list[str] = []
+    for raw in raw_names:
+        for cand in expand_name_candidates(raw):
+            if cand not in candidates:
+                candidates.append(cand)
+    if not entries or limit <= 0:
+        return []
+
+    best_by_groups: dict[tuple[str, ...], tuple[float, str]] = {}
+    for key, groups, maj in entries:
+        style_bonus = 0.0
+        if style is not None and maj is not None:
+            style_bonus = 0.14 if maj == style else -0.08
+        best_sc = -1.0
+        if not candidates:
+            best_sc = style_bonus
+        for cand in candidates:
+            n_c, n_k = len(cand), len(key)
+            if not n_c or not n_k:
+                continue
+            if cand == key:
+                sc = 1.0
+            elif cand in key or key in cand:
+                ratio = min(n_c, n_k) / max(n_c, n_k)
+                sc = 0.72 + 0.24 * ratio
+            elif n_c == n_k:
+                # Cheap shared-char pre-score before rendering glyphs on every entry.
+                exact = sum(a == b for a, b in zip(cand, key))
+                set_ov = len(set(cand) & set(key)) / max(n_c, 1)
+                if exact > 0 or set_ov > 0 or (style is not None and maj == style):
+                    sc = sum(glyph_similarity(a, b) for a, b in zip(cand, key)) / n_c
+                else:
+                    sc = 0.25 * set_ov
+            elif abs(n_c - n_k) == 1:
+                shorter, longer = (cand, key) if n_c < n_k else (key, cand)
+                best_align = 0.0
+                for skip in range(len(longer)):
+                    sub = longer[:skip] + longer[skip + 1:]
+                    exact = sum(a == b for a, b in zip(shorter, sub))
+                    if exact > 0:
+                        al = sum(glyph_similarity(a, b) for a, b in zip(shorter, sub)) / len(longer)
+                        if al > best_align:
+                            best_align = al
+                sc = best_align if best_align > 0 else 0.45 * (len(set(cand) & set(key)) / max(n_c, n_k))
+            else:
+                inter = len(set(cand) & set(key))
+                sc = 0.55 * (inter / max(n_c, n_k))
+            total = sc + style_bonus
+            if total > best_sc:
+                best_sc = total
+        prev = best_by_groups.get(groups)
+        if prev is None or best_sc > prev[0]:
+            best_by_groups[groups] = (best_sc, key)
+
+    ranked = sorted(
+        ((key, groups, sc) for groups, (sc, key) in best_by_groups.items()),
+        key=lambda item: (-item[2], item[0]),
+    )
+    return ranked[:limit]
+

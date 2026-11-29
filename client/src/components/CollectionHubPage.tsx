@@ -24,6 +24,7 @@ import { BlessingProgressPanel } from './BlessingProgressPage';
 import { useCollectionHubStore, type CollectionTab } from '@/stores/collectionHubStore';
 import { WardrobeCraftingPlanner } from './WardrobeCraftingPlanner';
 import { WardrobeRenewalPlanner } from './WardrobeRenewalPlanner';
+import { PendingRenewalReviewButton, PendingRenewalReviewModal } from './PendingRenewalReviewModal';
 import { PearpalStatusPill } from './PearpalAccount';
 
 type Tab = CollectionTab;
@@ -50,11 +51,13 @@ export function CollectionHubPage({ onClose }: { onClose: () => void }) {
   // Tabs mount on first visit (also when another page links straight to one).
   useEffect(() => { setOpened((previous) => previous.has(tab) ? previous : new Set(previous).add(tab)); }, [tab]);
   const [showDetails, setShowDetails] = useState(false);
+  const [showPendingReview, setShowPendingReview] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const busy = ['starting', 'reading', 'stopping'].includes(status);
   const closetBusy = busy && (mode === 'wardrobe' || mode === 'renewal' || mode === 'renewal_inc');
   const scan = data?.wardrobe?.last_scan ?? data?.wardrobe?.inventory;
   const renewalScan = data?.wardrobe?.renewal_scan;
+  const pendingReviewCount = renewalScan?.pending_review?.length ?? 0;
   const hasClosetBaseline = Boolean(scan?.complete && renewalScan?.complete);
   const pearpalClothNum = data?.observations?.pearpal_notebook?.summary?.cloth_num;
   const recordedClothNum = data?.wardrobe?.pearpal_cloth_num;
@@ -142,6 +145,7 @@ export function CollectionHubPage({ onClose }: { onClose: () => void }) {
     {opened.has('closet') && <div className={clsx('space-y-4', tab !== 'closet' && 'hidden')}>
       <StatusBar tone={tone} title={closetBusy ? (READ_SPECS[mode]?.busyText ?? wardrobeLabels[status]) : !scan || errorHere || accountError ? wardrobeLabels['idle'] : scan.complete ? '衣柜记录完整' : '衣柜记录未读完'}
         detail={errorHere || accountError || summary}>
+        <PendingRenewalReviewButton count={pendingReviewCount} onClick={() => setShowPendingReview(true)} />
         {(scan || closetBusy) && <button type="button" onClick={() => setShowDetails((value) => !value)} aria-expanded={showDetails || closetBusy} className={secondaryButton}>
           读取详情<ChevronDown className={clsx('h-3.5 w-3.5 transition-transform', (showDetails || closetBusy) && 'rotate-180')} />
         </button>}
@@ -175,5 +179,10 @@ export function CollectionHubPage({ onClose }: { onClose: () => void }) {
     {opened.has('blessing') && <div className={clsx(tab !== 'blessing' && 'hidden')}><BlessingProgressPanel refreshToken={refreshToken} /></div>}
     {opened.has('backpack') && <div className={clsx(tab !== 'backpack' && 'hidden')}><BackpackViewerPanel refreshToken={refreshToken} /></div>}
     {opened.has('heart') && <div className={clsx(tab !== 'heart' && 'hidden')}><InfiniteHeartPanel refreshToken={refreshToken} /></div>}
+    <PendingRenewalReviewModal
+      open={showPendingReview}
+      onClose={() => setShowPendingReview(false)}
+      onResolved={() => setRefreshToken((previous) => previous + 1)}
+    />
   </FeaturePage>;
 }
