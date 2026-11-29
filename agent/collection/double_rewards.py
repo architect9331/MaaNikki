@@ -16,6 +16,7 @@ from action.blessing_pursuit import (
     ORGANIZE_OPTIONS,
     blessing_focus,
     blessing_mode,
+    blessing_rainbow_reserve,
     blessing_region_order,
     glow_shortfall,
     organization_issue,
@@ -370,6 +371,7 @@ def run_shared_bless_collection(
             power_mode=(blessing_mode(role_state) == "power"),
             max_farm_runs=max_runs,
             region_order=blessing_region_order(role_state),
+            rainbow_reserve=blessing_rainbow_reserve(role_state),
         )
         if full_workflow:
             if flow.target_complete():

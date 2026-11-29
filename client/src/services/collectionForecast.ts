@@ -57,6 +57,8 @@ export interface ForecastInput {
   decompose: boolean;
   /** Optional realm source -> 0-based region priority rank (lower is farmed first). */
   sourcePriority?: Record<string, number>;
+  /** Final missing rainbow colors reserved for direct-to-rainbow items (ignored in kindOnly mode). */
+  rainbowReserve?: number;
   schedule?: ForecastSchedule;
 }
 
@@ -119,12 +121,18 @@ function trial(input: ForecastInput, seed: number) {
     if (part.kindOnly) return part.normalMissing > 0 ? 1 : 0;
     return part.normalMissing * (1 - input.rainbow) / part.normalTotal + (part.rainbowMissing ? input.rainbow : 0);
   };
+  const isKindOnly = parts.some((part) => part.kindOnly);
+  const rainbowReserve = isKindOnly ? 0 : Math.max(0, Math.floor(input.rainbowReserve ?? 0));
   const open = (index: number) => parts[index].normalMissing > 0 || parts[index].rainbowMissing;
   const firstOpen = parts.findIndex((_, index) => open(index));
-  const total = parts.reduce((sum, part) => sum + part.normalMissing + Number(part.rainbowMissing), 0);
   const normalTotal = parts.reduce((sum, part) => sum + part.normalMissing, 0);
+  const rainbowTotal = parts.reduce((sum, part) => sum + Number(part.rainbowMissing), 0);
+  const total = normalTotal + Math.max(0, rainbowTotal - rainbowReserve);
   const openParts = parts.map((_, index) => index).filter(open);
-  const isKindOnly = parts.some((part) => part.kindOnly);
+
+  let normalRemaining = normalTotal;
+  let rainbowRemaining = rainbowTotal;
+  const currentDone = () => total - (normalRemaining + Math.max(0, rainbowRemaining - rainbowReserve));
 
   const partEmbryoCount = openParts.reduce((sum, index) => sum + Math.max(0, parts[index].embryos ?? 0), 0);
   let queue: number[];
@@ -169,6 +177,7 @@ function trial(input: ForecastInput, seed: number) {
 
   const upgrade = () => {
     for (;;) {
+      if (done >= total) return 'done';
       queue = queue.filter(open);
       if (!queue.length) return 'done';
       if (bling < COST_BLING + reserveBling) return 'bling';
@@ -199,8 +208,9 @@ function trial(input: ForecastInput, seed: number) {
       if (part.kindOnly) {
         if (part.normalMissing > 0) {
           part.normalMissing = 0;
-          done++;
+          normalRemaining--;
           normalDone++;
+          done = currentDone();
         } else {
           duplicates++;
         }
@@ -209,12 +219,14 @@ function trial(input: ForecastInput, seed: number) {
         if (roll < input.rainbow) {
           if (part.rainbowMissing) {
             part.rainbowMissing = false;
-            done++;
+            rainbowRemaining--;
+            done = currentDone();
           } else duplicates++;
         } else if ((roll - input.rainbow) / (1 - input.rainbow) * part.normalTotal < part.normalMissing) {
           part.normalMissing--;
-          done++;
+          normalRemaining--;
           normalDone++;
+          done = currentDone();
         } else duplicates++;
       }
     }
@@ -433,6 +445,7 @@ export function forecast(input: ForecastInput): ForecastResult {
   const blockedByCapacity = trials.filter((run) => run.stalledByCapacity).length >= TRIALS / 2;
 
   const isKindOnly = input.parts.some((part) => part.kindOnly);
+  const reserveCount = isKindOnly ? 0 : Math.max(0, Math.floor(input.rainbowReserve ?? 0));
   const milestones: ForecastMilestone[] = [
     milestone(
       'bling',
@@ -450,7 +463,16 @@ export function forecast(input: ForecastInput): ForecastResult {
     ...(isKindOnly
       ? []
       : [milestone('normal', '普通色全部收齐', (run) => run.normalDay, (run) => run.normalEnergy)]),
-    milestone('all', isKindOnly ? '战力收齐完成' : '全收集完成', (run) => run.allDay, (run) => run.totalEnergy),
+    milestone(
+      'all',
+      isKindOnly
+        ? '战力收齐完成'
+        : reserveCount > 0
+          ? `达标完成（预留 ${reserveCount} 彩）`
+          : '全收集完成',
+      (run) => run.allDay,
+      (run) => run.totalEnergy,
+    ),
   ];
 
   return {

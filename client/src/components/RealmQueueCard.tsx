@@ -491,7 +491,13 @@ export function RealmQueueCard({
   const renewalRegionBadge = regionSummaryBadge(materials.renewal_regions, renewal.mode);
   const craftingRegionBadge = regionSummaryBadge(materials.crafting_regions, crafting.mode);
   const blessingRegionBadge = regionSummaryBadge(materials.blessing_regions, blessing.planMode);
-  const glowDetailWithRegion = blessingRegionBadge ? `${blessingRegionBadge}｜${glowDetail}` : glowDetail;
+  const glowDetailWithRegion = [
+    blessingRegionBadge,
+    blessing.rainbowReserve > 0 ? `预留 ${blessing.rainbowReserve} 彩` : null,
+    glowDetail,
+  ]
+    .filter(Boolean)
+    .join('｜');
   const renewalScopeLabel =
     RENEWAL_SCOPE_OPTIONS.find((item) => item.id === (renewal.renewalScope ?? 'all'))?.label ?? '全部星级';
   const renewalDetail =

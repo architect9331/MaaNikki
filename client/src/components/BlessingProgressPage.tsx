@@ -82,7 +82,29 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
       toast.error('请先在「我的衣柜」读取一次衣柜以确认当前账号，再保存收集计划。');
       return;
     }
-    updateMaterials((previous) => ({ ...previous, blessing_plan: { mode, sets: [...names] } }));
+    updateMaterials((previous) => ({
+      ...previous,
+      blessing_plan: {
+        mode,
+        sets: [...names],
+        ...(previous.blessing_plan?.rainbow_reserve ? { rainbow_reserve: previous.blessing_plan.rainbow_reserve } : {}),
+      },
+    }));
+  };
+  const saveRainbowReserve = (next: number) => {
+    if (!payload) {
+      toast.error('请先在「我的衣柜」读取一次衣柜以确认当前账号，再保存直彩预留数量。');
+      return;
+    }
+    const clamped = Math.max(0, Math.min(scopeRainbowTotal || 999, Math.floor(Number.isFinite(next) ? next : 0)));
+    updateMaterials((previous) => ({
+      ...previous,
+      blessing_plan: {
+        mode: normalizePlanMode(previous.blessing_plan?.mode),
+        sets: [...(previous.blessing_plan?.sets ?? chosen)],
+        rainbow_reserve: clamped,
+      },
+    }));
   };
   const saveRegions = (next: RegionFilterConfig) => {
     if (!payload) {
@@ -132,7 +154,12 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
     isFarmOnly,
     reserveBling: effectiveReserveBling,
     scopeOwned,
-    scopeTarget,
+    rainbowReserve,
+    scopeRainbowOwned,
+    scopeRainbowTotal,
+    scopeRainbowMissing,
+    effectiveScopeTarget,
+    effectiveRemaining,
     scopeSetsCount,
     completeSets,
     completeParts,
@@ -338,10 +365,19 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
     });
   if (rewardPending)
     notices.push({ tone: 'warn', text: '上次刷取结果待核对，已收藏颜色保留，下次全收集会先处理仓库。' });
-  const remaining = scopeTarget - scopeOwned;
+  const remaining = effectiveRemaining;
+  const scopeRainbowTarget = Math.max(0, scopeRainbowTotal - rainbowReserve);
   const advice = !progress.known
     ? undefined
-    : needBling
+    : remaining <= 0
+      ? {
+          title: rainbowReserve > 0 && scopeRainbowMissing > 0 ? '已达预留目标' : '所选范围已收齐',
+          detail:
+            rainbowReserve > 0 && scopeRainbowMissing > 0
+              ? `普通色已全齐，剩余最后 ${number(scopeRainbowMissing)} 个彩色已按直彩预留（${number(rainbowReserve)} 个）停手，留待手动直彩；体力可交给下一项。`
+              : '可以把体力用在其他目标了。',
+        }
+      : needBling
       ? {
           warn: true,
           title: '刷噗灵',
@@ -442,6 +478,53 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
           ) : (
             <>只追勾选套组的缺色，收齐后交给顺序里的下一项，已选 {number(scopeSetsCount)} 个套组。</>
           )
+        }
+        scopeRow={
+          !isPower
+            ? {
+                label: '直彩预留',
+                content: (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <div className="inline-flex items-center gap-1">
+                      <span className="text-xs text-text-secondary">最后</span>
+                      <button
+                        type="button"
+                        aria-label="减少直彩预留数量"
+                        disabled={rainbowReserve <= 0}
+                        onClick={() => saveRainbowReserve(rainbowReserve - 1)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md border border-border bg-bg-primary text-xs font-medium text-text-secondary hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        −
+                      </button>
+                      <input
+                        type="number"
+                        min={0}
+                        max={scopeRainbowTotal || 99}
+                        aria-label="预留彩色缺口数量"
+                        value={rainbowReserve}
+                        onChange={(e) => saveRainbowReserve(Number(e.target.value) || 0)}
+                        className="w-12 rounded-md border border-border bg-bg-primary px-1.5 py-0.5 text-center text-xs tabular-nums outline-none focus:border-accent"
+                      />
+                      <button
+                        type="button"
+                        aria-label="增加直彩预留数量"
+                        disabled={scopeRainbowTotal > 0 && rainbowReserve >= scopeRainbowTotal}
+                        onClick={() => saveRainbowReserve(rainbowReserve + 1)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md border border-border bg-bg-primary text-xs font-medium text-text-secondary hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                      <span className="text-xs text-text-secondary">个彩色即停手</span>
+                    </div>
+                    <span className="min-w-44 flex-1 text-xs leading-5 text-text-secondary">
+                      {rainbowReserve > 0
+                        ? `普通色全齐且彩色刷到 ${number(scopeRainbowTarget)} / ${number(scopeRainbowTotal)}（留最后 ${number(rainbowReserve)} 个给满级直变彩色道具）即视为收齐并自动停手。`
+                        : '适配 3.0 稀缺「满级闪光直变彩色」道具：留出最后几个高成本彩色手动补齐，设为 0 则追至全彩。'}
+                    </span>
+                  </div>
+                ),
+              }
+            : undefined
         }
         regionRow={{
           label: '地区规划',
@@ -602,21 +685,37 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
               <div className="space-y-3 p-4">
                 <p className="flex items-baseline gap-2">
                   <strong className="text-3xl font-semibold tabular-nums">{progress.known ? scopeOwned : '—'}</strong>
-                  <span className="text-sm text-text-secondary tabular-nums">/ {scopeTarget || '—'} {isPower ? '种' : '色'}</span>
+                  <span className="text-sm text-text-secondary tabular-nums">
+                    / {effectiveScopeTarget || '—'} {isPower ? '种' : '色'}
+                  </span>
+                  {rainbowReserve > 0 && (
+                    <span className="rounded bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                      预留 {rainbowReserve} 彩
+                    </span>
+                  )}
                   <span className="ml-auto text-lg font-semibold tabular-nums text-accent">
-                    {progress.known && scopeTarget ? Math.round((scopeOwned / scopeTarget) * 100) : '—'}%
+                    {progress.known && effectiveScopeTarget
+                      ? Math.min(100, Math.round(((effectiveScopeTarget - remaining) / effectiveScopeTarget) * 100))
+                      : '—'}
+                    %
                   </span>
                 </p>
                 <div className="h-1.5 overflow-hidden rounded-full bg-border">
                   <div
-                    className={clsx('h-full rounded-full transition-[width]', scopeTarget && scopeOwned === scopeTarget ? 'bg-success' : 'bg-accent')}
-                    style={{ width: `${scopeTarget ? (scopeOwned / scopeTarget) * 100 : 0}%` }}
+                    className={clsx('h-full rounded-full transition-[width]', effectiveScopeTarget && remaining <= 0 ? 'bg-success' : 'bg-accent')}
+                    style={{
+                      width: `${effectiveScopeTarget ? Math.min(100, ((effectiveScopeTarget - remaining) / effectiveScopeTarget) * 100) : 0}%`,
+                    }}
                   />
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <Tile label="收齐套组" value={`${scopeComplete} / ${scopeSetsCount}`} />
                   <Tile label="收齐部位（全部）" value={`${completeParts} / ${sets.length * 3}`} />
-                  <Tile label="彩色（全部）" value={`${rainbowOwned} / ${rainbowTotal}`} />
+                  <Tile
+                    label={rainbowReserve > 0 ? '彩色（范围内）' : '彩色（全部）'}
+                    value={rainbowReserve > 0 ? `${scopeRainbowOwned} / ${scopeRainbowTarget}` : `${rainbowOwned} / ${rainbowTotal}`}
+                    detail={rainbowReserve > 0 ? `总计 ${scopeRainbowTotal}，预留 ${rainbowReserve}` : undefined}
+                  />
                 </div>
                 {planMode === 'selected' && !scopeSetsCount && (
                   <p className="text-xs text-text-secondary">在左侧勾选想追全的套组，这里会显示所选范围的进度与推荐副本。</p>

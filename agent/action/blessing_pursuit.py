@@ -36,6 +36,20 @@ def blessing_mode(role: dict) -> str:
     return "all"
 
 
+def blessing_rainbow_reserve(role: dict) -> int:
+    """Number of final missing rainbow colors reserved for rare direct-to-rainbow items."""
+    if blessing_mode(role) == "power":
+        return 0
+    plan = (role.get("materials") or {}).get("blessing_plan")
+    if not isinstance(plan, dict):
+        return 0
+    raw = plan.get("rainbow_reserve", 0)
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def blessing_region_order(role: dict) -> list[str] | None:
     """Ordered region priority for 祝福闪光 when enabled, else None."""
     cfg = normalize_region_config((role.get("materials") or {}).get("blessing_regions"))
@@ -88,8 +102,24 @@ def glow_shortfall(rt, role: dict, organize_mode: str = "auto") -> bool:
             for item in targets
             for slot in SLOTS
         )
-    return any((item["name"], slot, color) not in protected
-               for item in targets for slot in SLOTS for color in item["colors"])
+    rainbow_reserve = blessing_rainbow_reserve(role)
+    missing_normal = sum(
+        1
+        for item in targets
+        for slot in SLOTS
+        for color in item["colors"]
+        if color != "彩" and (item["name"], slot, color) not in protected
+    )
+    if missing_normal > 0:
+        return True
+    missing_rainbow = sum(
+        1
+        for item in targets
+        for slot in SLOTS
+        for color in item["colors"]
+        if color == "彩" and (item["name"], slot, color) not in protected
+    )
+    return missing_rainbow > rainbow_reserve
 
 
 def fallback_realm(context, rt, node):
@@ -177,7 +207,8 @@ class BlessingPursuitAction(CustomAction):
                                   farm_only=farm_only, reserve_bling=reserve_bling,
                                   focus_sets=blessing_focus(role_state, catalog),
                                   power_mode=(blessing_mode(role_state) == "power"),
-                                  region_order=blessing_region_order(role_state))
+                                  region_order=blessing_region_order(role_state),
+                                  rainbow_reserve=blessing_rainbow_reserve(role_state))
             ok = flow.run()
             if not ok and not rt.stopped:
                 rt.diagnostic("blessing_pursuit", "祝福闪光处理未完成")
@@ -312,6 +343,11 @@ class BlessingMaintainAction(CustomAction):
 
             pursuit = FiveStarInventory(rt, catalog, folder)
             pursuit.reserve_bling = reserve_bling
+            role_state = AccountState.for_runtime(ROOT, rt).load()
+            pursuit.power_mode = blessing_mode(role_state) == "power"
+            focus = blessing_focus(role_state, catalog)
+            pursuit.focus_sets = set(focus) if focus is not None else None
+            pursuit.rainbow_reserve = blessing_rainbow_reserve(role_state)
             pursuit.share_statistics = stats_enabled(
                 ROOT,
                 parameters(context, "MaaNikki_Pursuit_StatsOption").get("enabled") is not False,

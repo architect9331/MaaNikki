@@ -157,6 +157,13 @@ export interface BlessingContext {
   decomposeEnabled: boolean;
   scopeOwned: number;
   scopeTarget: number;
+  rainbowReserve: number;
+  scopeRainbowOwned: number;
+  scopeRainbowTotal: number;
+  scopeRainbowMissing: number;
+  scopeNormalMissing: number;
+  effectiveScopeTarget: number;
+  effectiveRemaining: number;
   scopeSetsCount: number;
   totalSetsCount: number;
   completeSets: number;
@@ -1073,6 +1080,21 @@ export function buildBlessingContext(
   const scopeTarget = isPower
     ? scopeSets.length * slots.length
     : scopeSets.reduce((n, s) => n + s.colors.length * 3, 0);
+  const scopeRainbowTotal = isPower ? 0 : scopeSets.filter((s) => s.colors.includes('彩')).length * 3;
+  const scopeRainbowOwned = isPower
+    ? 0
+    : scopeSets.reduce((n, s) => n + slots.filter((slot) => s.colors.includes('彩') && has(s.name, slot, '彩')).length, 0);
+  const scopeRainbowMissing = Math.max(0, scopeRainbowTotal - scopeRainbowOwned);
+  const scopeNormalMissing = isPower
+    ? Math.max(0, scopeTarget - scopeOwned)
+    : scopeSets.reduce(
+        (n, s) => n + slots.reduce((m, slot) => m + s.colors.filter((c) => c !== '彩' && !has(s.name, slot, c)).length, 0),
+        0,
+      );
+  const rawReserve = Math.floor(Number(materials.blessing_plan?.rainbow_reserve ?? 0) || 0);
+  const rainbowReserve = isPower ? 0 : Math.max(0, Math.min(scopeRainbowTotal, rawReserve));
+  const effectiveScopeTarget = Math.max(0, scopeTarget - rainbowReserve);
+  const effectiveRemaining = scopeNormalMissing + Math.max(0, scopeRainbowMissing - rainbowReserve);
   const scopeComplete = isPower
     ? scopeSets.filter((s) => slots.every((slot) => hasKind(s.name, s.colors, slot))).length
     : scopeSets.filter((s) => count(s.name, s.colors) === s.colors.length * 3).length;
@@ -1171,7 +1193,7 @@ export function buildBlessingContext(
     ? 'needs_blessing'
     : planMode === 'selected' && scopeSets.length === 0
       ? 'empty_selection'
-      : scopeTarget - scopeOwned <= 0
+      : effectiveRemaining <= 0
         ? 'done'
         : 'ready';
 
@@ -1200,6 +1222,7 @@ export function buildBlessingContext(
           decompose: decomposeEnabled,
           blingPerRun: resources?.bling_per_run ?? 80000,
           sourcePriority,
+          rainbowReserve,
         }
       : null;
 
@@ -1213,6 +1236,13 @@ export function buildBlessingContext(
     decomposeEnabled,
     scopeOwned,
     scopeTarget,
+    rainbowReserve,
+    scopeRainbowOwned,
+    scopeRainbowTotal,
+    scopeRainbowMissing,
+    scopeNormalMissing,
+    effectiveScopeTarget,
+    effectiveRemaining,
     scopeSetsCount: scopeSets.length,
     totalSetsCount: sets.length,
     completeSets,
@@ -1547,7 +1577,10 @@ export function simulateQueueSchedule(options: {
       ownDays: 0,
       queuedStartDay: rankOf('glow') !== null ? prefixSim.finishDay : null,
       queuedFinishDay: rankOf('glow') !== null ? prefixSim.finishDay : null,
-      note: '所选范围已收齐',
+      note:
+        blessing.rainbowReserve > 0 && blessing.scopeRainbowMissing > 0
+          ? `已达标（余 ${blessing.scopeRainbowMissing} 彩留待直彩）`
+          : '所选范围已收齐',
     };
   } else if (glowComputing && !glowStandalone && !activeGlowResult) {
     glowEstimate = {
@@ -1588,7 +1621,13 @@ export function simulateQueueSchedule(options: {
       ownDaysHigh: glowStandaloneAll?.high ?? glowAllMilestone?.high ?? null,
       queuedStartDay: rankOf('glow') !== null ? prefixSim.finishDay : null,
       queuedFinishDay: rankOf('glow') !== null ? glowQueuedFinishDay : null,
-      note: blessing.isFarmOnly ? '只刷胚子模式（按升满估算总消耗）' : undefined,
+      note:
+        [
+          blessing.isFarmOnly ? '只刷胚子模式（按升满估算总消耗）' : null,
+          blessing.rainbowReserve > 0 ? `已预留最后 ${blessing.rainbowReserve} 彩给直彩道具` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ') || undefined,
     };
   }
 

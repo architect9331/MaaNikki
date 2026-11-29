@@ -43,6 +43,8 @@ class FiveStarInventory(BlessingLocker):
         self.chance_priority = True
         self.share_statistics = False
         self.power_mode = False
+        self.focus_sets: set[str] | None = None
+        self.rainbow_reserve = 0
         self.reserve_bling = 0
         self._last_synced_bling = None
         self._live_pending = False
@@ -139,8 +141,38 @@ class FiveStarInventory(BlessingLocker):
             if (name, slot, color) not in owned
         )
 
+    def rainbow_goal_met(self) -> bool:
+        """True when non-power mode has all normal colors and missing rainbows <= rainbow_reserve."""
+        if self.power_mode or self.rainbow_reserve <= 0:
+            return False
+        owned = self.owned_colors()
+        targets = (
+            self.targets
+            if self.focus_sets is None
+            else [item for item in self.targets if item["name"] in self.focus_sets]
+        )
+        missing_normal = sum(
+            1
+            for item in targets
+            for slot in SLOTS
+            for color in item["colors"]
+            if color != "彩" and (item["name"], slot, color) not in owned
+        )
+        if missing_normal > 0:
+            return False
+        missing_rainbow = sum(
+            1
+            for item in targets
+            for slot in SLOTS
+            for color in item["colors"]
+            if color == "彩" and (item["name"], slot, color) not in owned
+        )
+        return missing_rainbow <= self.rainbow_reserve
+
     def queued_rolls(self):
         """Copies known to await an upgrade; new drops join after the prefix read."""
+        if self.rainbow_goal_met():
+            return 0
         return sum(row.get("count", 1) for rows in self.organization["slots"].values() for row in rows
                    if row["rarity"] == 5 and not row["maximum"] and not row["locked"]
                    and row["collectible"] and not self.part_complete(row["name"], row["slot"]))
@@ -732,9 +764,10 @@ class FiveStarInventory(BlessingLocker):
         unfinished = self.organization["unfinished"]
         if unfinished:
             return next(row for row in rows if row["id"] == unfinished)
+        stop_embryos = self.rainbow_goal_met()
         candidates = [row for row in rows if row["rarity"] == 5 and not row["locked"] and row["collectible"]
                       and (row["maximum"] and self.key(row) not in self.protected
-                           or not row["maximum"] and not self.part_complete(row["name"], row["slot"]))]
+                           or (not stop_embryos and not row["maximum"] and not self.part_complete(row["name"], row["slot"])))]
         if not candidates:
             return None
         # A roll costs the same everywhere, so the best one has the highest chance

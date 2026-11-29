@@ -170,6 +170,8 @@ export interface BlessingPlanState {
   mode: PlanMode;
   /** Five-star blessing set names chased in 自选. */
   sets: string[];
+  /** Number of final missing rainbow colors reserved for rare direct-to-rainbow items (ignored in 战力 mode). */
+  rainbow_reserve?: number;
 }
 export interface BackpackScanSummary {
   updated_at?: string;
