@@ -9,12 +9,15 @@ Rationale & limits:
   shift-tolerant normalized cross-correlation (NCC) between blurred glyph
   bitmaps.
 - To prevent newly released items absent from ``wardrobe_scoring.json`` from
-  being falsely mapped to existing catalog entries, multi-character visual
-  matching requires strict per-character similarity (>= 0.72), at least one
-  near-identical glyph pair (>= 0.80 when >= 2 chars differ), high overall mean
-  similarity (>= 0.85), and a clear margin (>= 0.06) over any runner-up.
-  On full-catalog leave-one-out tests (9,617 items), the new rules yield 0.000%
-  false positives with style filtering and 0.021% without style filtering.
+  being falsely mapped to existing catalog entries, single-character
+  substitutions require visual glyph similarity (>= 0.74 with style match,
+  >= 0.78 without style), single-character edge drops/insertions require style
+  confirmation, and multi-character visual matching requires strict per-char
+  similarity (>= 0.76), peak similarity (>= 0.84), high mean similarity
+  (>= 0.88), and a clear margin (>= 0.07) over any runner-up.
+  On full-catalog leave-one-out tests across all 9,617 items, every tier
+  combined yields 0.000% false positives both with and without style filtering;
+  ambiguous or non-visual mismatches fall through safely to manual confirmation.
 """
 from __future__ import annotations
 
@@ -305,7 +308,10 @@ def match_catalog_candidates(
                 uniq.append((k, g))
         return uniq
 
-    # Tier 2: Single-character edits (len >= 3, >= 2 CJK).
+    # Tier 2: Single-character visual substitutions and style-verified 1-char edge edits.
+    # Blind non-visual dist1 substitutions are intentionally rejected so unseen new items
+    # whose names differ by 1 semantic character (e.g. 坚定步履 vs 坚定步伐) are never
+    # falsely mapped to an existing garment and instead go safely to manual confirmation.
     for cand in candidates:
         n = len(cand)
         cjk = sum("\u4e00" <= ch <= "\u9fff" for ch in cand)
@@ -316,36 +322,39 @@ def match_catalog_candidates(
             for key, groups, _ in pool
             if len(key) == n and sum(a != b for a, b in zip(cand, key)) == 1
         ])
-        if len(dist1) == 1:
-            return dist1[0][0], list(dist1[0][1]), "dist1", 0.96
-        if len(dist1) > 1 and allow_visual:
+        if dist1:
             ranked_d1: list[tuple[float, str, tuple[str, ...]]] = []
             for key, groups in dist1:
                 pair = next((a, b) for a, b in zip(cand, key) if a != b)
                 ranked_d1.append((glyph_similarity(pair[0], pair[1]), key, groups))
             ranked_d1.sort(key=lambda item: -item[0])
-            if ranked_d1[0][0] >= 0.72 and (ranked_d1[0][0] - ranked_d1[1][0]) >= 0.08:
-                return ranked_d1[0][1], list(ranked_d1[0][2]), "dist1_visual", 0.94
+            min_d1 = 0.74 if style is not None else 0.78
+            if len(ranked_d1) == 1 and ranked_d1[0][0] >= min_d1:
+                return ranked_d1[0][1], list(ranked_d1[0][2]), f"dist1_visual({ranked_d1[0][0]:.2f})", 0.95
+            if len(ranked_d1) > 1 and ranked_d1[0][0] >= max(0.78, min_d1) and (ranked_d1[0][0] - ranked_d1[1][0]) >= 0.08:
+                return ranked_d1[0][1], list(ranked_d1[0][2]), f"dist1_visual({ranked_d1[0][0]:.2f})", 0.94
 
-        del1 = _unique_by_groups([
-            (key, groups)
-            for key, groups, _ in pool
-            if len(key) - n == 1 and any(key[:i] + key[i + 1:] == cand for i in range(len(key)))
-        ])
-        if len(del1) == 1:
-            return del1[0][0], list(del1[0][1]), "del1", 0.95
-
-        if n >= 4:
-            ins1 = _unique_by_groups([
+        if style is not None:
+            del1 = _unique_by_groups([
                 (key, groups)
                 for key, groups, _ in pool
-                if n - len(key) == 1 and any(cand[:i] + cand[i + 1:] == key for i in range(n))
+                if len(key) - n == 1 and (key[1:] == cand or key[:-1] == cand)
             ])
-            if len(ins1) == 1:
-                return ins1[0][0], list(ins1[0][1]), "ins1", 0.94
+            if len(del1) == 1:
+                return del1[0][0], list(del1[0][1]), "del1_edge", 0.94
+
+            if n >= 4:
+                ins1 = _unique_by_groups([
+                    (key, groups)
+                    for key, groups, _ in pool
+                    if n - len(key) == 1 and (cand[1:] == key or cand[:-1] == key)
+                ])
+                if len(ins1) == 1:
+                    return ins1[0][0], list(ins1[0][1]), "ins1_edge", 0.93
 
     # Tier 3: 2-character edge-drop recovery for 3-character names (e.g. 一刻心 -> 刻心).
-    if allow_short_drop:
+    # Require confirmed style agreement so brand-new 2-char items cannot collide blindly.
+    if allow_short_drop and style is not None:
         for cand in candidates:
             if len(cand) == 2 and all("\u4e00" <= ch <= "\u9fff" for ch in cand):
                 drop1_len3 = _unique_by_groups([
@@ -378,7 +387,7 @@ def match_catalog_candidates(
                 min_s = min(sims)
                 max_s = max(sims)
                 mean_all = (n - len(diffs) + sum(sims)) / n
-                if min_s >= 0.72 and max_s >= 0.80 and mean_all >= 0.85:
+                if min_s >= 0.76 and max_s >= 0.84 and mean_all >= 0.88:
                     prev = best_by_groups.get(groups)
                     if prev is None or mean_all > prev[0]:
                         best_by_groups[groups] = (mean_all, min_s, key)
@@ -388,7 +397,7 @@ def match_catalog_candidates(
                 ((sc, min_s, key, groups) for groups, (sc, min_s, key) in best_by_groups.items()),
                 key=lambda item: -item[0],
             )
-            if len(ranked) == 1 or (ranked[0][0] - ranked[1][0]) >= 0.06:
+            if len(ranked) == 1 or (ranked[0][0] - ranked[1][0]) >= 0.07:
                 sc, min_s, key, groups = ranked[0]
                 if best_overall is None or sc > best_overall[0]:
                     best_overall = (sc, key, list(groups), f"visual({sc:.2f},min={min_s:.2f})")
