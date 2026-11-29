@@ -98,6 +98,34 @@ def _parse_progress(raw: str, expected_total: int | None = None) -> tuple[int, i
     return None
 
 
+MAKEUP_CATEGORY_IDS = ("281", "282", "283", "284", "285", "286")
+
+
+def _load_makeup_index() -> dict[str, list[str]]:
+    """Build normalized makeup name lookup from wardrobe labels.json (parts 281-286).
+
+    Makeup sketches appear in 珍奇单品 alongside craftable clothes but are intentionally
+    absent from crafting_catalog.json / wardrobe_scoring.json because makeup has no styling
+    score. Recognizing them prevents already-crafted makeup sketches from polluting unmatched counts.
+    """
+    try:
+        labels = json.loads(data_path("resource/model/wardrobe/labels.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    by_makeup: dict[str, list[str]] = {}
+    if not isinstance(labels, dict):
+        return by_makeup
+    for cid in MAKEUP_CATEGORY_IDS:
+        for entry in labels.get(cid) or []:
+            if not isinstance(entry, dict):
+                continue
+            for raw_name in entry.get("names") or []:
+                key = _norm(str(raw_name or ""))
+                if key:
+                    by_makeup.setdefault(key, [key])
+    return by_makeup
+
+
 def _load_crafting_index() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str]]:
     """Build normalized name lookup tables and suit_key -> suit_id map from crafting_catalog.json."""
     catalog = json.loads(data_path("resource/data/crafting_catalog.json").read_text(encoding="utf-8"))
@@ -333,6 +361,7 @@ class SketchScanner:
         self.rt = rt
         self.account = account or AccountState.for_runtime(ROOT, rt)
         self.by_suit, self.by_piece, self.suit_id_by_key = _load_crafting_index()
+        self.by_makeup = _load_makeup_index()
         role = self.account.load()
         self.evolvable_suits, self.base_owned_suits, self.final_evo_owned_suits = _load_suit_evo_ownership(
             role, self.by_suit
@@ -667,7 +696,11 @@ class SketchScanner:
                     self.scanned_labels.add(f"extra:{tab_label}:{key}")
                     self.extra_craftable[(tab_label, raw)] = {"tab": tab_label, "name": raw}
                 elif tab_label == "珍奇单品":
-                    self.unmatched_labels.add(raw)
+                    matched_makeup, _ = _lookup_name(key, self.by_makeup)
+                    if matched_makeup:
+                        self.scanned_labels.add(f"makeup:{matched_makeup}")
+                    else:
+                        self.unmatched_labels.add(raw)
         return reached_end
 
     def _scroll_and_scan_grid(self, tab_kind: str, label: str, is_tall: bool) -> None:
@@ -728,7 +761,7 @@ class SketchScanner:
             "extra_craftable": extra_list,
             "scanned_count": len(self.scanned_labels),
             "unmatched_count": len(self.unmatched_labels),
-            "unmatched_samples": sorted(self.unmatched_labels)[:30],
+            "unmatched_samples": sorted(self.unmatched_labels),
             "reason": reason,
         }
         self.summary.update(
