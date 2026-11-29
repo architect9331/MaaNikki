@@ -234,6 +234,21 @@ class WeeklyHomeShop:
             return list(result.box), frame
         return None, frame
 
+    def _card_overlay_roi(self, box: list[int]) -> list[int]:
+        bx, by, bw, _ = box
+        center_x = bx + bw // 2
+        left = max(75, center_x - 88)
+        top = max(165, by - 72)
+        width = min(176, 1215 - left)
+        height = max(24, min(72, by - top + 6))
+        return [left, top, width, height]
+
+    def _card_unlock_requirement(self, box: list[int], image) -> str | None:
+        overlay = re.sub(r"\s+", "", self.ui.text(self._card_overlay_roi(box), image=image) or "")
+        if "解锁" in overlay or "解鎖" in overlay:
+            return overlay
+        return None
+
     def _card_is_sold_out(self, box: list[int], image) -> bool:
         bx, by, bw, _ = box
         header_roi = [max(75, bx - 60), max(165, by - 145), min(210, 1215 - max(75, bx - 60)), 52]
@@ -242,6 +257,9 @@ class WeeklyHomeShop:
             return True
         ratio = _parse_ratio(header)
         if ratio is not None and ratio[0] == 0:
+            return True
+        overlay = self.ui.text(self._card_overlay_roi(box), image=image)
+        if "已售罄" in overlay or "售罄" in overlay:
             return True
         return False
 
@@ -414,6 +432,10 @@ class WeeklyHomeShop:
             if self._card_is_sold_out(box, frame):
                 self.confirm(name, "sold_out")
                 self.rt.log(f"{self.LABEL}：{name}本周已售罄，跳过。", detail=True)
+                continue
+            unlock_req = self._card_unlock_requirement(box, frame)
+            if unlock_req:
+                self.rt.log(f"{self.LABEL}：{name}尚未解锁（{unlock_req}），本次跳过。")
                 continue
             if not self.rt.image_current(frame) or not self._buy_item(name, box):
                 return False
