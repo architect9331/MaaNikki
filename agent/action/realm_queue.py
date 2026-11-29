@@ -1,4 +1,4 @@
-"""Maa action for the realm challenge priority queue (每周幻境 / 焕新材料 / 制衣材料 / 五星闪光 → 默认副本)."""
+"""Maa action for the realm challenge priority queue (无畏心芒试炼 / 每周幻境 / 焕新材料 / 制衣材料 / 五星闪光 → 默认副本)."""
 from __future__ import annotations
 
 import traceback
@@ -16,8 +16,14 @@ from collection.realm_goals import GOAL_LABELS, parse_realm_queue
 from .blessing_pursuit import glow_shortfall
 
 FALLBACK_KINDS = {"MaaNikki_Jihua": "jihua", "MaaNikki_Bless": "bless", "MaaNikki_Monster": "monster"}
-HANDOFF_NODES = {"glow": "MaaNikki_BlessingPursuit", "fallback": "MaaNikki_RealmEnergy",
-                 "done": "MaaNikki_RealmReview", "weekly": "MaaNikki_RealmWeekly"}
+STANDALONE_GOALS = ("fearless", "weekly")
+HANDOFF_NODES = {
+    "glow": "MaaNikki_BlessingPursuit",
+    "fallback": "MaaNikki_RealmEnergy",
+    "done": "MaaNikki_RealmReview",
+    "weekly": "MaaNikki_RealmWeekly",
+    "fearless": "MaaNikki_RealmFearless",
+}
 
 
 def fallback_kind(context) -> str | None:
@@ -54,11 +60,12 @@ class RealmQueueAction(CustomAction):
                     collection_used = double_summary.collection_used
             if resumed in goals:
                 goals = goals[goals.index(resumed) + 1:]
-            weekly_next = False
-            if "weekly" in goals:
-                index = goals.index("weekly")
-                # Goals ranked above the weekly realm get the energy first.
-                goals, weekly_next = goals[:index], True
+            standalone_next = None
+            for index, goal in enumerate(goals):
+                if goal in STANDALONE_GOALS:
+                    # Goals ranked above a finite standalone trial get the energy first.
+                    goals, standalone_next = goals[:index], goal
+                    break
             if not resumed:
                 labels = [GOAL_LABELS[goal] for goal in parse_realm_queue(order)]
                 rt.log("幻境挑战顺序：" + " → ".join(labels + ["默认副本"]) + "。")
@@ -68,11 +75,14 @@ class RealmQueueAction(CustomAction):
                     last_kind = mat_kind
             else:
                 handoff = "fallback"
-            if weekly_next:
+            if standalone_next:
                 if handoff == "fallback":
-                    handoff = "weekly"
+                    handoff = standalone_next
                 elif handoff == "glow":
-                    rt.log("幻境挑战顺序：五星闪光排在每周幻境前，收齐所选范围后才会继续每周幻境。")
+                    rt.log(
+                        f"幻境挑战顺序：五星闪光排在{GOAL_LABELS[standalone_next]}前，"
+                        f"收齐所选范围后才会继续{GOAL_LABELS[standalone_next]}。"
+                    )
             if (
                 handoff == "fallback"
                 and double_summary.spent
@@ -90,11 +100,11 @@ class RealmQueueAction(CustomAction):
             handoff, failed = "fallback", True
         if rt.stopped:
             return False
-        if handoff == "weekly":
-            # The weekly node returns here; the resumed queue continues after it.
+        if handoff in STANDALONE_GOALS:
+            # The standalone goal node returns here; the resumed queue continues after it.
             return context.override_pipeline({node: {
-                "next": [HANDOFF_NODES["weekly"]],
-                "custom_action_param": {**param, "after_goal": "weekly", "double_done": True}}})
+                "next": [HANDOFF_NODES[handoff]],
+                "custom_action_param": {**param, "after_goal": handoff, "double_done": True}}})
         kind = "bless" if handoff == "glow" else fallback_kind(context) if handoff == "fallback" else last_kind
         run_state.update_realm(rt, kind=kind, collection=(handoff == "glow" or collection_used))
         overrides = {node: {

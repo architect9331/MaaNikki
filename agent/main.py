@@ -18,6 +18,7 @@ from maa.agent.agent_server import AgentServer
 from maa.tasker import Tasker
 
 from action import claim_daily_rewards as _claim_daily_rewards
+from action import fearless_challenge as _fearless_challenge
 from action import weekly_challenge as _weekly_challenge
 from action import daily_tasks as _daily_tasks
 from action import game_key as _game_key

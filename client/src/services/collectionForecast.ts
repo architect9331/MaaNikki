@@ -17,6 +17,15 @@ export interface ForecastPart {
 export interface ForecastSchedule {
   /** One-off energy consumed by finite non-weekly goals ranked before glow (e.g. renewal + crafting). */
   priorEnergy?: number;
+  /** Daily recurring energy reserved ahead of glow (e.g. 无畏心芒试炼 60/day). */
+  dailyFixedAhead?: {
+    /** Remaining energy today (day 1). */
+    todayRemaining: number;
+    /** Energy reserved every subsequent day (day >= 2). */
+    perDayEnergy: number;
+    /** True when this daily goal sits before priorEnergy in the queue. */
+    beforePrior?: boolean;
+  };
   /** Weekly realm schedule when enabled and ranked ahead of glow. */
   weeklyAhead?: {
     /** Current game-day weekday: 0=Monday .. 6=Sunday. */
@@ -138,6 +147,7 @@ function trial(input: ForecastInput, seed: number) {
   const autoBling = input.autoBling !== false;
   const dailyEnergy = Math.max(0, input.runsPerDay * ENERGY_PER_RUN);
   let pendingPrior = Math.max(0, input.schedule?.priorEnergy ?? 0);
+  const dailyFixedAhead = input.schedule?.dailyFixedAhead;
   const weeklyAhead = input.schedule?.weeklyAhead;
   let pendingWeekly = weeklyAhead ? Math.max(0, weeklyAhead.thisWeekRemaining) : 0;
 
@@ -217,6 +227,12 @@ function trial(input: ForecastInput, seed: number) {
     }
 
     let availableToday = dailyEnergy;
+    const dailyNeed = dailyFixedAhead
+      ? Math.max(0, day === 1 ? dailyFixedAhead.todayRemaining : dailyFixedAhead.perDayEnergy)
+      : 0;
+    if (dailyFixedAhead && dailyFixedAhead.beforePrior !== false && dailyNeed > 0) {
+      availableToday -= Math.min(availableToday, dailyNeed);
+    }
     if (weeklyAhead?.beforePrior !== false) {
       const usedWeekly = Math.min(availableToday, pendingWeekly);
       pendingWeekly -= usedWeekly;
@@ -231,6 +247,9 @@ function trial(input: ForecastInput, seed: number) {
       const usedWeekly = Math.min(availableToday, pendingWeekly);
       pendingWeekly -= usedWeekly;
       availableToday -= usedWeekly;
+    }
+    if (dailyFixedAhead && dailyFixedAhead.beforePrior === false && dailyNeed > 0) {
+      availableToday -= Math.min(availableToday, dailyNeed);
     }
 
     carry += availableToday / ENERGY_PER_RUN;

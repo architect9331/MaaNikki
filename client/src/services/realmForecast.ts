@@ -52,6 +52,8 @@ import {
 import type { MaterialsState, PlanMode, RenewalScope, ScoringPayload, ScoringSettings } from './scoring/types';
 
 export const WEEKLY_ENERGY_PER_RUN = 60;
+export const FEARLESS_ENERGY_PER_RUN = 20;
+export const FEARLESS_DAILY_CAP = 3;
 const BLING_ID = '992617511';
 const SHINY_BUBBLE_ID = '50361309';
 const THREAD_ID = '3448636403';
@@ -83,6 +85,19 @@ export interface WeeklyEstimate {
   energy: number;
   days: number;
   status: 'done_this_week' | 'pending';
+}
+
+export interface FearlessEstimate {
+  kind: 'fearless';
+  perDayEnergy: number;
+  perDayRuns: number;
+  todayKnown: boolean;
+  remainingToday: number;
+  totalDailyCap: number;
+  /** Energy needed for the remainder of today. */
+  energy: number;
+  days: number;
+  status: 'done_today' | 'pending' | 'not_unlocked' | 'quick_locked';
 }
 
 export interface TrendMilestone {
@@ -179,6 +194,8 @@ export interface QueueGoalEstimate {
   queuedStartDay: number | null;
   /** Weekly recurring energy per week (for weekly). */
   weeklyPerWeek?: number;
+  /** Daily recurring energy per day (for fearless). */
+  dailyPerDay?: number;
   /** Extra context hint for the row. */
   note?: string;
 }
@@ -208,6 +225,56 @@ export function currentGameWeekday(now = Date.now()): number {
 
 export function currentWeekKey(now = Date.now()): string {
   return periodKey('weekly_free_gifts', now);
+}
+
+export function currentGameDayKey(now = Date.now()): string {
+  return gameDay(now).toISOString().slice(0, 10);
+}
+
+/** Deterministic estimate for 无畏心芒试炼 (3 runs/day × 20 energy). */
+export function computeFearlessEstimate(
+  account: AccountView | null,
+  dailyEnergy: number,
+): FearlessEstimate {
+  const obs = account?.observations?.fearless_trial;
+  const todayKey = currentGameDayKey();
+  const isToday = Boolean(obs && obs.game_day === todayKey);
+  const totalDailyCap = Math.max(1, Number(obs?.total ?? FEARLESS_DAILY_CAP));
+  const perDayRuns = totalDailyCap;
+  const perDayEnergy = perDayRuns * FEARLESS_ENERGY_PER_RUN;
+
+  if (isToday && (obs?.status === 'not_unlocked' || obs?.status === 'quick_locked')) {
+    return {
+      kind: 'fearless',
+      perDayEnergy: 0,
+      perDayRuns: 0,
+      todayKnown: true,
+      remainingToday: 0,
+      totalDailyCap,
+      energy: 0,
+      days: 0,
+      status: obs.status,
+    };
+  }
+
+  const remainingToday = isToday && typeof obs?.remaining === 'number'
+    ? Math.max(0, Math.min(totalDailyCap, obs.remaining))
+    : totalDailyCap;
+  const energy = remainingToday * FEARLESS_ENERGY_PER_RUN;
+  const safeDaily = Math.max(10, dailyEnergy);
+  const days = energy > 0 ? Math.ceil(energy / safeDaily) : 0;
+
+  return {
+    kind: 'fearless',
+    perDayEnergy,
+    perDayRuns,
+    todayKnown: isToday,
+    remainingToday,
+    totalDailyCap,
+    energy,
+    days,
+    status: energy === 0 ? 'done_today' : 'pending',
+  };
 }
 
 /** Deterministic estimate for 每周幻境 (60 energy per selected boss). */
@@ -1171,6 +1238,7 @@ export function buildBlessingContext(
  */
 export function simulateQueueSchedule(options: {
   entries: RealmQueueEntry[];
+  fearless?: FearlessEstimate;
   weekly: WeeklyEstimate;
   renewal: MaterialGoalForecast;
   crafting: MaterialGoalForecast;
@@ -1183,6 +1251,17 @@ export function simulateQueueSchedule(options: {
 }): QueueScheduleSummary {
   const {
     entries,
+    fearless = {
+      kind: 'fearless',
+      perDayEnergy: FEARLESS_DAILY_CAP * FEARLESS_ENERGY_PER_RUN,
+      perDayRuns: FEARLESS_DAILY_CAP,
+      todayKnown: false,
+      remainingToday: FEARLESS_DAILY_CAP,
+      totalDailyCap: FEARLESS_DAILY_CAP,
+      energy: FEARLESS_DAILY_CAP * FEARLESS_ENERGY_PER_RUN,
+      days: 1,
+      status: 'pending',
+    },
     weekly,
     renewal,
     crafting,
@@ -1200,6 +1279,7 @@ export function simulateQueueSchedule(options: {
     return idx < 0 ? null : idx + 1;
   };
 
+  const fearlessIdx = enabledEntries.findIndex((entry) => entry.goal === 'fearless');
   const weeklyIdx = enabledEntries.findIndex((entry) => entry.goal === 'weekly');
   const glowIdx = enabledEntries.findIndex((entry) => entry.goal === 'glow');
   const beforeGlow = glowIdx < 0 ? enabledEntries : enabledEntries.slice(0, glowIdx);
@@ -1213,13 +1293,23 @@ export function simulateQueueSchedule(options: {
       return sum + (f.status === 'ready' ? f.energy : 0);
     }, 0);
 
+  const fearlessBeforeGlow = fearlessIdx >= 0 && (glowIdx < 0 || fearlessIdx < glowIdx) && fearless.perDayEnergy > 0;
   const weeklyBeforeGlow = weeklyIdx >= 0 && (glowIdx < 0 || weeklyIdx < glowIdx);
   const firstNonWeeklyBeforeGlow = beforeGlow.findIndex((entry) => entry.goal === 'renewal' || entry.goal === 'crafting');
+  const fearlessBeforePrior =
+    fearlessBeforeGlow && (firstNonWeeklyBeforeGlow < 0 || fearlessIdx < firstNonWeeklyBeforeGlow);
   const weeklyBeforePrior =
     weeklyBeforeGlow && (firstNonWeeklyBeforeGlow < 0 || weeklyIdx < firstNonWeeklyBeforeGlow);
 
   const glowSchedule: ForecastSchedule = {
     priorEnergy: priorNonWeeklyEnergy,
+    dailyFixedAhead: fearlessBeforeGlow
+      ? {
+          todayRemaining: fearless.energy,
+          perDayEnergy: fearless.perDayEnergy,
+          beforePrior: fearlessBeforePrior,
+        }
+      : undefined,
     weeklyAhead: weeklyBeforeGlow
       ? {
           startWeekday,
@@ -1230,16 +1320,18 @@ export function simulateQueueSchedule(options: {
       : undefined,
   };
 
-  // Helper to simulate sequential deterministic goals (weekly, renewal, crafting) starting from a given day offset.
+  // Helper to simulate sequential deterministic goals (fearless, weekly, renewal, crafting) starting from a given day offset.
   const simulateSegment = (
     segment: RealmQueueEntry[],
     startDayOffset: number,
+    fearlessRemainingInitial: number,
     weeklyRemainingInitial: number,
     hasWeeklyReset: boolean,
   ) => {
-    const remaining: Partial<Record<'weekly' | 'renewal' | 'crafting', number>> = {};
+    const remaining: Partial<Record<'fearless' | 'weekly' | 'renewal' | 'crafting', number>> = {};
     for (const entry of segment) {
-      if (entry.goal === 'weekly') remaining.weekly = weeklyRemainingInitial;
+      if (entry.goal === 'fearless') remaining.fearless = fearlessRemainingInitial;
+      else if (entry.goal === 'weekly') remaining.weekly = weeklyRemainingInitial;
       else if (entry.goal === 'renewal') remaining.renewal = renewal.status === 'ready' ? renewal.energy : 0;
       else if (entry.goal === 'crafting') remaining.crafting = crafting.status === 'ready' ? crafting.energy : 0;
     }
@@ -1247,7 +1339,7 @@ export function simulateQueueSchedule(options: {
     const finishDays: Partial<Record<RealmGoal, number>> = {};
 
     const orderedSegmentGoals = segment.map((entry) => entry.goal);
-    const allZero = orderedSegmentGoals.every((g) => (remaining[g as 'weekly' | 'renewal' | 'crafting'] ?? 0) <= 0);
+    const allZero = orderedSegmentGoals.every((g) => (remaining[g as 'fearless' | 'weekly' | 'renewal' | 'crafting'] ?? 0) <= 0);
     if (allZero) {
       for (const g of orderedSegmentGoals) {
         startDays[g] = startDayOffset;
@@ -1260,12 +1352,17 @@ export function simulateQueueSchedule(options: {
     let totalSpent = 0;
     const dayPoints: { day: number; energy: number }[] = [];
     const maxLoop = startDayOffset + MAX_FORECAST_DAYS;
+    const hasNonFearlessPending = () =>
+      orderedSegmentGoals.some((g) => g !== 'fearless' && (remaining[g as 'weekly' | 'renewal' | 'crafting'] ?? 0) > 0);
     const hasPending = () =>
-      orderedSegmentGoals.some((g) => (remaining[g as 'weekly' | 'renewal' | 'crafting'] ?? 0) > 0);
+      orderedSegmentGoals.some((g) => (remaining[g as 'fearless' | 'weekly' | 'renewal' | 'crafting'] ?? 0) > 0);
 
     while (hasPending() && day < maxLoop) {
       day++;
       const weekday = (startWeekday + day - 1) % 7;
+      if (day > startDayOffset + 1 && 'fearless' in remaining && fearless.perDayEnergy > 0 && hasNonFearlessPending()) {
+        remaining.fearless = fearless.perDayEnergy;
+      }
       if (hasWeeklyReset && day > 1 && weekday === 0) {
         // Weekly attempts reset to the weekly cap each Monday rather than stacking missed weeks.
         if ('weekly' in remaining) remaining.weekly = weekly.perWeekEnergy;
@@ -1273,7 +1370,7 @@ export function simulateQueueSchedule(options: {
       let budget = safeDaily;
       let spentToday = 0;
       for (const g of orderedSegmentGoals) {
-        const key = g as 'weekly' | 'renewal' | 'crafting';
+        const key = g as 'fearless' | 'weekly' | 'renewal' | 'crafting';
         const rem = remaining[key] ?? 0;
         if (rem <= 0) {
           finishDays[g] ??= day - 1;
@@ -1300,7 +1397,7 @@ export function simulateQueueSchedule(options: {
     return { finishDay: day, startDays, finishDays, dayPoints };
   };
 
-  const prefixSim = simulateSegment(beforeGlow, 0, weekly.energy, true);
+  const prefixSim = simulateSegment(beforeGlow, 0, fearless.energy, weekly.energy, true);
 
   // Evaluate glow in standalone and queued contexts.
   const activeGlowResult =
@@ -1326,6 +1423,7 @@ export function simulateQueueSchedule(options: {
       ? simulateSegment(
           afterGlow,
           glowQueuedFinishDay,
+          glowQueuedFinishDay > 0 ? fearless.perDayEnergy : fearless.energy,
           crossedMondayDuringGlowOrPrefix(glowQueuedFinishDay) ? weekly.perWeekEnergy : weekly.energy,
           true,
         )
@@ -1373,6 +1471,28 @@ export function simulateQueueSchedule(options: {
       queuedFinishDay: f.energy === 0 && enabled ? (startDay ?? prefixSim.finishDay) : finishDay,
       note,
     };
+  };
+
+  const fearlessEstimate: QueueGoalEstimate = {
+    goal: 'fearless',
+    enabled: rankOf('fearless') !== null,
+    rank: rankOf('fearless'),
+    status: fearless.status === 'pending' ? 'ready' : 'done',
+    ownEnergy: fearless.energy,
+    ownDays: fearless.days,
+    queuedStartDay: rankOf('fearless') !== null ? (prefixSim.startDays.fearless ?? afterSim?.startDays.fearless ?? null) : null,
+    queuedFinishDay: rankOf('fearless') !== null ? (prefixSim.finishDays.fearless ?? afterSim?.finishDays.fearless ?? null) : null,
+    dailyPerDay: fearless.perDayEnergy,
+    note:
+      fearless.status === 'not_unlocked'
+        ? '未解锁 3.0 试炼（自动跳过）'
+        : fearless.status === 'quick_locked'
+          ? '尚未首通（自动跳过）'
+          : fearless.todayKnown
+            ? fearless.energy === 0
+              ? `今日 0/${fearless.totalDailyCap} 已清完`
+              : `今日已确认剩余 ${fearless.remainingToday}/${fearless.totalDailyCap}`
+            : `每日固定 ${fearless.perDayEnergy} 体力（${fearless.totalDailyCap} 次）`,
   };
 
   const weeklyEstimate: QueueGoalEstimate = {
@@ -1473,6 +1593,7 @@ export function simulateQueueSchedule(options: {
   }
 
   const goals: Record<RealmGoal, QueueGoalEstimate> = {
+    fearless: fearlessEstimate,
     weekly: weeklyEstimate,
     renewal: makeMaterialEstimate('renewal', renewal),
     crafting: makeMaterialEstimate('crafting', crafting),
@@ -1518,6 +1639,7 @@ export function simulateQueueSchedule(options: {
   for (const entry of enabledEntries) {
     const g = goals[entry.goal];
     const labelMap: Record<RealmGoal, string> = {
+      fearless: '今日无畏心芒完成',
       weekly: '本周幻境完成',
       renewal: '焕新材料备齐',
       crafting: '制衣晶石备齐',
@@ -1551,15 +1673,23 @@ export function simulateQueueSchedule(options: {
     }
     return count;
   };
+  const countFearlessDaysBetween = (fromDayExclusive: number, toDayInclusive: number) => {
+    if (!fearlessBeforeGlow || fearless.perDayEnergy <= 0 || toDayInclusive <= fromDayExclusive) return 0;
+    return Math.max(0, toDayInclusive - Math.max(1, fromDayExclusive));
+  };
   const weeklyDuringGlowTotal =
     glowIdx >= 0 && blessing.status === 'ready'
       ? countWeeklyMondaysBetween(prefixSim.finishDay, glowQueuedFinishDay ?? 0) * weekly.perWeekEnergy
+      : 0;
+  const fearlessDuringGlowTotal =
+    glowIdx >= 0 && blessing.status === 'ready'
+      ? countFearlessDaysBetween(prefixSim.finishDay, glowQueuedFinishDay ?? 0) * fearless.perDayEnergy
       : 0;
 
   const prefixMaxEnergy = prefixSim.dayPoints.length ? prefixSim.dayPoints[prefixSim.dayPoints.length - 1].energy : 0;
   const glowMaxEnergy = activeGlowResult?.resources.energy.median[activeGlowResult.resources.energy.median.length - 1] ?? 0;
   const afterMaxEnergy = afterSim?.dayPoints.length ? afterSim.dayPoints[afterSim.dayPoints.length - 1].energy : 0;
-  const totalCurveEnergy = prefixMaxEnergy + weeklyDuringGlowTotal + glowMaxEnergy + afterMaxEnergy;
+  const totalCurveEnergy = prefixMaxEnergy + fearlessDuringGlowTotal + weeklyDuringGlowTotal + glowMaxEnergy + afterMaxEnergy;
 
   const evalEnergyAtDay = (day: number) => {
     let e = 0;
@@ -1568,6 +1698,7 @@ export function simulateQueueSchedule(options: {
       e += idx >= 0 ? prefixSim.dayPoints[idx].energy : 0;
     }
     if (glowIdx >= 0 && activeGlowResult) {
+      e += countFearlessDaysBetween(prefixSim.finishDay, Math.min(day, glowEndDay)) * fearless.perDayEnergy;
       e += countWeeklyMondaysBetween(prefixSim.finishDay, Math.min(day, glowEndDay)) * weekly.perWeekEnergy;
       const gDays = activeGlowResult.days;
       const gSeries = activeGlowResult.resources.energy.median;

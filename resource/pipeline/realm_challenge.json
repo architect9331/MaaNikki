@@ -14,6 +14,18 @@
       "Node.Action.Failed": "幻境挑战未完成，请查看上一条任务记录并检查游戏画面。"
     }
   },
+  "MaaNikki_RealmFearless": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.fearless_challenge",
+    "next": [
+      "MaaNikki_RealmQueue"
+    ],
+    "on_error": [],
+    "focus": {
+      "Node.Action.Starting": "正在检查今日无畏心芒试炼挑战次数。"
+    }
+  },
   "MaaNikki_RealmWeekly": {
     "recognition": "DirectHit",
     "action": "Custom",
@@ -69,6 +81,16 @@
     "custom_action_param": {
       "stage": "settle",
       "realm_success": false
+    }
+  },
+  "MaaNikki_RealmFearlessIncomplete": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "next": [
+      "MaaNikki_RealmQueue"
+    ],
+    "focus": {
+      "Node.Action.Starting": "无畏心芒试炼未完成；已安全返回主界面，继续按刷取顺序使用剩余活跃能量。"
     }
   },
   "MaaNikki_RealmWeeklyIncomplete": {

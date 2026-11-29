@@ -8,6 +8,7 @@ import type { ForecastInput, ForecastResult } from './collectionForecast';
 import {
   buildBlessingContext,
   computeCraftingForecast,
+  computeFearlessEstimate,
   computeRenewalForecast,
   computeWeeklyEstimate,
   simulateQueueSchedule,
@@ -122,6 +123,10 @@ export function useRealmForecast(options?: {
   }, [account?.uid, planRevision, refreshToken, load]);
 
   const entries = useMemo(() => realmQueue(activeOptionValues), [activeOptionValues]);
+  const fearless = useMemo(
+    () => computeFearlessEstimate(account, dailyEnergy),
+    [account, dailyEnergy],
+  );
   const weekly = useMemo(
     () => computeWeeklyEstimate(activeOptionValues, account, dailyEnergy),
     [activeOptionValues, account, dailyEnergy],
@@ -208,6 +213,7 @@ export function useRealmForecast(options?: {
     () =>
       simulateQueueSchedule({
         entries,
+        fearless,
         weekly,
         renewal,
         crafting,
@@ -217,11 +223,13 @@ export function useRealmForecast(options?: {
         glowComputing: false,
         dailyEnergy,
       }).glowSchedule,
-    [entries, weekly, renewal, crafting, blessing, dailyEnergy],
+    [entries, fearless, weekly, renewal, crafting, blessing, dailyEnergy],
   );
 
   const hasPrecedingForGlow = Boolean(
-    preGlowSchedule.priorEnergy || (preGlowSchedule.weeklyAhead && preGlowSchedule.weeklyAhead.perWeekEnergy > 0),
+    preGlowSchedule.priorEnergy
+    || (preGlowSchedule.dailyFixedAhead && preGlowSchedule.dailyFixedAhead.perDayEnergy > 0)
+    || (preGlowSchedule.weeklyAhead && preGlowSchedule.weeklyAhead.perWeekEnergy > 0),
   );
 
   const glowQueuedInput = useMemo<ForecastInput | null>(() => {
@@ -240,6 +248,7 @@ export function useRealmForecast(options?: {
     () =>
       simulateQueueSchedule({
         entries,
+        fearless,
         weekly,
         renewal,
         crafting,
@@ -249,7 +258,7 @@ export function useRealmForecast(options?: {
         glowComputing,
         dailyEnergy,
       }),
-    [entries, weekly, renewal, crafting, blessing, glowStandalone, glowQueued, glowComputing, dailyEnergy],
+    [entries, fearless, weekly, renewal, crafting, blessing, glowStandalone, glowQueued, glowComputing, dailyEnergy],
   );
 
   return {
@@ -259,6 +268,7 @@ export function useRealmForecast(options?: {
     materials,
     planLoading,
     entries,
+    fearless,
     weekly,
     crafting,
     renewal,

@@ -19,12 +19,18 @@ export const DEFAULT_REALM_OPTION_KEYS = [
 ] as const;
 export const DOUBLE_REALM_TYPES = ['Jihua', 'Bless', 'Monster', 'Weekly'] as const;
 
-export type RealmGoal = 'weekly' | 'renewal' | 'crafting' | 'glow';
-/** Goals that farm toward a collection plan; the weekly realm has no plan. */
-export type PlanGoal = Exclude<RealmGoal, 'weekly'>;
+export type RealmGoal = 'fearless' | 'weekly' | 'renewal' | 'crafting' | 'glow';
+/** Goals that farm toward a collection plan; fearless and weekly realms have no plan. */
+export type PlanGoal = Exclude<RealmGoal, 'fearless' | 'weekly'>;
 export interface RealmQueueEntry { goal: RealmGoal; enabled: boolean }
-export const REALM_GOALS: RealmGoal[] = ['weekly', 'renewal', 'crafting', 'glow'];
-export const REALM_GOAL_LABELS: Record<RealmGoal, string> = { weekly: '每周幻境', renewal: '焕新材料', crafting: '制衣材料', glow: '五星闪光' };
+export const REALM_GOALS: RealmGoal[] = ['fearless', 'weekly', 'renewal', 'crafting', 'glow'];
+export const REALM_GOAL_LABELS: Record<RealmGoal, string> = {
+  fearless: '无畏心芒试炼',
+  weekly: '每周幻境',
+  renewal: '焕新材料',
+  crafting: '制衣材料',
+  glow: '五星闪光',
+};
 export const WEEKLY_TARGETS = [
   { id: 'Qiggeda', label: '奇格格达' },
   { id: 'Juan', label: '卷卷' },
@@ -35,8 +41,9 @@ const hasWeeklyToken = (raw: string | undefined) =>
   String(raw ?? '').split(',').some((token) => token.trim().replace(/^-/, '') === 'weekly');
 
 /**
- * "weekly,renewal,-crafting,glow": order is priority, a leading "-" keeps a switched-off goal's place.
- * Orders saved before the weekly realm joined the queue ran it first, so it leads them switched on.
+ * "fearless,weekly,renewal,-crafting,glow": order is priority, a leading "-" keeps a switched-off goal's place.
+ * Orders saved before the weekly realm joined the queue ran it first, so it leads them switched on;
+ * orders saved before fearless joined show fearless right before weekly switched off until enabled.
  */
 export function parseRealmQueue(raw: string | undefined): RealmQueueEntry[] {
   const entries: RealmQueueEntry[] = hasWeeklyToken(raw) ? [] : [{ goal: 'weekly', enabled: true }];
@@ -45,6 +52,11 @@ export function parseRealmQueue(raw: string | undefined): RealmQueueEntry[] {
     if (REALM_GOALS.includes(name) && !entries.some((entry) => entry.goal === name)) {
       entries.push({ goal: name, enabled: !token.trim().startsWith('-') });
     }
+  }
+  if (!entries.some((entry) => entry.goal === 'fearless')) {
+    const weeklyIdx = entries.findIndex((entry) => entry.goal === 'weekly');
+    const insertAt = weeklyIdx >= 0 ? weeklyIdx : 0;
+    entries.splice(insertAt, 0, { goal: 'fearless', enabled: false });
   }
   for (const goal of REALM_GOALS) if (!entries.some((entry) => entry.goal === goal)) entries.push({ goal, enabled: false });
   return entries;
@@ -412,6 +424,7 @@ export function migrateRealmQueueValues(values: Record<string, OptionValue>, ren
   } else {
     const glow = switchOn('CollectionMode');
     entries = [
+      { goal: 'fearless', enabled: false },
       { goal: 'weekly', enabled: true },
       { goal: 'renewal', enabled: false },
       { goal: 'crafting', enabled: !glow && switchOn('CraftingCollectionMode') },
@@ -424,8 +437,8 @@ export function migrateRealmQueueValues(values: Record<string, OptionValue>, ren
     entries = entries.map((entry) => entry.goal === 'weekly' ? { ...entry, enabled: weekly } : entry);
   }
   if (renewalFirst) {
-    const weekly = entries.filter((entry) => entry.goal === 'weekly');
-    entries = [...weekly, { goal: 'renewal', enabled: true }, ...entries.filter((entry) => entry.goal !== 'renewal' && entry.goal !== 'weekly')];
+    const leading = entries.filter((entry) => entry.goal === 'fearless' || entry.goal === 'weekly');
+    entries = [...leading, { goal: 'renewal', enabled: true }, ...entries.filter((entry) => entry.goal !== 'renewal' && entry.goal !== 'weekly' && entry.goal !== 'fearless')];
   }
   delete next.CollectionMode;
   delete next.CraftingCollectionMode;

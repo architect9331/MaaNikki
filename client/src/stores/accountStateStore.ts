@@ -65,6 +65,13 @@ export interface WeeklyRealmObservation {
   completed_targets?: string[];
   observed_at?: string;
 }
+export interface FearlessTrialObservation {
+  game_day?: string;
+  remaining?: number | null;
+  total?: number;
+  status?: 'available' | 'completed' | 'not_unlocked' | 'quick_locked';
+  observed_at?: string;
+}
 export interface MaterialHistoryPoint {
   renewal_energy?: number;
   crafting_energy?: number;
@@ -115,6 +122,7 @@ export interface AccountView {
     collection_history?: Record<string, { owned: number }>;
     material_history?: Record<string, MaterialHistoryPoint>;
     weekly_realm?: WeeklyRealmObservation;
+    fearless_trial?: FearlessTrialObservation;
     pearpal_notebook?: PearpalNotebookObservation;
     giant_meteor?: {
       game_day: string;

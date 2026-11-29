@@ -1,8 +1,14 @@
 """The realm challenge priority queue saved in the task option (no game dependencies)."""
 from __future__ import annotations
 
-REALM_GOALS = ("weekly", "renewal", "crafting", "glow")
-GOAL_LABELS = {"weekly": "每周幻境", "renewal": "焕新材料", "crafting": "制衣材料", "glow": "五星闪光"}
+REALM_GOALS = ("fearless", "weekly", "renewal", "crafting", "glow")
+GOAL_LABELS = {
+    "fearless": "无畏心芒试炼",
+    "weekly": "每周幻境",
+    "renewal": "焕新材料",
+    "crafting": "制衣材料",
+    "glow": "五星闪光",
+}
 
 
 def parse_realm_queue(raw) -> list[str]:

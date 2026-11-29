@@ -14,7 +14,7 @@ from adventure_report import lookup_monster_drop, normalize_item_name, try_recor
 
 class Gameplay:
     # Minimum energy for one challenge, not the selected batch's total cost.
-    MIN_ENERGY = {"jihua": 10, "bless": 40, "monster": 40, "weekly": 60}
+    MIN_ENERGY = {"jihua": 10, "bless": 40, "monster": 40, "weekly": 60, "fearless": 20}
     PARADISE_CLAIM_LIMIT = 5
     REALM_LEVEL_ROI = [145, 90, 410, 600]
     # Region accordion headers ("心愿原野" / "伊赞之土") have no left icon and sit at x=90..255.
@@ -88,6 +88,107 @@ class Gameplay:
             return False
         record = re.sub(r"\s+", "", self.rt.text([740, 310, 360, 60], image=image) or "")
         return bool(re.search(r"最佳[时時][间間][记記][录錄][：:]?暂无", record))
+
+    def fearless_state(self, image=None):
+        """Read remaining/total daily quota and energy on the selected 无畏心芒试炼 page."""
+        image = self.rt.capture() if image is None else image
+        if image is None:
+            return None, None, None
+        ready = self.rt.recognize("MaaNikki_Monster_PageReady", image=image)
+        if not ready or not ready.hit:
+            return None, None, None
+        quota = self.rt.text([890, 580, 340, 65], image=image)
+        match = re.search(r"(\d+)\s*[/／]\s*(\d+)", quota)
+        remaining, total = None, None
+        if match:
+            cur, cap = map(int, match.groups())
+            if 0 <= cur <= cap <= 10 and cap > 0:
+                remaining, total = cur, cap
+        raw_energy = self.rt.text([1100, 15, 150, 50], image=image)
+        match = re.search(r"(\d+)\s*[/／]\s*(\d+)", raw_energy)
+        energy = None
+        if match:
+            cur, cap = map(int, match.groups())
+            if 0 <= cur <= 9999 and 0 < cap <= 9999:
+                energy = cur
+        self.rt.evidence.observe("fearless_state", remaining=remaining, total=total, energy=energy)
+        return remaining, total, energy
+
+    def fearless_quick_challenge_locked(self, image=None):
+        """Return True when 无畏心芒试炼 has never been first-cleared (quick challenge locked)."""
+        image = self.rt.capture() if image is None else image
+        if image is None:
+            return False
+        ready = self.rt.recognize("MaaNikki_Monster_PageReady", image=image)
+        if not ready or not ready.hit:
+            return False
+        record = re.sub(r"\s+", "", self.rt.text([740, 310, 360, 60], image=image) or "")
+        return bool(re.search(r"最佳[时時][间間][记記][录錄][：:]?暂无", record))
+
+    def select_fearless_level(self):
+        """Select 无畏心芒试炼 in 魔物试炼幻境.
+
+        Returns ``'selected'``, ``'not_unlocked'``, or ``'failed'``.
+        """
+        frame = self.rt.capture()
+        if frame is None:
+            return "failed"
+        if not self.rt.hit("MaaNikki_Monster_PageReady", image=frame):
+            return "failed"
+        title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
+        if "无畏心芒" in title_text:
+            return "selected"
+
+        # Scroll to the very top of 魔物试炼幻境 where 无畏心芒试炼 always sits when unlocked.
+        frame = self._scroll_realm_to_top()
+        if frame is None or not self.rt.hit("MaaNikki_Monster_PageReady", image=frame):
+            return "failed"
+        title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
+        if "无畏心芒" in title_text:
+            return "selected"
+
+        res = self.rt.recognize(
+            "MaaNikki_Daily_OCR",
+            {"roi": self.REALM_HEADER_ROI, "expected": r"无畏心芒|巨石岩仔|贪婪囚鸟|魔气怪群|地缚狼首|艺变怪潮|产出[：:]"},
+            image=frame,
+        )
+        items = list(getattr(res, "filtered_results", None) or []) if res and res.hit else []
+        fearless_boxes = [
+            list(item.box)
+            for item in items
+            if "无畏心芒" in re.sub(r"\s+", "", getattr(item, "text", "") or "")
+        ]
+        if not fearless_boxes:
+            if items:
+                return "not_unlocked"
+            return "failed"
+
+        # Distinguish group header (x < 145) from expanded child entry (x >= 145).
+        child_boxes = [b for b in fearless_boxes if b[0] >= 145]
+        header_boxes = [b for b in fearless_boxes if b[0] < 145]
+        if not child_boxes and header_boxes:
+            if not self.ui.click_box(header_boxes[0]) or not self.rt.pause(0.45):
+                return "failed"
+            frame = self.rt.capture()
+            if frame is None:
+                return "failed"
+            title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
+            if "无畏心芒" in title_text:
+                return "selected"
+            child_res = self.rt.recognize(
+                "MaaNikki_Daily_OCR",
+                {"roi": self.REALM_LEVEL_ROI, "expected": r"无畏心芒|今日剩[余餘]"},
+                image=frame,
+            )
+            child_items = list(getattr(child_res, "filtered_results", None) or []) if child_res and child_res.hit else []
+            child_boxes = [list(item.box) for item in child_items]
+
+        target_box = child_boxes[0] if child_boxes else fearless_boxes[-1]
+        if not self.ui.click_box(target_box) or not self.rt.pause(0.35):
+            return "failed"
+        if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
+            return "selected"
+        return "failed"
 
     def exhausted(self, allow_exhausted, energy=None):
         if self.rt.stopped:
