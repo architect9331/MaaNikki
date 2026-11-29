@@ -22,12 +22,11 @@ RIGHT_TITLE_ROI = [895, 80, 345, 52]
 TAB_MATERIALS = [457, 36]
 TAB_GROWTH = [539, 36]
 TAB_BAR_Y = 36
-TAB_STEP_X = 82
-# Safe horizontal span of top backpack category icons in 1280px layout
-# (avoids left title/back controls x < 310 and right Bling/currency area x > 700).
+# Fallback top-bar X probe points (1280px layout, left of Bling at x=1052) used
+# only when Q/E keyboard tab stepping is unresponsive.
 TAB_BAR_X_MIN = 310
-TAB_BAR_X_MAX = 700
-TAB_PROBE_XS = (457, 375, 539, 416, 498, 334, 580, 621, 662)
+TAB_BAR_X_MAX = 860
+TAB_PROBE_XS = (457, 539, 621, 703, 785, 832, 375, 334)
 _TAB1_EXCLUDED_KEYWORDS = ("养成", "養成", "家园", "家園", "建筑", "建築", "家具", "染色", "染料", "外观", "外觀")
 GRID_SCROLL_TARGET = [420, 360]
 
@@ -912,9 +911,13 @@ def _scan_tab(
     return counts, stats, deferred_slots
 
 
+def _norm_header(header: str) -> str:
+    return re.sub(r"[\s·・•.,。:：\-_/|]+", "", header or "")
+
+
 def _classify_backpack_tab(header: str) -> int | None:
     """Classify the top-left backpack header into Tab 1 (材料) or Tab 2 (养成材料)."""
-    text = re.sub(r"[\s·・•.,。:：\-_/|]+", "", header or "")
+    text = _norm_header(header)
     if not text:
         return None
     if "养成" in text or "養成" in text:
@@ -925,83 +928,109 @@ def _classify_backpack_tab(header: str) -> int | None:
 
 
 def _switch_tab(rt, *, want_growth: bool, tab_pos: dict[int, int] | None = None) -> bool:
-    """Switch to Tab 1 (材料) or Tab 2 (养成材料) by verifying the top-left header.
+    """Switch to Tab 1 (材料) or Tab 2 (养成材料) by stepping with Q/E and verifying header OCR.
 
-    Probes dynamically along the top category icon bar (y=36) and caches confirmed X
-    coordinates so shifts in the centered tab bar (e.g. v3.0 adding backpack categories)
-    recover automatically without hardcoding a single game version's tab layout.
+    In v3.0, the backpack top bar is a horizontally scrolling tab strip with Q/E hotkeys
+    whose tab order and count vary per account (e.g. 材料 may sit at the far right,
+    initially scrolled off-screen). Stepping with E/Q and confirming the top-left title
+    is independent of icon order, count, scroll offset, and tall-window geometry.
     """
     want_tab = 2 if want_growth else 1
-    other_tab = 1 if want_growth else 2
-    cache = tab_pos if tab_pos is not None else {}
-    prev_cached_want = cache.get(want_tab)
+    order = tab_pos if tab_pos is not None else {}
 
     frame = rt.capture()
     last_header = rt.text(HEADER_ROI, image=frame) if frame is not None else ""
-    if _classify_backpack_tab(last_header) == want_tab:
+    cur_norm = _norm_header(last_header)
+    seen_tab = _classify_backpack_tab(last_header)
+    if seen_tab == want_tab:
         return True
 
-    queue: list[int] = []
+    pos = order.get(seen_tab, 0) if seen_tab in (1, 2) else 0
+    if seen_tab in (1, 2) and seen_tab not in order:
+        order[seen_tab] = pos
 
-    def _enqueue(xs: list[int] | tuple[int, ...], *, front: bool = False) -> None:
-        valid = [int(x) for x in xs if TAB_BAR_X_MIN <= int(x) <= TAB_BAR_X_MAX]
-        if front:
-            queue[:0] = valid
-        else:
-            queue.extend(valid)
+    if seen_tab in order and want_tab in order and order[want_tab] != order[seen_tab]:
+        first_dir = 1 if order[want_tab] > order[seen_tab] else -1
+    else:
+        # Default to stepping right (E) first: in v3.0 backpack opens at 养成材料 on the
+        # left with 材料 to the right, and in v2.x 材料 is left of 养成材料.
+        first_dir = 1
 
-    if prev_cached_want is not None:
-        _enqueue([prev_cached_want])
-    if other_tab in cache:
-        step = TAB_STEP_X if want_growth else -TAB_STEP_X
-        base = cache[other_tab]
-        _enqueue([base + step, base + step // 2, base + int(step * 1.5)])
+    start_norm = cur_norm
+    any_moved = False
+    wrapped = False
 
-    default_x = TAB_GROWTH[0] if want_growth else TAB_MATERIALS[0]
-    _enqueue([default_x])
-    _enqueue(sorted(TAB_PROBE_XS, key=lambda x: abs(x - default_x)))
+    def _sweep(direction: int, max_steps: int, *, check_wrap: bool) -> bool:
+        nonlocal pos, last_header, cur_norm, any_moved, wrapped
+        vk = ord("E") if direction > 0 else ord("Q")
+        stale = 0
+        moved_in_sweep = False
+        for _ in range(max_steps):
+            if rt.stopped:
+                return False
+            if not rt.key(vk, 0.30):
+                return False
+            snap = rt.capture()
+            header = rt.text(HEADER_ROI, image=snap) if snap is not None else ""
+            norm = _norm_header(header)
+            if norm == cur_norm:
+                if not rt.pause(0.22):
+                    return False
+                snap = rt.capture()
+                header = rt.text(HEADER_ROI, image=snap) if snap is not None else ""
+                norm = _norm_header(header)
+            if not norm or norm == cur_norm:
+                stale += 1
+                if stale >= 2:
+                    break
+                continue
+            stale = 0
+            moved_in_sweep = True
+            any_moved = True
+            pos += direction
+            last_header = header
+            cur_norm = norm
+            tab_hit = _classify_backpack_tab(last_header)
+            if tab_hit in (1, 2):
+                order[tab_hit] = pos
+            if tab_hit == want_tab:
+                return True
+            if check_wrap and start_norm and norm == start_norm and moved_in_sweep:
+                wrapped = True
+                break
+        return False
 
-    tried: list[int] = []
-    clicks = 0
-    max_clicks = 8
-    while queue and clicks < max_clicks:
-        if rt.stopped:
-            return False
-        x = queue.pop(0)
-        if any(abs(x - prev) <= 14 for prev in tried):
-            continue
-        tried.append(x)
-        clicks += 1
-        prev_header = last_header
-        if not rt.action("Click", target=[x, TAB_BAR_Y]) or not rt.pause(0.45):
-            return False
-        frame = rt.capture()
-        last_header = rt.text(HEADER_ROI, image=frame) if frame is not None else ""
-        seen_tab = _classify_backpack_tab(last_header)
-        if seen_tab == want_tab:
-            cache[want_tab] = x
+    if _sweep(first_dir, 12, check_wrap=True):
+        return True
+    if not rt.stopped and not wrapped:
+        if _sweep(-first_dir, 16, check_wrap=False):
             return True
-        if clicks == 1 and last_header == prev_header and (seen_tab is None or x == prev_cached_want):
+
+    # Fallback only when Q/E did not move the tab bar at all (e.g. rebound keys).
+    if not rt.stopped and not any_moved:
+        for x in TAB_PROBE_XS:
+            if rt.stopped:
+                return False
+            if not (TAB_BAR_X_MIN <= x <= TAB_BAR_X_MAX):
+                continue
             if not rt.action("Click", target=[x, TAB_BAR_Y]) or not rt.pause(0.45):
                 return False
-            frame = rt.capture()
-            last_header = rt.text(HEADER_ROI, image=frame) if frame is not None else ""
-            seen_tab = _classify_backpack_tab(last_header)
-            if seen_tab == want_tab:
-                cache[want_tab] = x
+            snap = rt.capture()
+            last_header = rt.text(HEADER_ROI, image=snap) if snap is not None else ""
+            if _classify_backpack_tab(last_header) == want_tab:
                 return True
-        if seen_tab == other_tab:
-            if last_header != prev_header or clicks == 1:
-                if last_header != prev_header or other_tab not in cache:
-                    cache[other_tab] = x
-                step = TAB_STEP_X if want_growth else -TAB_STEP_X
-                _enqueue([x + step, x + step // 2, x + int(step * 1.5)], front=True)
 
+    target_label = "养成材料" if want_growth else "材料"
     rt.log(
-        f"背包扫描：未能切换到{'养成材料' if want_growth else '材料'}页"
-        f"（最后识别标题：{last_header or '空'}）。",
+        f"背包扫描：未能切换到{target_label}页（最后识别标题：{last_header or '空'}）。",
         detail=True,
     )
+    if not rt.stopped:
+        rt.diagnostic(
+            "backpack_tab",
+            f"未能切换到{target_label}页",
+            details={"want_tab": want_tab, "last_header": last_header, "moved_by_qe": any_moved},
+        )
     return False
 
 
