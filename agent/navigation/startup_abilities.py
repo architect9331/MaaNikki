@@ -45,8 +45,13 @@ from .ability import (
     HUD_WHITE,
     SLOTS,
     WHITE,
+    deselect_wheel_slot,
     find_ability_in_list,
     open_slot_ability_list,
+    scan_wheel_slots,
+    slot_area,
+    slot_matches_icon,
+    wait_wheel_settled,
 )
 from .gingerbread_companion import (
     BADGE_DY,
@@ -215,24 +220,11 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
 
 
 def _slot_area(slot: int) -> list[int]:
-    x, y = SLOTS[slot - 1]
-    return [round((x - 50) * 2 / 3), round((y - 50) * 2 / 3), 67, 67]
+    return slot_area(slot)
 
 
 def _slot_matches(runtime, group: WheelGroupSpec, slot: int, *, frame) -> bool:
-    if frame is None:
-        return False
-    return bool(
-        runtime.ui.asset(
-            group.icon,
-            image=frame,
-            roi=_slot_area(slot),
-            scale=2 / 3,
-            color=group.wheel_color,
-            threshold=0.78,
-            method=cv2.TM_CCORR_NORMED,
-        )
-    )
+    return slot_matches_icon(runtime, group.icon, slot, frame, color=group.wheel_color, threshold=0.78)
 
 
 def _find_group_slot(runtime, group: WheelGroupSpec, frame) -> int | None:
@@ -245,7 +237,7 @@ def _find_group_slot(runtime, group: WheelGroupSpec, frame) -> int | None:
 
 
 def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec], plan: int) -> dict[str, int]:
-    """Ensure all ``groups`` are present on the active ability wheel without slot conflicts.
+    """Ensure all ``groups`` are present on the active ability wheel without overwriting user slots.
 
     Returns ``{group.key: slot}`` (slot ``0`` means single group already equipped on HUD).
     Missing abilities that are not unlocked on the current account are logged and omitted.
@@ -266,14 +258,11 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
     if not ui.wait_page(ability_feature):
         raise NavigationError("未能确认能力配置页面，未更改能力轮盘。")
 
-    frame = runtime.capture()
-    if frame is None:
+    group_icons = {g.key: (g.icon, g.wheel_color) for g in groups}
+    frames = wait_wheel_settled(runtime, check_page=ability_feature)
+    if not frames:
         raise NavigationError("无法读取能力轮盘，未更改能力配置。")
-    slot_by_group: dict[str, int] = {}
-    for group in groups:
-        found = _find_group_slot(runtime, group, frame)
-        if found is not None:
-            slot_by_group[group.key] = found
+    slot_by_group, _empty_initial = scan_wheel_slots(runtime, group_icons, frames)
 
     if len(slot_by_group) < len(groups):
         actions_shim = SimpleNamespace(rt=runtime, inputs=inputs, event=event, ability=lambda _: False)
@@ -286,17 +275,13 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
         def permitted_plan() -> bool:
             return bool(ability_feature() and plan_helper.plan_selected())
 
-        frame = runtime.capture()
-        if frame is None:
+        frames = wait_wheel_settled(runtime, check_page=permitted_plan)
+        if not frames:
             raise NavigationError("无法读取所选方案的能力轮盘，未更改能力配置。")
-        slot_by_group = {}
-        for group in groups:
-            found = _find_group_slot(runtime, group, frame)
-            if found is not None:
-                slot_by_group[group.key] = found
+        slot_by_group, empty_slots = scan_wheel_slots(runtime, group_icons, frames)
 
-        reserved = set(slot_by_group.values())
-        candidates = [s for s in PREFERRED_SLOTS if s not in reserved]
+        empty_set = set(empty_slots)
+        candidates = [s for s in PREFERRED_SLOTS if s in empty_set]
         list_roi = ui.roi("AreaAbilityChange")
         saved_on_plan = False
 
@@ -304,7 +289,9 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
             if group.key in slot_by_group:
                 continue
             if not candidates:
-                raise NavigationError("能力轮盘已无可用槽位，无法继续装入常驻能力。")
+                raise NavigationError(
+                    f"能力方案 {plan} 的 8 个槽位均已占满，为防覆盖已有能力未自动替换「{group.label}」，请腾出空槽位或改选有空位的方案。"
+                )
             target_slot = candidates[0]
             if not open_slot_ability_list(runtime, target_slot, permitted_plan, list_roi):
                 raise NavigationError(f"未能打开能力槽位 {target_slot} 的更换列表。")
@@ -320,10 +307,19 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
                 event({"type": "ability_missing_skipped", "ability": group.key, "suit": group.suit})
                 continue
 
-            if not ui.wait_page(lambda g=group, s=target_slot: permitted_plan() and _slot_matches(runtime, g, s, frame=runtime.frame())):
-                raise NavigationError(f"未能确认「{group.label}」已装入槽位 {target_slot}，尚未保存搭配。")
+            if not ui.wait_page(
+                lambda g=group, s=target_slot: permitted_plan() and _slot_matches(runtime, g, s, frame=runtime.frame()),
+                seconds=2.0,
+            ):
+                deselect_wheel_slot(runtime, permitted_plan)
+                if not ui.wait_page(
+                    lambda g=group, s=target_slot: permitted_plan() and _slot_matches(runtime, g, s, frame=runtime.frame()),
+                    seconds=3.0,
+                ):
+                    raise NavigationError(f"未能确认「{group.label}」已装入槽位 {target_slot}，尚未保存搭配。")
             if not ui.click_asset("ButtonAbilitySave"):
                 raise NavigationError(f"未能点击保存按钮保存「{group.label}」能力配置。")
+            deselect_wheel_slot(runtime, permitted_plan)
             if not ui.wait_page(lambda g=group, s=target_slot: permitted_plan() and _slot_matches(runtime, g, s, frame=runtime.frame())):
                 raise NavigationError(f"保存后未能确认所选方案已装备「{group.label}」。")
             saved_on_plan = True
@@ -339,6 +335,7 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
             sample_group = GROUPS[sample_key]
             if not ui.click_asset("ButtonAbilitySave"):
                 raise NavigationError(f"未能点击保存按钮启用能力方案 {plan}。")
+            deselect_wheel_slot(runtime, permitted_plan)
             if not ui.wait_page(lambda: permitted_plan() and _slot_matches(runtime, sample_group, sample_slot, frame=runtime.frame())):
                 raise NavigationError(f"保存后未能确认已启用能力方案 {plan}。")
             event({"type": "ability_plan_applied", "plan": plan})

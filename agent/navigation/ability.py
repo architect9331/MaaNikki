@@ -1,9 +1,30 @@
-"""Shared ability-wheel setup and selection for route actions."""
+"""Shared ability-wheel setup and selection for route actions.
+
+Wheel stability, empty-slot detection, and deselection rationale & limits:
+- Entering the ability config page or switching plans triggers a brief fade/scale
+  animation across the 8 wheel slots; reading a single frame immediately after the
+  header text changes can miss already-equipped icons and trigger redundant writes.
+  ``wait_wheel_settled`` compares only the 8 slot patches (ignoring Nikki's live 3D
+  idle animation in the centre) and returns 3 settled frames whose matched-icon
+  union identifies equipped abilities reliably.
+- Empty slots render a dark translucent disc without white icon strokes; across
+  12 real ability-config captures (96 slots), empty slots contain 0 WHITE pixels
+  inside inner radius r<=22 (clear of the outer selection ring at r=26..34 and the
+  bottom slot number badge), whereas occupied slots contain 116..1074 WHITE pixels.
+  A slot is treated as empty only when every settled frame stays <= 20 WHITE pixels
+  (fail-closed so occupied slots are never overwritten).
+- Selected slots carry a bright golden highlight ring whose specular pixels intrude
+  into wide thin templates (e.g. 化万相) and reduce TM_CCORR_NORMED scores toward
+  the 0.78 threshold. Clicking neutral empty sky ([260, 200], clear of tabs, plan
+  dropdown, left combat/float buttons, wheel slots, and Save) dismisses the
+  selection ring before verifying the equipped icon.
+"""
 from __future__ import annotations
 
 import re
 import cv2
 import numpy as np
+from task_control import task_time as time
 from vision import read_image
 
 from .models import NavigationError
@@ -22,6 +43,156 @@ LIST_ICON_THRESHOLD = 0.78
 LIST_SCROLL_ROI = [980, 150, 160, 320]
 SLOTS = ((1063, 257), (1205, 433), (1199, 640), (1048, 829),
          (641, 829), (498, 640), (485, 433), (610, 257))
+SINGLE_PREFERRED_SLOTS = (8, 7, 6, 5, 4, 3, 2, 1)
+# Empty sky between the plan dropdown (y<=115), left combat/float icons (x<=190),
+# and slot 8 (x>=373); clicking here dismisses an active slot selection highlight.
+WHEEL_DESELECT_POINT = [260, 200]
+_SLOT_SIZE = 67
+_EMPTY_SLOT_MAX_WHITE = 20
+_SLOT_YY, _SLOT_XX = np.mgrid[0:_SLOT_SIZE, 0:_SLOT_SIZE]
+_INNER_DISC_MASK = np.hypot(_SLOT_XX - 33.0, _SLOT_YY - 33.0) <= 22.0
+
+
+def slot_area(slot: int) -> list[int]:
+    """Return the 720p 67x67 ROI centred on wheel ``slot`` (1..8)."""
+    x, y = SLOTS[slot - 1]
+    return [round((x - 50) * 2 / 3), round((y - 50) * 2 / 3), _SLOT_SIZE, _SLOT_SIZE]
+
+
+def is_slot_empty(frame, slot: int) -> bool:
+    """Return True only when inner disc (r<=22) clearly lacks white ability icon strokes."""
+    if frame is None:
+        return False
+    x, y, w, h = slot_area(slot)
+    patch = frame[y:y + h, x:x + w]
+    if patch.shape[:2] != (_SLOT_SIZE, _SLOT_SIZE):
+        return False
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    white = cv2.inRange(
+        hsv,
+        np.array(WHITE[0], dtype=np.uint8),
+        np.array(WHITE[1], dtype=np.uint8),
+    )
+    return int((white[_INNER_DISC_MASK] > 0).sum()) <= _EMPTY_SLOT_MAX_WHITE
+
+
+def _wheel_slots_strip(frame) -> np.ndarray | None:
+    if frame is None:
+        return None
+    patches = []
+    for slot in range(1, len(SLOTS) + 1):
+        x, y, w, h = slot_area(slot)
+        patch = frame[y:y + h, x:x + w]
+        if patch.shape[:2] != (_SLOT_SIZE, _SLOT_SIZE):
+            return None
+        patches.append(patch)
+    return np.hstack(patches)
+
+
+def _strips_similar(before: np.ndarray | None, after: np.ndarray | None) -> bool:
+    if before is None or after is None or before.shape != after.shape:
+        return False
+    mean_diff = float(np.mean(cv2.absdiff(before, after)))
+    if mean_diff < 2.5:
+        return True
+    if mean_diff >= 8.0:
+        return False
+    b_gray = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
+    a_gray = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
+    # Reject opacity fade-in/out animations where correlation stays 1.0 while
+    # overall brightness or contrast is still ramping toward full intensity.
+    if (
+        abs(float(b_gray.mean()) - float(a_gray.mean())) >= 3.5
+        or abs(float(b_gray.std()) - float(a_gray.std())) >= 3.5
+    ):
+        return False
+    if float(np.std(b_gray)) < 2.0 or float(np.std(a_gray)) < 2.0:
+        return float(np.mean(cv2.absdiff(b_gray, a_gray))) < 3.0
+    score = float(cv2.matchTemplate(b_gray, a_gray, cv2.TM_CCOEFF_NORMED)[0, 0])
+    return score >= 0.985
+
+
+def wait_wheel_settled(runtime, *, check_page=None, seconds: float = 2.5, settle_frames: int = 3) -> list[np.ndarray]:
+    """Wait for the 8 ability-wheel slots to stop animating and return the settled frames."""
+    deadline = time.monotonic() + seconds
+    prev_strip = None
+    settled: list[np.ndarray] = []
+    recent: list[np.ndarray] = []
+    while not runtime.stopped:
+        frame = runtime.capture()
+        if frame is not None and (check_page is None or check_page()):
+            recent.append(frame)
+            if len(recent) > settle_frames:
+                recent.pop(0)
+            strip = _wheel_slots_strip(frame)
+            if strip is not None and _strips_similar(prev_strip, strip):
+                settled.append(frame)
+                if len(settled) >= settle_frames:
+                    return settled[-settle_frames:]
+            else:
+                settled = [frame]
+            prev_strip = strip
+        else:
+            prev_strip = None
+            settled = []
+        if time.monotonic() >= deadline or not runtime.pause(0.12):
+            break
+    return settled if len(settled) >= 2 else recent
+
+
+def slot_matches_icon(runtime, icon: str, slot: int, frame, *, color=WHITE, threshold: float = 0.78) -> bool:
+    """Match a single wheel slot against ``icon`` using the shared 2/3-scale white mask."""
+    if frame is None:
+        return False
+    return bool(
+        runtime.ui.asset(
+            icon,
+            image=frame,
+            roi=slot_area(slot),
+            scale=2 / 3,
+            color=color,
+            threshold=threshold,
+            method=cv2.TM_CCORR_NORMED,
+        )
+    )
+
+
+def scan_wheel_slots(
+    runtime,
+    icons: dict[str, tuple[str, tuple[list[int], list[int]]]],
+    frames: list[np.ndarray],
+    *,
+    threshold: float = 0.78,
+) -> tuple[dict[str, int], list[int]]:
+    """Scan settled wheel frames: union matched icons across frames, intersect empty slots."""
+    valid_frames = [f for f in frames if f is not None]
+    if not valid_frames:
+        return {}, []
+    slot_by_key: dict[str, int] = {}
+    for key, (icon, color) in icons.items():
+        for frame in valid_frames:
+            for slot in range(1, len(SLOTS) + 1):
+                if slot_matches_icon(runtime, icon, slot, frame, color=color, threshold=threshold):
+                    slot_by_key[key] = slot
+                    break
+            if key in slot_by_key:
+                break
+    matched_slots = set(slot_by_key.values())
+    empty_slots = [
+        slot
+        for slot in range(1, len(SLOTS) + 1)
+        if slot not in matched_slots and all(is_slot_empty(frame, slot) for frame in valid_frames)
+    ]
+    return slot_by_key, empty_slots
+
+
+def deselect_wheel_slot(runtime, permitted_plan) -> None:
+    """Dismiss an active slot highlight ring by clicking neutral sky when the list is open."""
+    if runtime.stopped:
+        return
+    if permitted_plan() and runtime.ui.asset("ButtonAbilityChangeList", method=cv2.TM_CCORR_NORMED):
+        runtime.action("Click", target=WHEEL_DESELECT_POINT)
+        runtime.pause(0.25)
 
 
 def open_slot_ability_list(runtime, target_slot, permitted_plan, list_roi):
@@ -120,7 +291,11 @@ class Ability:
                                   method=cv2.TM_CCORR_NORMED)
         if not self.ui.wait_page(ability):
             raise NavigationError("未能确认能力配置页面，未更改能力轮盘。")
-        slot = self.find_slot(fresh=True)
+        frames = wait_wheel_settled(self.rt, check_page=ability)
+        if not frames:
+            raise NavigationError("无法读取能力轮盘，未更改能力配置。")
+        matched, _empty = scan_wheel_slots(self.rt, {self.ability_id: (self.icon, WHITE)}, frames)
+        slot = matched.get(self.ability_id)
         if slot is None:
             plan = self.ability_plan()
             if type(plan) is not int or plan not in (1, 2, 3):
@@ -131,9 +306,19 @@ class Ability:
                 raise NavigationError("未能确认允许修改的能力方案，未更改能力轮盘。")
             def permitted_plan():
                 return bool(ability() and self.plan_selected())
-            slot = self.find_slot(fresh=True)
+            frames = wait_wheel_settled(self.rt, check_page=permitted_plan)
+            if not frames:
+                raise NavigationError("无法读取所选方案的能力轮盘，未更改能力配置。")
+            matched, empty_slots = scan_wheel_slots(self.rt, {self.ability_id: (self.icon, WHITE)}, frames)
+            slot = matched.get(self.ability_id)
             if slot is None:
-                slot = 8
+                empty_set = set(empty_slots)
+                candidates = [s for s in SINGLE_PREFERRED_SLOTS if s in empty_set]
+                if not candidates:
+                    raise NavigationError(
+                        f"能力方案 {plan} 的 8 个槽位均已占满，为防覆盖已有能力未自动替换，请腾出空槽位或改选有空位的方案。"
+                    )
+                slot = candidates[0]
                 list_roi = self.ui.roi("AreaAbilityChange")
                 if not open_slot_ability_list(self.rt, slot, permitted_plan, list_roi):
                     return False
@@ -154,11 +339,14 @@ class Ability:
                         configured_slot = found
                         return True
                     return False
-                if not self.ui.wait_page(configured):
-                    raise NavigationError(f"未能确认{self.label}已配置到快捷键{slot}，尚未保存搭配。")
+                if not self.ui.wait_page(configured, seconds=2.0):
+                    deselect_wheel_slot(self.rt, permitted_plan)
+                    if not self.ui.wait_page(configured, seconds=3.0):
+                        raise NavigationError(f"未能确认{self.label}已配置到快捷键{slot}，尚未保存搭配。")
                 slot = configured_slot
             if not self.ui.click_asset("ButtonAbilitySave"):
                 return False
+            deselect_wheel_slot(self.rt, permitted_plan)
             if not self.ui.wait_page(lambda: permitted_plan() and self.find_slot() == slot):
                 raise NavigationError(f"未能确认所选方案已装备{self.label}，本项停止。")
             self.actions.event({"type": "ability_configured", "ability": self.ability_id, "plan": plan, "slot": slot})
