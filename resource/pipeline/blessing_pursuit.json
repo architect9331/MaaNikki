@@ -88,7 +88,13 @@
   "MaaNikki_Pursuit_UpgradeButton": {
     "recognition": "OCR",
     "roi": [1070, 635, 175, 48],
-    "expected": "^(升级|已满级)$",
+    "expected": "^(升级|已满级|(?:前往)?臻彩进阶)$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Pursuit_ZhencaiPage": {
+    "recognition": "OCR",
+    "roi": [60, 14, 280, 48],
+    "expected": "臻彩进阶",
     "action": "DoNothing"
   },
   "MaaNikki_Pursuit_UpgradeResult": {
