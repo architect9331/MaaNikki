@@ -17,6 +17,7 @@ from collection.backpack import wardrobe_snapshot, wardrobe_snapshot_key
 from collection.material_pursuit import load_catalogs, record_material_history
 from daily.settings import ROOT
 from tall_window import clamp_capture_park_point, safe_capture_y_range, tall_window, window_hwnd
+from .glyph_match import clean_clothing_name, match_catalog_candidates, parse_style_major
 from .model import WardrobeCatalog
 from .scanner import MAKEUP_PARTS, PEAR_PAL_NEXT_PAGE, PEAR_PAL_PREV_PAGE
 
@@ -63,10 +64,6 @@ ACCESSORY_PARTS = {
     "270", "271", "272", "273", "274", "275", "276", "277", "278", "279",
     "287", "292", "293", "294", "295", "296",
 }
-
-
-def clean_clothing_name(text: str) -> str:
-    return re.sub(r"[^\w\u4e00-\u9fff]", "", str(text or "")).replace("・", "·")
 
 
 def parse_rejuv_level(text: str) -> int | None:
@@ -139,6 +136,7 @@ class RejuvenateModel:
         self.part_groups: dict[str, dict[str, list[str]]] = {}
         self.group_meta: dict[str, dict] = {}
         game_items = scoring.get("game_items") or {}
+        score_items = scoring.get("items") or {}
         entries = sorted(
             game_items.items(),
             key=lambda kv: (kv[0] != str(kv[1].get("group")), int(kv[0])),
@@ -151,16 +149,22 @@ class RejuvenateModel:
             grp = str(g.get("group") or "")
             if not cname or not grp:
                 continue
+            s_item = score_items.get(str(g.get("score_id") or ""))
+            major_raw = s_item.get("major") if isinstance(s_item, dict) else None
+            major = int(major_raw) if isinstance(major_raw, int) and 0 <= major_raw < 5 else None
             meta = self.group_meta.setdefault(grp, {
                 "group": grp,
                 "part": part,
                 "base_gid": int(gid),
                 "name": str(g.get("name") or ""),
                 "quality": int(g.get("quality") or 3),
+                "major": major,
                 "reward_gid": None,
                 "reward_name": None,
                 "reward_quality": None,
             })
+            if meta.get("major") is None and major is not None:
+                meta["major"] = major
             if g.get("glow_reward") and meta["reward_gid"] is None:
                 meta["reward_gid"] = int(gid)
                 meta["reward_name"] = str(g.get("name") or "")
@@ -171,6 +175,19 @@ class RejuvenateModel:
                 if grp not in groups:
                     groups.append(grp)
 
+        self.part_entries: dict[str, list[tuple[str, tuple[str, ...], int | None]]] = {}
+        for bucket, table in self.part_groups.items():
+            bucket_entries: list[tuple[str, tuple[str, ...], int | None]] = []
+            for key, groups in table.items():
+                majors = {
+                    (self.group_meta.get(g) or {}).get("major")
+                    for g in groups
+                    if (self.group_meta.get(g) or {}).get("major") is not None
+                }
+                entry_major = next(iter(majors)) if len(majors) == 1 else None
+                bucket_entries.append((key, tuple(groups), entry_major))
+            self.part_entries[bucket] = bucket_entries
+
     def lookup_groups(self, part: str, raw_name: str) -> list[str]:
         cname = clean_clothing_name(raw_name)
         if not cname:
@@ -178,45 +195,48 @@ class RejuvenateModel:
         table = self.part_groups.get(part) or {}
         if cname in table:
             return list(table[cname])
+        entries = self.part_entries.get(part) or []
+        _key, groups, _reason, _score = match_catalog_candidates(
+            [raw_name],
+            entries,
+            allow_short_drop=False,
+            allow_visual=False,
+        )
+        return groups
 
-        # Build sanitized candidates only after exact verbatim match misses
-        # (preserves real names ending in digits like 全黑信念01 or starting with style words).
-        candidates: list[str] = []
-        no_alnum = re.sub(r"[0-9A-Za-z_]", "", cname)
-        if no_alnum and no_alnum != cname:
-            candidates.append(no_alnum)
-        for base in (cname, no_alnum):
-            if not base:
-                continue
-            for pref in ("典雅", "清新", "甜美", "性感", "帅气"):
-                if base.startswith(pref) and len(base) >= len(pref) + 2:
-                    stripped = base[len(pref):]
-                    if stripped not in candidates:
-                        candidates.append(stripped)
+    def reconcile_groups(
+        self,
+        part: str,
+        raw_names: list[str] | tuple[str, ...],
+        *,
+        exclude_groups: set[str] | None = None,
+        style: int | None = None,
+    ) -> tuple[str | None, list[str], str | None, float]:
+        """Evidence-gated background reconciliation for unmatched cards after a category scan.
 
-        for cand in candidates:
-            if cand in table:
-                return list(table[cand])
-
-        for cand in (cname, *candidates):
-            cjk_count = sum("\u4e00" <= ch <= "\u9fff" for ch in cand)
-            if len(cand) < 3 or cjk_count < 2:
-                continue
-            dist1 = [
-                groups for key, groups in table.items()
-                if len(key) == len(cand) and sum(a != b for a, b in zip(cand, key)) == 1
-            ]
-            if len(dist1) == 1:
-                return list(dist1[0])
-            # Single omitted char at any position (prefix, suffix, or interior such as 晨跑第天 -> 晨跑第一天).
-            del1 = [
-                groups for key, groups in table.items()
-                if len(key) - len(cand) == 1
-                and any(key[:i] + key[i + 1:] == cand for i in range(len(key)))
-            ]
-            if len(del1) == 1:
-                return list(del1[0])
-        return []
+        Excludes groups already matched on other cards in the same category and optionally
+        restricts candidates to the card's main style pill, enabling safe recovery of
+        2-char edge drops (e.g. 一刻心 -> 刻心) and multi-char visually similar OCR errors
+        (e.g. 斩祟飏 -> 斩崇题).
+        """
+        entries = self.part_entries.get(part) or []
+        if not entries:
+            return None, [], None, 0.0
+        if exclude_groups:
+            pool: list[tuple[str, tuple[str, ...], int | None]] = []
+            for key, groups, maj in entries:
+                rem = tuple(g for g in groups if g not in exclude_groups)
+                if rem:
+                    pool.append((key, rem, maj))
+        else:
+            pool = entries
+        return match_catalog_candidates(
+            list(raw_names),
+            pool,
+            style=style,
+            allow_short_drop=True,
+            allow_visual=True,
+        )
 
     def category_name(self, cid: str) -> str:
         meta = self.meta_by_id.get(cid)
@@ -710,34 +730,98 @@ def has_renewed_star(frame: np.ndarray, bx: int, by: int) -> bool:
     return int(np.sum(gray > 235)) >= 25
 
 
-def _read_single_ocr(rt, frame: np.ndarray, roi: list[int], expected: str, *, threshold: float = 0.50) -> str:
+def _read_single_ocr(
+    rt,
+    frame: np.ndarray,
+    roi: list[int],
+    expected: str,
+    *,
+    threshold: float = 0.50,
+    scale: float = 2.0,
+    only_rec: bool = False,
+) -> str:
     rx, ry, rw, rh = roi
     crop = frame[max(0, ry):min(frame.shape[0], ry + rh), max(0, rx):min(frame.shape[1], rx + rw)]
     if crop.size == 0:
         return ""
-    up = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-    padded = cv2.copyMakeBorder(up, 8, 8, 8, 8, cv2.BORDER_REPLICATE)
-    res = rt.recognize("MaaNikki_Daily_OCR", {
+    up = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(up, 10, 10, 10, 10, cv2.BORDER_REPLICATE)
+    param: dict = {
         "roi": [0, 0, padded.shape[1], padded.shape[0]],
         "expected": expected,
         "threshold": threshold,
-    }, image=padded)
+    }
+    if only_rec:
+        param["only_rec"] = True
+    res = rt.recognize("MaaNikki_Daily_OCR", param, image=padded)
     if res and res.hit:
         items = getattr(res, "filtered_results", []) or [res.best_result]
         return "".join(getattr(item, "text", "") or "" for item in items).strip()
+    if only_rec:
+        return ""
     return rt.text(roi, image=frame).strip()
+
+
+def _retry_unmatched_card_ocr(
+    rt,
+    frame: np.ndarray,
+    bx: int,
+    by: int,
+    style_major: int | None,
+) -> tuple[list[str], int | None]:
+    """Run high-res single-card name re-OCR (det+rec and tight only_rec) plus style-pill read.
+
+    Called only for the rare (<0.5%) cards whose initial batch OCR string misses catalog lookup.
+    """
+    extra_names: list[str] = []
+    name_roi = [bx - 8, by + 192, 166, 34]
+    nm_hi = _read_single_ocr(rt, frame, name_roi, ".+", threshold=0.40, scale=3.0)
+    if clean_clothing_name(nm_hi):
+        extra_names.append(nm_hi)
+
+    # Tight foreground crop + only_rec bypasses det.onnx clipping thin leading strokes like "一".
+    rx, ry, rw, rh = name_roi
+    crop = frame[max(0, ry):min(frame.shape[0], ry + rh), max(0, rx):min(frame.shape[1], rx + rw)]
+    if crop.size > 0:
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        thresh = max(135.0, float(np.percentile(gray, 84)))
+        ys, xs = np.where(gray >= thresh)
+        if len(xs) >= 12:
+            tx0 = max(0, int(xs.min()) - 5)
+            tx1 = min(crop.shape[1], int(xs.max()) + 6)
+            ty0 = max(0, int(ys.min()) - 3)
+            ty1 = min(crop.shape[0], int(ys.max()) + 4)
+            if tx1 - tx0 >= 14 and ty1 - ty0 >= 10:
+                tight_roi = [max(0, rx) + tx0, max(0, ry) + ty0, tx1 - tx0, ty1 - ty0]
+                nm_rec = _read_single_ocr(rt, frame, tight_roi, ".+", threshold=0.40, scale=3.0, only_rec=True)
+                if clean_clothing_name(nm_rec) and nm_rec not in extra_names:
+                    extra_names.append(nm_rec)
+
+    resolved_style = style_major
+    if resolved_style is None:
+        style_raw = _read_single_ocr(
+            rt,
+            frame,
+            [bx + 2, by + 168, 66, 26],
+            r"典雅|清新|甜美|性感|帅气",
+            threshold=0.45,
+            scale=2.0,
+        )
+        resolved_style = parse_style_major(style_raw)
+    return extra_names, resolved_style
 
 
 def _batch_read_rows_ocr(
     rt,
     frame: np.ndarray,
     rows: list[tuple[int, list[int]]],
-) -> dict[tuple[int, int], tuple[str, int | None, bool]]:
-    """Read (name_raw, level, renewed) for active columns in each row using <=480px OCR bands."""
+) -> dict[tuple[int, int], tuple[str, int | None, bool, int | None]]:
+    """Read (name_raw, level, renewed, style_major) for active columns using <=480px OCR bands."""
     if not rows:
         return {}
     level_by_cell: dict[tuple[int, int], int | None] = {}
     name_by_cell: dict[tuple[int, int], str] = {}
+    style_by_cell: dict[tuple[int, int], int | None] = {}
 
     # Chunk 2 rows per band (<=480px height) so det.onnx never downscales tall 5120p crops.
     for start in range(0, len(rows), 2):
@@ -754,6 +838,7 @@ def _batch_read_rows_ocr(
 
         # Collect fragments per (row_by, col, kind)
         lv_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
+        style_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
         name_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
         for item in items:
             ix, iy, iw, ih = list(item.box)
@@ -771,18 +856,22 @@ def _batch_read_rows_ocr(
                 continue
             if matched_by + 112 <= cy <= matched_by + 158:
                 lv_frags.setdefault((matched_by, col), []).append((ix, txt))
+            elif matched_by + 164 <= cy < matched_by + 192:
+                style_frags.setdefault((matched_by, col), []).append((ix, txt))
             elif matched_by + 192 <= cy <= matched_by + 232:
-                # Style tag & attribute score glyphs sit at by+178..181 (bottom ~by+189); clothing name at by+194..217.
+                # Style pill & stars sit at by+170..189; clothing name sits below card at by+194..217.
                 name_frags.setdefault((matched_by, col), []).append((ix, txt))
 
         for by, cols in chunk:
             for col in cols:
                 lv_txt = "".join(t for _, t in sorted(lv_frags.get((by, col), []), key=lambda p: p[0]))
                 level_by_cell[(by, col)] = parse_rejuv_level(lv_txt)
+                st_txt = "".join(t for _, t in sorted(style_frags.get((by, col), []), key=lambda p: p[0]))
+                style_by_cell[(by, col)] = parse_style_major(st_txt)
                 nm_txt = "".join(t for _, t in sorted(name_frags.get((by, col), []), key=lambda p: p[0]))
                 name_by_cell[(by, col)] = nm_txt
 
-    out: dict[tuple[int, int], tuple[str, int | None, bool]] = {}
+    out: dict[tuple[int, int], tuple[str, int | None, bool, int | None]] = {}
     for by, cols in rows:
         for col in cols:
             bx = FIRST_X + col * COL_PITCH
@@ -794,7 +883,7 @@ def _batch_read_rows_ocr(
             nm = name_by_cell.get((by, col), "")
             if not clean_clothing_name(nm):
                 nm = _read_single_ocr(rt, frame, [bx - 4, by + 193, 158, 34], ".+", threshold=0.45)
-            out[(by, col)] = (nm, lv, renewed)
+            out[(by, col)] = (nm, lv, renewed, style_by_cell.get((by, col)))
     return out
 
 
@@ -1448,15 +1537,31 @@ class RenewalScanner:
         scroll_y = 0
         first_row_y: int | None = None
         matched_slots: set[tuple[int, int]] = set()
-        # (row_idx, col) -> (last_by, raw_name, lv) so slots faded by RetainerBox_0's BottomMask
-        # or mid-FadeIn can be re-read cleanly once scrolled away from the viewport edge.
-        unmatched_slots: dict[tuple[int, int], tuple[int, str, int | None]] = {}
+        # (row_idx, col) -> (last_by, raw_name, lv, renewed, name_variants, style_major) so slots
+        # faded by RetainerBox_0's BottomMask or mid-FadeIn can be re-read cleanly once scrolled
+        # away from the viewport edge, and remaining OCR misreads can be reconciled after the scan.
+        unmatched_slots: dict[tuple[int, int], tuple[int, str, int | None, bool, list[str], int | None]] = {}
         matched_groups_in_cat: set[str] = set()
         renewed_slots: set[tuple[int, int]] = set()
         known_tail_streak = 0
         complete = False
         prev_map = prev_levels or {}
         last_occ_rows: list[tuple[int, list[int]]] = []
+
+        def _record_matched_slot(slot_key: tuple[int, int], groups: list[str], lv: int, renewed: bool) -> bool:
+            unmatched_slots.pop(slot_key, None)
+            matched_slots.add(slot_key)
+            owned_hits = [g for g in groups if g in owned_groups]
+            targets = owned_hits if owned_hits else [groups[0]]
+            is_renewed = lv == RENEWED_LEVEL or renewed
+            was_known = all(g in owned_groups and prev_map.get(g) == lv for g in targets)
+            for grp in targets:
+                self.scanned_levels[grp] = lv
+                self.scanned_renewed[grp] = is_renewed
+                matched_groups_in_cat.add(grp)
+            if is_renewed:
+                renewed_slots.add(slot_key)
+            return was_known
 
         def _row_cols_to_scan(occ_rows_list: list[tuple[int, list[int]]]) -> list[tuple[int, int, list[int]]]:
             """Expand any interior mid-FadeIn gaps (cols < max_col or rows above non-final rows)."""
@@ -1491,33 +1596,58 @@ class RenewalScanner:
                         item = parsed.get((by, col))
                         if item is None:
                             continue
-                        raw_name, lv, renewed = item
+                        raw_name, lv, renewed, style_major = item
                         slot_key = (row_idx, col)
                         if lv is None and not clean_clothing_name(raw_name):
                             continue
                         if lv is None:
                             if slot_key not in matched_slots:
-                                unmatched_slots[slot_key] = (by, raw_name, None)
+                                prev_u = unmatched_slots.get(slot_key)
+                                prev_vars = list(prev_u[4]) if prev_u else []
+                                if raw_name and raw_name not in prev_vars:
+                                    prev_vars.append(raw_name)
+                                unmatched_slots[slot_key] = (
+                                    by, raw_name, None, renewed, prev_vars,
+                                    style_major if style_major is not None else (prev_u[5] if prev_u else None),
+                                )
                             known_tail_streak = 0
                             continue
                         groups = self.model.lookup_groups(cid, raw_name)
+                        name_variants = [raw_name] if raw_name else []
+                        if not groups and not self.rt.stopped:
+                            # Single-card 3x re-OCR + tight only_rec recovers thin edge strokes (e.g. "一")
+                            # and rare CJK glyphs dropped by 1x band detection without slowing matched cards.
+                            bx = FIRST_X + col * COL_PITCH
+                            retry_names, style_major = _retry_unmatched_card_ocr(
+                                self.rt, src_frame, bx, by, style_major,
+                            )
+                            for alt in retry_names:
+                                if alt not in name_variants:
+                                    name_variants.append(alt)
+                                groups = self.model.lookup_groups(cid, alt)
+                                if groups:
+                                    break
                         if not groups:
                             if slot_key not in matched_slots:
-                                unmatched_slots[slot_key] = (by, raw_name, lv)
+                                prev_u = unmatched_slots.get(slot_key)
+                                merged_vars = list(prev_u[4]) if prev_u else []
+                                for alt in name_variants:
+                                    if alt and alt not in merged_vars:
+                                        merged_vars.append(alt)
+                                best_raw = max(
+                                    merged_vars,
+                                    key=lambda s: len(clean_clothing_name(s)),
+                                    default=raw_name,
+                                )
+                                merged_style = (
+                                    style_major
+                                    if style_major is not None
+                                    else (prev_u[5] if prev_u else None)
+                                )
+                                unmatched_slots[slot_key] = (by, best_raw, lv, renewed, merged_vars, merged_style)
                             known_tail_streak = 0
                             continue
-                        unmatched_slots.pop(slot_key, None)
-                        matched_slots.add(slot_key)
-                        owned_hits = [g for g in groups if g in owned_groups]
-                        targets = owned_hits if owned_hits else [groups[0]]
-                        is_renewed = lv == RENEWED_LEVEL or renewed
-                        was_known = all(g in owned_groups and prev_map.get(g) == lv for g in targets)
-                        for grp in targets:
-                            self.scanned_levels[grp] = lv
-                            self.scanned_renewed[grp] = is_renewed
-                            matched_groups_in_cat.add(grp)
-                        if is_renewed:
-                            renewed_slots.add(slot_key)
+                        was_known = _record_matched_slot(slot_key, groups, lv, renewed)
                         if incremental and allow_incremental_stop and was_known:
                             known_tail_streak += 1
                             if known_tail_streak >= self.INCREMENTAL_STOP_STREAK:
@@ -1686,17 +1816,61 @@ class RenewalScanner:
                     self._last_scan_frame = settled
                     _process_ocr_rows(settled, retry_spec, allow_incremental_stop=False)
 
+        # Post-category background reconciliation: exclude every group already matched cleanly in
+        # this category and match remaining OCR misreads using style-pill + glyph visual similarity
+        # + 2-char edge-drop recovery, assigning greedily from highest confidence to prevent clashes.
+        if unmatched_slots and not self.rt.stopped:
+            reconciled_notes: list[str] = []
+            while True:
+                best_pick: tuple[float, tuple[int, int], str, list[str], str, int, bool, str] | None = None
+                for slot_key, (_u_by, raw_name, lv, renewed, variants, style_major) in sorted(unmatched_slots.items()):
+                    if lv is None or not variants:
+                        continue
+                    m_key, m_groups, m_reason, m_score = self.model.reconcile_groups(
+                        cid,
+                        variants,
+                        exclude_groups=matched_groups_in_cat,
+                        style=style_major,
+                    )
+                    if not m_groups or m_key is None or m_reason is None:
+                        continue
+                    if best_pick is None or m_score > best_pick[0]:
+                        best_pick = (m_score, slot_key, m_key, m_groups, m_reason, lv, renewed, raw_name)
+                if best_pick is None:
+                    break
+                _sc, slot_key, m_key, m_groups, m_reason, lv, renewed, raw_name = best_pick
+                _record_matched_slot(slot_key, m_groups, lv, renewed)
+                reconciled_notes.append(f"{raw_name}->{m_key}")
+            if reconciled_notes:
+                preview = "、".join(reconciled_notes[:8])
+                suffix = f" 等 {len(reconciled_notes)} 项" if len(reconciled_notes) > 8 else ""
+                self.rt.log(
+                    f"焕新读取：「{self.model.category_name(cid)}」后台补全 {len(reconciled_notes)} 张识别偏差卡片（{preview}{suffix}）。",
+                    detail=True,
+                )
+
         cat_cards = len(matched_slots) + len(unmatched_slots)
         cat_matched = len(matched_groups_in_cat)
         cat_unmatched = len(unmatched_slots)
         cat_renewed = len(renewed_slots)
         self.summary["scanned_cards"] += cat_cards
         self.summary["unmatched_count"] += cat_unmatched
-        for _slot_key, (_u_by, raw_name, lv) in sorted(unmatched_slots.items()):
+        for _slot_key, (_u_by, raw_name, lv, _u_ren, _u_vars, _u_style) in sorted(unmatched_slots.items()):
             if lv is not None and len(self.summary["unmatched_samples"]) < 20:
                 self.summary["unmatched_samples"].append({
                     "part": cid, "name": raw_name, "level": lv,
                 })
+        if cat_unmatched > 0:
+            rem_preview = "、".join(
+                f"{raw_name}(Lv{lv})"
+                for _sk, (_ub, raw_name, lv, _ur, _uv, _us) in sorted(unmatched_slots.items())[:8]
+                if lv is not None and raw_name
+            )
+            if rem_preview:
+                self.rt.log(
+                    f"焕新读取：「{self.model.category_name(cid)}」仍有 {cat_unmatched} 张卡片未匹配（{rem_preview}）。",
+                    detail=True,
+                )
 
         self.summary["parts"][cid] = {
             "name": self.model.category_name(cid),

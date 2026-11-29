@@ -5,6 +5,8 @@ from copy import deepcopy
 import json
 import re
 
+from .glyph_match import match_catalog_candidates
+
 
 def _clean_name(value: str) -> str:
     return re.sub(r"[^\w\u4e00-\u9fff]", "", str(value or "")).replace("・", "·")
@@ -96,22 +98,20 @@ class WardrobeCatalog:
             cname = cname_no_ascii
             if cname in table:
                 return {**deepcopy(table[cname]), "source": "compendium_ocr"}
-        # Single-character OCR substitution recovery for names >= 3 chars when
-        # strictly one same-length catalog entry in this part is within 1 char
-        # and no other candidate is within 2 chars.
-        if len(cname) >= 3:
-            same_len = [
-                (key, rec, sum(a != b for a, b in zip(cname, key)))
-                for key, rec in table.items() if len(key) == len(cname)
-            ]
-            dist1 = [rec for _, rec, d in same_len if d == 1]
-            dist2 = [rec for _, rec, d in same_len if d == 2]
-            if len(dist1) == 1 and (len(cname) >= 4 or not dist2):
-                return {**deepcopy(dist1[0]), "source": "compendium_ocr", "ocr_text": raw_name}
-            # Unambiguous 1-char truncation recovery within the same part.
-            trunc1 = [rec for key, rec in table.items() if cname in key and len(key) - len(cname) == 1]
-            if len(trunc1) == 1:
-                return {**deepcopy(trunc1[0]), "source": "compendium_ocr", "ocr_text": raw_name}
+        # Fallback to shared evidence-gated single-edit, 2-char edge-drop, and
+        # visual glyph similarity recovery within the same clothing part.
+        entries = [
+            (key, tuple(str(i) for i in rec.get("item_ids") or ()) or (str(key),), None)
+            for key, rec in table.items()
+        ]
+        matched_key, _groups, _reason, _score = match_catalog_candidates(
+            [raw_name],
+            entries,
+            allow_short_drop=True,
+            allow_visual=True,
+        )
+        if matched_key is not None and matched_key in table:
+            return {**deepcopy(table[matched_key]), "source": "compendium_ocr", "ocr_text": raw_name}
         return None
 
     def infer_suit_handhelds(self, parts_state: dict) -> list[dict]:
