@@ -1343,7 +1343,8 @@ class Gameplay:
                     and (self.rt.hit("MaaNikki_Monthly_ParadiseClaim")
                          or self.rt.hit("MaaNikki_Monthly_ParadiseClaimEmpty")
                          or self.rt.hit("MaaNikki_Monthly_ParadiseTaskOngoing")
-                         or self.rt.hit("MaaNikki_Monthly_ParadiseTaskCompleted")))
+                         or self.rt.hit("MaaNikki_Monthly_ParadiseTaskCompleted")
+                         or self.rt.hit("MaaNikki_Monthly_ParadiseTaskFull")))
 
     def paradise_claim_state(self, claim):
         """Read the claim button; progress and the button can update after a reward closes."""
@@ -1351,12 +1352,13 @@ class Gameplay:
             with self.rt.observe(fresh=True):
                 if self.rt.hit(claim):
                     return "available"
-                # With no claimable rewards, Paradise can show only ongoing-task
-                # or completed-task glyphs and omit the bottom claim button.
+                # With no claimable rewards, Paradise can show only ongoing-task,
+                # completed-task, or weekly-cap "(已满)" rows and omit the bottom claim button.
                 if attempt == 2 and (self.ui.page_matches("MaaNikki_Monthly_ParadiseReady")
                                      and (self.rt.hit("MaaNikki_Monthly_ParadiseClaimEmpty")
                                           or self.rt.hit("MaaNikki_Monthly_ParadiseTaskOngoing")
-                                          or self.rt.hit("MaaNikki_Monthly_ParadiseTaskCompleted"))
+                                          or self.rt.hit("MaaNikki_Monthly_ParadiseTaskCompleted")
+                                          or self.rt.hit("MaaNikki_Monthly_ParadiseTaskFull"))
                                      and not self.rt.hit("MaaNikki_RewardLayer")
                                      and not self.rt.hit("MaaNikki_Monthly_ParadiseReward")
                                      and not self.rt.hit("MaaNikki_Monthly_ParadiseContinue")):

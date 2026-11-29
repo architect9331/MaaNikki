@@ -394,6 +394,18 @@
     "action": "DoNothing",
     "next": []
   },
+  "MaaNikki_Monthly_ParadiseTaskFull": {
+    "recognition": "OCR",
+    "roi": [
+      1020,
+      155,
+      140,
+      425
+    ],
+    "expected": "已满",
+    "action": "DoNothing",
+    "next": []
+  },
   "MaaNikki_Monthly_TreasureTab": {
     "enabled": false,
     "recognition": "OCR",
