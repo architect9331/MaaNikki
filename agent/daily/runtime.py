@@ -1358,6 +1358,9 @@ class Runtime:
         return telemetry
 
 
+# Chat panel, 1280x720: the friend list column and its bottom 「跳转至好友」 button.
+CHAT_LIST_ROI = [90, 40, 265, 580]
+CHAT_FRIENDS_BUTTON_ROI = [120, 650, 220, 50]
 PROMPTS = {"music": "更改音乐", "bottle": "漂流瓶|查看", "delivery": "投递",
            "animal": "变身", "chat": "坐下", "bell": "召唤摇铃|摇动星之铃|摇铃"}
 INTERACTION_ROI = [265, 97, 897, 534]
@@ -1579,10 +1582,22 @@ class Executors(Runtime):
 
         mouse_interact = self.game_keys.get("interact").kind == "mouse"
 
+        def chat_panel_open():
+            # The party channel header, or the 「跳转至好友」 button when the friend
+            # list is scrolled so that header is out of view.
+            return bool(self.hit("MaaNikki_Daily_GroupChat") or self.text(CHAT_FRIENDS_BUTTON_ROI, "跳转至好友"))
+
         def stand_up():
             # Confirm the chat drawer is fully closed before pressing interact,
             # otherwise the keystroke is typed into the chat editor and Nikki stays seated.
-            if not self.main() or self.hit("MaaNikki_Daily_GroupChat"):
+            # The panel stays open after sending, and the world HUD beside it still
+            # reads as the main page. On macOS the editor also keeps focus. Close it
+            # with the panel's top-left X first.
+            if chat_panel_open() and not self.ui.enter_page(
+                    lambda: self.action("Click", target=[32, 32]),
+                    lambda: not chat_panel_open(), source=chat_panel_open):
+                return False
+            if not self.main() or chat_panel_open():
                 return False
             with (self.foreground_task("鼠标绑定起身交互") if mouse_interact else nullcontext()):
                 for attempt in range(2):
@@ -1604,9 +1619,15 @@ class Executors(Runtime):
                 return False
         sent = False
         try:
-            if not self.ui.enter_page(lambda: self.key("chat", 0), "MaaNikki_Daily_GroupChat",
+            # 3.0: an unread message can open its conversation with the friend list
+            # scrolled so the 聚会频道 entry at its top is out of view; accept the
+            # open panel (its 「跳转至好友」 button) and scroll the list back up.
+            if not self.ui.enter_page(lambda: self.key("chat", 0), chat_panel_open,
                                       source="MaaNikki_MainDetected", recover=sit_on_couch):
                 return False
+            if not self.ui.wait_page("MaaNikki_Daily_GroupChat", stable=True, seconds=2):
+                if not (self.ui.scroll(CHAT_LIST_ROI, 1800) and self.pause(.5)):
+                    return False
             # An unread message opens its own conversation first while the party
             # channel entry stays visible, so the entry must be clicked. Wait for
             # the panel to finish sliding in so the click lands on the entry.
