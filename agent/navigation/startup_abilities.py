@@ -19,16 +19,18 @@ teleports until the game closes):
 Highlight-ring recognition rationale and limits:
 SetSlotHighlight(true) renders an additive warm-gold circular border stroke at fixed
 720p radii (27.9 px on 60x60 AreaAbilityButton, 19.2 px on 40x40 AreaSubAbilityButton),
-adding roughly (+68, +62, +46) RGB over the scene. World surfaces behind translucent
-HUD buttons vary smoothly across the 4 px step across the border or cover only part of
-the circle, whereas over cool-blue nighttime ground additive blending mixes toward pale
-neutral white/ivory on raw pixel chroma. Measuring the 4-quadrant concentric brightness
-ridge alongside background-subtracted warmth shift (dR - dB relative to the mean of
-inner and outer rings, with absolute warm-gold chroma as a channel-clipped bright-surface
-fallback) cancels ambient tint while rejecting neutral borders and flat backgrounds.
-Decisions require CONFIRM_FRAMES consecutive agreeing frames on the settled main HUD;
-non-default HUD scales and multi-quadrant severely clipped white skies fail closed rather
-than toggling an already-active ability off.
+adding roughly (+68, +62, +46) RGB with a ~4-5 px bloom halo over the scene. World
+surfaces behind translucent HUD buttons vary smoothly across the border, whereas over
+cool-blue nighttime ground additive blending mixes toward ivory and over bright ground
+(V >= 210) the ring saturates near 255 while its bloom raises the inner/outer +/-4.2 px
+reference bands, compressing ridge contrast. Measuring the 4-quadrant concentric
+brightness ridge alongside background-subtracted warmth shift (dR - dB relative to both
++/-4.2 px and un-bloomed +7.5 px outer ground, plus a ceiling-compressed bright-ring
+branch requiring near-255 4-quadrant ring brightness, non-negative outer peak, and
+4-quadrant warmth elevation) handles dark, cool-night, and bright clipped scenes while
+rejecting neutral borders and flat bright floors. Decisions require CONFIRM_FRAMES
+consecutive agreeing frames on the settled main HUD, and activation refuses to send a
+second toggle press when post-press metrics already show a clear warmth/brightness jump.
 """
 from __future__ import annotations
 
@@ -149,7 +151,7 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
     if frame is None:
         return False, {}
     x0, y0, w, h = roi
-    margin = 6
+    margin = 10
     fx0, fy0 = max(0, x0 - margin), max(0, y0 - margin)
     fx1, fy1 = min(frame.shape[1], x0 + w + margin), min(frame.shape[0], y0 + h + margin)
     patch = frame[fy0:fy1, fx0:fx1]
@@ -165,17 +167,21 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
     ring = (np.abs(rr - radius) <= 1.4) & valid
     inner = (np.abs(rr - (radius - 4.2)) <= 1.4) & valid
     outer = (np.abs(rr - (radius + 4.2)) <= 1.4) & valid
+    outer_far = (np.abs(rr - (radius + 7.5)) <= 1.6) & valid
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).astype(np.float32)
     bgr = patch.astype(np.float32)
     v, s, h_ch = hsv[:, :, 2], hsv[:, :, 1], hsv[:, :, 0]
     quads = ((dx < 0) & (dy <= 0), (dx >= 0) & (dy <= 0), (dx < 0) & (dy > 0), (dx >= 0) & (dy > 0))
-    dv_in, ridges, golds, drs, drbs = [], [], [], [], []
+    ring_vs, dv_in, dv_out, ridges, golds, drs, drbs, drbs_far = [], [], [], [], [], [], [], []
     for q in quads:
-        rm, im, om = ring & q, inner & q, outer & q
+        rm, im, om, ofm = ring & q, inner & q, outer & q, outer_far & q
         if int(rm.sum()) < 4 or int(im.sum()) < 4:
             return False, {}
         has_out = int(om.sum()) >= 4
+        has_far = int(ofm.sum()) >= 4
+        ring_vs.append(float(v[rm].mean()))
         dv_in.append(float(v[rm].mean() - v[im].mean()))
+        dv_out.append(float(v[rm].mean() - v[om].mean()) if has_out else 0.0)
         ref_v = 0.5 * (v[im].mean() + v[om].mean()) if has_out else float(v[im].mean())
         ridges.append(float(v[rm].mean() - ref_v))
         ref_r = 0.5 * (bgr[:, :, 2][im].mean() + bgr[:, :, 2][om].mean()) if has_out else float(bgr[:, :, 2][im].mean())
@@ -184,6 +190,10 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
         db = float(bgr[:, :, 0][rm].mean() - ref_b)
         drs.append(dr)
         drbs.append(dr - db)
+        rb_ring = float(bgr[:, :, 2][rm].mean() - bgr[:, :, 0][rm].mean())
+        rb_in = float(bgr[:, :, 2][im].mean() - bgr[:, :, 0][im].mean())
+        rb_far = float(bgr[:, :, 2][ofm].mean() - bgr[:, :, 0][ofm].mean()) if has_far else float(ref_r - ref_b)
+        drbs_far.append(rb_ring - 0.5 * (rb_in + rb_far))
         warm = (
             (h_ch[rm] >= 10)
             & (h_ch[rm] <= 42)
@@ -192,29 +202,53 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
             & (bgr[:, :, 2][rm] > bgr[:, :, 0][rm] + 15)
         )
         golds.append(float(warm.mean()))
+    mean_rv, min_rv = float(np.mean(ring_vs)), float(np.min(ring_vs))
     mean_in, min_in = float(np.mean(dv_in)), float(np.min(dv_in))
+    mean_out = float(np.mean(dv_out))
     mean_ridge, min_ridge = float(np.mean(ridges)), float(np.min(ridges))
     mean_gold = float(np.mean(golds))
     mean_dr = float(np.mean(drs))
     mean_drb = float(np.mean(drbs))
     second_drb = float(sorted(drbs)[1])
+    mean_drb_far = float(np.mean(drbs_far))
+    second_drb_far = float(sorted(drbs_far)[1])
     warm_ok = (mean_drb >= 9.0 and second_drb >= 4.0) or mean_gold >= 0.45
-    active = (
-        mean_in >= 30.0
+    normal_active = (
+        mean_in >= 28.0
         and min_in >= 0.0
-        and mean_ridge >= 24.0
-        and min_ridge >= 12.0
-        and mean_dr >= 24.0
+        and mean_ridge >= 20.0
+        and min_ridge >= 10.0
+        and mean_dr >= 20.0
         and warm_ok
     )
+    # Bright-ground 8-bit ceiling regime: additive highlight saturates near V=255
+    # while its ~4-5px bloom lifts inner/outer reference rings, compressing ridge/dv_in.
+    # An active ring still peaks above outer (dv_out >= 0) with strong 4-quadrant warmth.
+    bright_clipped_active = (
+        mean_rv >= 235.0
+        and min_rv >= 215.0
+        and mean_in >= 15.0
+        and min_in >= 4.0
+        and mean_ridge >= 8.0
+        and min_ridge >= 3.0
+        and mean_out >= 0.0
+        and mean_drb >= 10.0
+        and second_drb >= 7.0
+        and mean_drb_far >= 16.0
+        and second_drb_far >= 10.0
+    )
+    active = normal_active or bright_clipped_active
     return active, {
+        "ring_v": round(mean_rv, 1),
         "dv_in": round(mean_in, 1),
         "min_in": round(min_in, 1),
+        "dv_out": round(mean_out, 1),
         "ridge": round(mean_ridge, 1),
         "min_ridge": round(min_ridge, 1),
         "dr": round(mean_dr, 1),
         "drb": round(mean_drb, 1),
         "drb2": round(second_drb, 1),
+        "drb_far": round(mean_drb_far, 1),
         "gold": round(mean_gold, 2),
     }
 
@@ -405,6 +439,21 @@ def _activate_gingerbread(runtime, event) -> None:
     raise NavigationError("已按下召唤键，但未能确认小姜饼人出现。")
 
 
+def _ring_visibly_lit_since(before: dict, after: dict) -> bool:
+    """Return True if post-press ring metrics jumped enough that a second toggle risks turning it off."""
+    if not before or not after:
+        return False
+    drb_gain = float(after.get("drb", 0.0)) - float(before.get("drb", 0.0))
+    gold_gain = float(after.get("gold", 0.0)) - float(before.get("gold", 0.0))
+    rv_gain = float(after.get("ring_v", 0.0)) - float(before.get("ring_v", 0.0))
+    ridge_gain = float(after.get("ridge", 0.0)) - float(before.get("ridge", 0.0))
+    if gold_gain >= 0.25 and (drb_gain >= 8.0 or ridge_gain >= 8.0):
+        return True
+    if drb_gain >= 10.0 and rv_gain >= 15.0:
+        return True
+    return False
+
+
 def _activate_highlighted_slot(
     runtime,
     group: WheelGroupSpec,
@@ -430,8 +479,8 @@ def _activate_highlighted_slot(
         active, metrics = slot_highlighted(frame, roi, radius)
         return ("active" if active else "inactive"), metrics
 
-    state, metrics = _observe_toggle(runtime, classify, 3.0)
-    event({"type": "persistent_ability", "ability": toggle.key, "phase": "check", "state": state, **metrics})
+    state, before_metrics = _observe_toggle(runtime, classify, 3.0)
+    event({"type": "persistent_ability", "ability": toggle.key, "phase": "check", "state": state, **before_metrics})
     if state == "active":
         runtime.log(f"「{toggle.label}」已处于开启状态，跳过按键。")
         return
@@ -448,11 +497,15 @@ def _activate_highlighted_slot(
             return
         if not runtime.main():
             raise NavigationError(f"开启「{toggle.label}」后未能回到游戏主界面。")
-        recheck, _ = _observe_toggle(runtime, classify, 2.0)
+        recheck, recheck_metrics = _observe_toggle(runtime, classify, 2.0)
         if recheck == "active":
             runtime.log(f"已开启「{toggle.label}」。")
             return
-        if recheck != "inactive":
+        if recheck != "inactive" or _ring_visibly_lit_since(before_metrics, metrics) or _ring_visibly_lit_since(before_metrics, recheck_metrics):
+            runtime.log(
+                f"检测到「{toggle.label}」按钮高亮已明显变化，为防再次按键误关已停止重试。",
+                detail=True,
+            )
             break
     raise NavigationError(f"已按下触发键，但未能确认「{toggle.label}」进入开启状态。")
 
