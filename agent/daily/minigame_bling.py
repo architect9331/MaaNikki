@@ -97,6 +97,10 @@ COURSE_TIMER_LATE_EXTRA_SECONDS = 10.0 if sys.platform == "darwin" else 0.0
 # movement until the unlock) and trust the first ticking frame for the turn timeline.
 MAC_PREHOLD_LAUNCH = sys.platform == "darwin"
 MAC_PREHOLD_POST_STATIC_SECONDS = 1.2
+# A macOS frame shows the game about 0.1s before the capture call returns it: on 12-01 the
+# course timer read from external captures put the unlock 0.08-0.15s (median 0.10s) before
+# the time derived from the agent's frames, so every turn landed that late.
+MAC_FRAME_LAG_SECONDS = 0.10 if sys.platform == "darwin" else 0.0
 COUNTDOWN_BADGE_ROI = [570, 280, 140, 150]
 _COUNTDOWN_BADGE_RE = re.compile(r"^[12]$|战开|开始")
 ENTRY_FEE_BLING = 100
@@ -650,7 +654,7 @@ class MinigameBlingRun(Runtime):
                 0.5 * (t_before + t_after)
                 if (t_after - t_before) <= 0.15
                 else (t_after - 0.015)
-            )
+            ) - MAC_FRAME_LAG_SECONDS
             remaining, is_static = self._detect_course_timer_state(frame)
             if is_static:
                 # Seeing frozen 00:25.000 confirms we are inside the 3-2-1 countdown:
@@ -852,7 +856,7 @@ class MinigameBlingRun(Runtime):
                     0.5 * (t_before + t_after)
                     if (t_after - t_before) <= 0.15
                     else (t_after - 0.015)
-                )
+                ) - MAC_FRAME_LAG_SECONDS
                 remaining, is_static = self._detect_course_timer_state(frame)
                 if is_static:
                     last_static_at = captured_at
