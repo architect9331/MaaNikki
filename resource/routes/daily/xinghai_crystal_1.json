@@ -48,7 +48,8 @@
       "x": 1586.5,
       "y": 1155.3,
       "radius": 1.25,
-      "jump": "single"
+      "jump": true,
+      "jump_mode": "single"
     },
     {
       "x": 1587.2,
