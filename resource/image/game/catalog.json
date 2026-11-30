@@ -258,6 +258,15 @@
         17
       ]
     },
+    "IconLightSpotJump": {
+      "template": "game/ui/IconLightSpotJump.png",
+      "roi": [
+        1185,
+        617,
+        58,
+        68
+      ]
+    },
     "IconMaterialTypeInsect": {
       "template": "game/ui/IconMaterialTypeInsect.png",
       "roi": null

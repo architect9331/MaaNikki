@@ -549,12 +549,22 @@ class GameUI:
         boxes = self.asset_boxes(name, **kwargs)
         return boxes[0] if boxes else None
 
-    def walking(self):
+    def walking(self, image=None):
         # The .9 threshold is for correlation of the white glyph mask. Maa
         # fills omitted pipeline methods with CCOEFF_NORMED, which otherwise
         # overrides asset_boxes' icon default and falsely reports airborne.
-        return bool(self.asset("IconMovementWalk", threshold=.9, method=cv2.TM_CCORR_NORMED,
+        return bool(self.asset("IconMovementWalk", image=image, threshold=.9, method=cv2.TM_CCORR_NORMED,
                                color=([0, 0, 210], [180, 50, 255])))
+
+    def lightspot_jump_ready(self, image=None):
+        # v3.0 浮光垂梦 (LightJump) replaces the bottom-right jump icon with the
+        # umbrella-leap silhouette while overlapping an airborne LightSpot
+        # platform (LightSpotLifeTime=1.5s). The circularly masked silhouette
+        # ignores the rotating/breathing golden border and separates real
+        # LightSpot frames (>=0.82 even faded, >=0.93 across backdrops) from
+        # non-LightSpot states (<=0.48 across 190 historical 720p frames).
+        return bool(self.asset("IconLightSpotJump", image=image, threshold=.68,
+                               method=cv2.TM_CCOEFF_NORMED))
 
     def click_asset(self, name, attempts=3, **kwargs):
         from task_control import ForegroundChanged

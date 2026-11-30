@@ -56,11 +56,14 @@ class Motion:
     JUMP_GAP = .1
     FLOAT_PRESS = .08
     AIR_JUMP_GAP = .36
+    LIGHTSPOT_WAIT_TIMEOUT = 2.2
+    LIGHTSPOT_POLL_INTERVAL = .10
     JUMP_PENDING = {"first", "second_wait", "second_hold", "third_wait", "third_hold"}
 
-    def __init__(self, inputs, event=lambda value: None):
+    def __init__(self, inputs, event=lambda value: None, *, lightspot_cancel_probe=None):
         self.inputs = inputs
         self.event = event
+        self.lightspot_cancel_probe = lightspot_cancel_probe
         self.until = 0
         self.steer_keys = set()
         self.base_keys = ()
@@ -206,6 +209,7 @@ class Motion:
                                  walking_reliable=walking_reliable, cancel_float=cancel_float,
                                  jump_mode=prev_mode)
             if cancel_float:
+                generation = self.generation
                 # Avoid tapping jump inside Witch Float's ~0.30s broom-mount notify window
                 # or before v3.0 AutoFloat (晨金浮羽) reaches its ~0.77s AirJump apex (0.38s
                 # after Press 2 release at 0.48s -> 0.86s).
@@ -213,6 +217,47 @@ class Motion:
                 max_wait = 0.18 if self.needs_third_float_press else 0.28
                 if 0.0 <= float_age < min_age:
                     self.wait(min(max_wait, min_age - float_age))
+                    if self.generation != generation:
+                        return False
+                # v3.0 浮光垂梦 (LightJump): while Nikki overlaps an airborne LightSpot
+                # platform (LightSpotLifeTime=1.5s), pressing Spacebar launches a LightSpot
+                # bounce instead of canceling Float. Because movement keys are already
+                # released, pause Spacebar until the bottom-right LightSpot silhouette
+                # clears (or Nikki lands while descending).
+                if self.lightspot_cancel_probe is not None:
+                    lightspot_active, landed = self.lightspot_cancel_probe()
+                    if landed:
+                        self.float_canceled_at = 0.0
+                        return False
+                    if lightspot_active:
+                        wait_start = time.monotonic()
+                        polls = 1
+                        timed_out = False
+                        while time.monotonic() - wait_start < self.LIGHTSPOT_WAIT_TIMEOUT:
+                            self.wait(self.LIGHTSPOT_POLL_INTERVAL)
+                            if self.generation != generation:
+                                return False
+                            lightspot_active, landed = self.lightspot_cancel_probe()
+                            polls += 1
+                            if landed or not lightspot_active:
+                                break
+                        else:
+                            timed_out = bool(lightspot_active)
+                        self.event({
+                            "type": "lightspot_cancel_wait",
+                            "reason": reason,
+                            "waited_seconds": round(time.monotonic() - wait_start, 3),
+                            "polls": polls,
+                            "landed_during_wait": landed,
+                            "timed_out": timed_out,
+                        })
+                        if landed:
+                            self.float_canceled_at = 0.0
+                            return False
+                        if not timed_out:
+                            self.wait(0.05)
+                            if self.generation != generation:
+                                return False
                 self.inputs.key_down("jump")
                 pressed_at = time.monotonic()
                 try:
@@ -365,7 +410,8 @@ class Navigator:
     )
 
     def __init__(self, locator: Locator, inputs, capture, stopped, pause, event=lambda value: None,
-                 point_action=None, waypoint=None, walking=None, page_detector=None, point_prepare=None,
+                 point_action=None, waypoint=None, walking=None, lightspot_ready=None,
+                 page_detector=None, point_prepare=None,
                  route_branch=None, relocalize=None, scene_recovery=None, overlay=None,
                  wasd_mode: bool | None = None):
         self.locator, self.inputs, self.capture, self.stopped, self._pause, self.event = locator, inputs, capture, stopped, pause, event
@@ -373,6 +419,7 @@ class Navigator:
         self.point_prepare = point_prepare
         self.route_branch = route_branch
         self.walking_detector = walking
+        self.lightspot_detector = lightspot_ready
         self.page_detector = page_detector
         self.overlay = overlay
         self.wasd_mode = bool(getattr(inputs, "window_only", False)) if wasd_mode is None else bool(wasd_mode)
@@ -1189,6 +1236,38 @@ class Navigator:
             self.walking_reliable = True
         return val
 
+    def _lightspot_detector_fn(self):
+        if self.lightspot_detector is not None:
+            return self.lightspot_detector
+        if self.point_action is not None:
+            return getattr(self.point_action.rt.ui, "lightspot_jump_ready", None)
+        return None
+
+    def _lightspot_cancel_probe(self):
+        """Read LightSpot-bounce and walking HUD icons from one fresh frame."""
+        ls_fn = self._lightspot_detector_fn()
+        if ls_fn is None:
+            return False, False
+        walk_fn = self.walking_detector or (
+            self.point_action.rt.ui.walking if self.point_action is not None else None
+        )
+        frame = self.capture() if self.capture is not None else None
+
+        def _call(fn):
+            if fn is None:
+                return False
+            if frame is not None:
+                try:
+                    return bool(fn(image=frame))
+                except TypeError:
+                    pass
+            return bool(fn())
+
+        landed = _call(walk_fn)
+        if landed:
+            return False, True
+        return _call(ls_fn), False
+
     def reacquire_position(self, anchor, deadline, *, force_map=False):
         self.motion.close()
         self.relocalized = False
@@ -1780,7 +1859,13 @@ class Navigator:
         self._wasd_reset_state()
         self._cursor_released = False
         pose = self.observe((origin.x, origin.y))
-        motion = Motion(self.inputs, self.event)
+        motion = Motion(
+            self.inputs,
+            self.event,
+            lightspot_cancel_probe=(
+                self._lightspot_cancel_probe if self._lightspot_detector_fn() is not None else None
+            ),
+        )
         self.motion = motion
         if self.point_action:
             self.point_action.motion = motion

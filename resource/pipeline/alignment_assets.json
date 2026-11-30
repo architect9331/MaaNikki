@@ -398,6 +398,19 @@
     "method": 3,
     "action": "DoNothing"
   },
+  "MaaNikki_Asset_iconlightspotjump": {
+    "recognition": "TemplateMatch",
+    "template": "game/ui/IconLightSpotJump.png",
+    "roi": [
+      1185,
+      617,
+      58,
+      68
+    ],
+    "threshold": 0.68,
+    "method": 5,
+    "action": "DoNothing"
+  },
   "MaaNikki_Asset_iconmovementwalk": {
     "recognition": "TemplateMatch",
     "template": "game/ui/IconMovementWalk.png",
