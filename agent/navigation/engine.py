@@ -55,7 +55,7 @@ class Motion:
     JUMP_HOLD = .3
     JUMP_GAP = .1
     FLOAT_PRESS = .08
-    AIR_JUMP_GAP = .34
+    AIR_JUMP_GAP = .36
     JUMP_PENDING = {"first", "second_wait", "second_hold", "third_wait", "third_hold"}
 
     def __init__(self, inputs, event=lambda value: None):
@@ -1351,25 +1351,27 @@ class Navigator:
         landed_at: float | None = None
         needs_third = False
         try:
-            # Short-tap stationary 2-press sequence:
-            # hold1=0.12s, gap=0.08s, hold2=0.06s -> lands at ~1.18s on AirJump-only cushions
-            # vs >=2.13s (none) or >=3.58s (AutoFloat).
+            # Full-height stationary 2-press sequence matching normal takeoff timing:
+            # hold1=0.30s, gap=0.10s, hold2=0.08s.
+            # Live measurements with real landing/HUD refresh latency:
+            # - v3.0 Plain/SlowFall/LightJump (no autofloat): walking() returns True at ~1.9-2.4s.
+            # - No cushion (2.x, even Crane LV4): airborne >= 3.3s (Phoenix Hover >= 8s).
+            # - v3.0 AutoFloat (晨金浮羽): airborne >= 4.8s.
             self.inputs.key_down("jump")
-            if self.pause(.12) is False:
+            if self.pause(motion.JUMP_HOLD) is False:
                 raise NavigationError("已停止导航。")
             self.inputs.key_up("jump")
-            if self.pause(.08) is False:
+            if self.pause(motion.JUMP_GAP) is False:
                 raise NavigationError("已停止导航。")
             self.inputs.key_down("jump")
-            if self.pause(.06) is False:
+            if self.pause(motion.FLOAT_PRESS) is False:
                 raise NavigationError("已停止导航。")
             self.inputs.key_up("jump")
-            # Wait until 1.35s from Press 1 (0.17s past AirJump landing, 0.78s before 2.x Float landing).
-            wait_rem = started + 1.35 - time.monotonic()
+            # Wait until 1.55s from Press 1, then poll walking() up to 2.95s.
+            wait_rem = started + 1.55 - time.monotonic()
             if wait_rem > 0 and self.pause(wait_rem) is False:
                 raise NavigationError("已停止导航。")
-            # Poll walking() up to 1.62s to absorb capture/HUD latency cleanly.
-            while time.monotonic() <= started + 1.62:
+            while time.monotonic() <= started + 2.95:
                 if self.stopped() or time.monotonic() >= deadline:
                     raise NavigationError("导航已停止或超时。")
                 if _pause_generation(self.inputs) != generation:
@@ -1381,13 +1383,13 @@ class Navigator:
                 if self.pause(.08) is False:
                     raise NavigationError("已停止导航。")
             if not needs_third:
-                # Still smoothly floating -> cancel Float and wait briefly for landing.
+                # Still floating (including Phoenix hover) -> cancel Float and wait for landing.
                 self.inputs.key_down("jump")
                 try:
                     self.pause(motion.FLOAT_PRESS)
                 finally:
                     self.inputs.key_up("jump")
-                land_deadline = time.monotonic() + .90
+                land_deadline = time.monotonic() + 1.25
                 while time.monotonic() < land_deadline:
                     if self.stopped() or time.monotonic() >= deadline:
                         raise NavigationError("导航已停止或超时。")
