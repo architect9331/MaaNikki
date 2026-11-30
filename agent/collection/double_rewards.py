@@ -393,10 +393,8 @@ def run_shared_bless_collection(
             if effective_mode == "double_bless":
                 rt.log(f"限时双倍插队 · 灵感迸发（仅刷胚子）：按已有记录的缺色顺位挑战（上限 {max_runs} 次，升级与锁定留待全收集统一处理）。")
             flow._run_farm_only(mode=effective_mode)
-            if pursuit.report.get("phase") == "complete":
-                return {"status": "complete", "organized_once": organized_once}
             if pursuit.report.get("phase") == "recovery_pending":
-                return {"status": "fallback", "reason": "recovery_pending", "organized_once": organized_once}
+                return {"status": "fallback", "spent": False, "reason": "recovery_pending", "organized_once": organized_once}
             if pursuit.report.get("warehouse_full"):
                 return {"status": "warehouse_full", "organized_once": organized_once}
             supply = pursuit.report.get("supply_result") or {}
@@ -411,6 +409,8 @@ def run_shared_bless_collection(
                 }
             if status == "energy_exhausted":
                 return {"status": "energy_exhausted", "spent": False, "organized_once": organized_once}
+            if flow.target_complete():
+                return {"status": "complete", "organized_once": organized_once}
             return {
                 "status": "fallback",
                 "spent": False,

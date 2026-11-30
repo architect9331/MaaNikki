@@ -57,10 +57,13 @@ class CollectionSupply:
                     # create a pending reward immediately before submission.
                     operation = self.journal.begin_change(
                         "realm", None, {"source": "challenge_confirmation"}, child.capture(),
-                        realm=kind, source=candidate, energy_before=energy)
-                    self.journal.submit_change(operation)
-                    self.rt.log(f"五星追全实际选择 {candidate}，使用剩余活跃能量快速挑战一批。",
-                                ui_text=f"开始刷取：{candidate}。")
+                        submit=True, realm=kind, source=candidate, energy_before=energy)
+                    detail_msg = (
+                        f"五星追全实际选择 {candidate}，快速挑战 {capped_count} 次。"
+                        if capped_count is not None
+                        else f"五星追全实际选择 {candidate}，使用剩余活跃能量快速挑战一批。"
+                    )
+                    self.rt.log(detail_msg, ui_text=f"开始刷取：{candidate}。")
 
                 ok = game.realm(kind, maximize=(capped_count is None), fixed_count=capped_count,
                                 allow_exhausted=True, return_page="calendar",

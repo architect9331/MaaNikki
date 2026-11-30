@@ -48,40 +48,42 @@ class FiveStarInventory(BlessingLocker):
         self.reserve_bling = 0
         self._last_synced_bling = None
         self._live_pending = False
+        self._pearpal_colors_cache: frozenset[tuple[str, str, str]] | None = None
         self._slot_rebuilds_in_run: dict[str, int] = {}
         self._slot_rebuilt_without_progress: set[str] = set()
 
     def pearpal_five_star_colors(self, slot=None):
         """Return valid 5-star (name, slot, color) tuples from Pear-Pal notebook."""
-        try:
-            notebook = self.store.account.load().get("observations", {}).get("pearpal_notebook")
-        except (OSError, ValueError, KeyError, TypeError):
-            return set()
-        if not isinstance(notebook, dict):
-            return set()
-        rows = notebook.get("five_star_colors")
-        if (notebook.get("schema_version") or 1) < 2:
-            legacy_rows = []
-            if isinstance(rows, list):
-                legacy_rows.extend(rows)
-            if isinstance(notebook.get("four_star_colors"), list):
-                legacy_rows.extend(notebook["four_star_colors"])
-            rows = legacy_rows
-        if not isinstance(rows, list):
-            return set()
-        result = set()
-        for entry in rows:
-            if not isinstance(entry, dict):
-                continue
-            name, part_slot, color = entry.get("name"), entry.get("slot"), entry.get("color")
-            definition = self.definitions.get(name)
-            if (definition and definition.get("rarity") == 5
-                    and definition.get("collection_target", True)
-                    and part_slot in SLOTS
-                    and (slot is None or part_slot == slot)
-                    and color in definition.get("colors", [])):
-                result.add((name, part_slot, color))
-        return result
+        if self._pearpal_colors_cache is None:
+            result = set()
+            try:
+                notebook = self.store.account.load().get("observations", {}).get("pearpal_notebook")
+            except (OSError, ValueError, KeyError, TypeError):
+                notebook = None
+            if isinstance(notebook, dict):
+                rows = notebook.get("five_star_colors")
+                if (notebook.get("schema_version") or 1) < 2:
+                    legacy_rows = []
+                    if isinstance(rows, list):
+                        legacy_rows.extend(rows)
+                    if isinstance(notebook.get("four_star_colors"), list):
+                        legacy_rows.extend(notebook["four_star_colors"])
+                    rows = legacy_rows
+                if isinstance(rows, list):
+                    for entry in rows:
+                        if not isinstance(entry, dict):
+                            continue
+                        name, part_slot, color = entry.get("name"), entry.get("slot"), entry.get("color")
+                        definition = self.definitions.get(name)
+                        if (definition and definition.get("rarity") == 5
+                                and definition.get("collection_target", True)
+                                and part_slot in SLOTS
+                                and color in definition.get("colors", [])):
+                            result.add((name, part_slot, color))
+            self._pearpal_colors_cache = frozenset(result)
+        if slot is None:
+            return set(self._pearpal_colors_cache)
+        return {entry for entry in self._pearpal_colors_cache if entry[1] == slot}
 
     def owned_colors(self):
         """Colors treated as collected for realm selection and progress."""
@@ -97,9 +99,9 @@ class FiveStarInventory(BlessingLocker):
         observed.update(self.pearpal_five_star_colors())
         return observed
 
-    def part_embryo_count(self, name, slot):
+    def part_embryo_count(self, name, slot, *, owned=None):
         """Un-upgraded 5-star embryos currently in the warehouse for (name, slot)."""
-        if not self.organization or self.part_complete(name, slot):
+        if not self.organization or self.part_complete(name, slot, owned=owned):
             return 0
         return sum(max(1, int(row.get("count", 1) or 1))
                    for row in self.organization.get("slots", {}).get(slot, [])
@@ -123,29 +125,29 @@ class FiveStarInventory(BlessingLocker):
         return sum(rainbow if color == "彩" else ordinary for color in colors
                    if (name, slot, color) not in owned)
 
-    def marginal_new_colour_chance(self, name, slot, *, embryos=None):
+    def marginal_new_colour_chance(self, name, slot, *, embryos=None, owned=None):
         """Expected new colours from one additional embryo given existing embryos."""
+        owned_set = self.owned_colors() if owned is None else owned
         if embryos is None:
-            embryos = self.part_embryo_count(name, slot)
+            embryos = self.part_embryo_count(name, slot, owned=owned_set)
         embryos = max(0, int(embryos))
         if self.power_mode:
-            return 0.0 if (self.part_complete(name, slot) or embryos > 0) else 1.0
+            return 0.0 if (self.part_complete(name, slot, owned=owned_set) or embryos > 0) else 1.0
         colors = self.definitions[name]["colors"]
         rainbow = self.catalog["probability"]["iridescent"]
         ordinary = (1 - rainbow) / (len(colors) - 1)
-        owned = self.owned_colors()
         return sum(
             (rainbow * ((1 - rainbow) ** embryos)) if color == "彩"
             else (ordinary * ((1 - ordinary) ** embryos))
             for color in colors
-            if (name, slot, color) not in owned
+            if (name, slot, color) not in owned_set
         )
 
-    def rainbow_goal_met(self) -> bool:
+    def rainbow_goal_met(self, *, owned=None) -> bool:
         """True when non-power mode has all normal colors and missing rainbows <= rainbow_reserve."""
         if self.power_mode or self.rainbow_reserve <= 0:
             return False
-        owned = self.owned_colors()
+        owned_set = self.owned_colors() if owned is None else owned
         targets = (
             self.targets
             if self.focus_sets is None
@@ -156,7 +158,7 @@ class FiveStarInventory(BlessingLocker):
             for item in targets
             for slot in SLOTS
             for color in item["colors"]
-            if color != "彩" and (item["name"], slot, color) not in owned
+            if color != "彩" and (item["name"], slot, color) not in owned_set
         )
         if missing_normal > 0:
             return False
@@ -165,17 +167,18 @@ class FiveStarInventory(BlessingLocker):
             for item in targets
             for slot in SLOTS
             for color in item["colors"]
-            if color == "彩" and (item["name"], slot, color) not in owned
+            if color == "彩" and (item["name"], slot, color) not in owned_set
         )
         return missing_rainbow <= self.rainbow_reserve
 
-    def queued_rolls(self):
+    def queued_rolls(self, *, owned=None):
         """Copies known to await an upgrade; new drops join after the prefix read."""
-        if self.rainbow_goal_met():
+        owned_set = self.owned_colors() if owned is None else owned
+        if self.rainbow_goal_met(owned=owned_set):
             return 0
         return sum(row.get("count", 1) for rows in self.organization["slots"].values() for row in rows
                    if row["rarity"] == 5 and not row["maximum"] and not row["locked"]
-                   and row["collectible"] and not self.part_complete(row["name"], row["slot"]))
+                   and row["collectible"] and not self.part_complete(row["name"], row["slot"], owned=owned_set))
 
     def progress(self):
         owned_set = self.owned_colors()
@@ -187,7 +190,7 @@ class FiveStarInventory(BlessingLocker):
                 parts.append({"name": definition["name"], "slot": slot,
                               "source": definition["source"], "locked_colors": owned,
                               "missing_colors": [c for c in definition["colors"] if c not in owned],
-                              "embryos": self.part_embryo_count(definition["name"], slot)})
+                              "embryos": self.part_embryo_count(definition["name"], slot, owned=owned_set)})
         return {"rarity": 5, "material_rarity": 5, "phase": self.report["phase"],
                 "mode": self.report.get("mode"), "existing_colors_checked": self.prepared,
                 "protection_valid": self.prepared,
@@ -199,18 +202,18 @@ class FiveStarInventory(BlessingLocker):
                 "pending_operation": self.pending,
                 "recovery": deepcopy(self.organization.get("recovery")) if self.organization else None,
                 "confirmed_locked_colors": len(owned_set),
-                "resources": self.resources(),
+                "resources": self.resources(owned=owned_set),
                 "target_colors": sum(len(item["colors"]) * len(SLOTS) for item in self.targets),
                 "changes": self.collection_changes(),
                 "operations_file": str(self.folder / "pursuit.json")}
 
-    def resources(self):
+    def resources(self, *, owned=None):
         """Stocks for the progress page. Duplicates are inferred from the warehouse count."""
         order = self.organization
         if not order or not self.prepared:
             return None
         rows = [row for part in order["slots"].values() for row in part]
-        waiting = self.queued_rolls()
+        waiting = self.queued_rolls(owned=owned)
         spare = sum(row.get("count", 1) for row in rows if row["rarity"] == 5 and not row["maximum"]
                     and not row["locked"]) - waiting
         capacity = order.get("capacity")
@@ -455,8 +458,8 @@ class FiveStarInventory(BlessingLocker):
         removed = old_keys - self.protected
         self.rt.log(f"{slot}进度已恢复。" + (f"核对移除 {len(removed)} 个已不在仓库中的收藏颜色。" if removed else ""))
 
-    def save(self):
-        self.report["collection"] = self.progress()
+    def save(self, *, progress=None):
+        self.report["collection"] = self.progress() if progress is None else progress
         write_json(self.folder / "pursuit.json", self.report)
 
     def checkpoint(self):
@@ -469,19 +472,20 @@ class FiveStarInventory(BlessingLocker):
             for name, slot, color in sorted(self.protected)]
         self.working["scan"].update(complete=False, traversed=False, slots={},
                                     workflow="five_star_pursuit", reason="仅保存已确认锁定的五星收藏；未锁定材料数量不统计，完整数量待单独整理核对")
-        self.working["pursuit"] = self.progress()
+        current_progress = self.progress()
+        self.working["pursuit"] = current_progress
         if self.organization is not None:
             self.organization["pending_operation"] = deepcopy(self.pending)
             self.working["organization"] = deepcopy(self.organization)
         self.working, _ = self.store.save_scan(self.working, self.folder, source="pursuit")
         write_json(self.folder / "inventory.json", self.working)
-        self.save()
+        self.save(progress=current_progress)
 
-    def begin_change(self, kind, facts, evidence, frame, **details):
+    def begin_change(self, kind, facts, evidence, frame, *, submit=False, **details):
         if self.pending is not None:
             raise RuntimeError("上一次操作尚未确认，停止继续提交")
         operation = {"kind": kind, "status": "submitted_unconfirmed",
-                     "input_attempted": False,
+                     "input_attempted": bool(submit),
                      "started": datetime.now().isoformat(timespec="seconds"),
                      "facts": {key: facts[key] for key in ("name", "slot", "rarity", "level", "color")}
                      if facts else None, "evidence": evidence, **details,
@@ -490,6 +494,8 @@ class FiveStarInventory(BlessingLocker):
             operation["target_id"] = self.active["id"]
         self.report["operations"].append(operation)
         self.pending = operation
+        if submit:
+            self._live_pending = True
         self.checkpoint()
         return operation
 
@@ -682,12 +688,12 @@ class FiveStarInventory(BlessingLocker):
         self.organization["bling"] = balance
         self._sync_bling_inventory(balance)
 
-    def part_complete(self, name, slot):
-        owned = self.owned_colors()
+    def part_complete(self, name, slot, *, owned=None):
+        owned_set = self.owned_colors() if owned is None else owned
         colors = self.definitions[name]["colors"]
         if self.power_mode:
-            return any((name, slot, color) in owned for color in colors)
-        return all((name, slot, color) in owned for color in colors)
+            return any((name, slot, color) in owned_set for color in colors)
+        return all((name, slot, color) in owned_set for color in colors)
 
     def discover_slot_prefix(self, slot):
         """Connect only the new prefix to the last complete order for one slot."""

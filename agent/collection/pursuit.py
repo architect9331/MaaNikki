@@ -117,7 +117,8 @@ class FiveStarPursuit:
         progress = self.inventory.progress()
         parts = self.focus_parts(progress)
         if self.power_mode:
-            return all(self.inventory.part_complete(part["name"], part["slot"]) for part in parts)
+            owned = self.inventory.owned_colors()
+            return all(self.inventory.part_complete(part["name"], part["slot"], owned=owned) for part in parts)
         if self.rainbow_reserve <= 0:
             if self.focus_sets is None:
                 return progress["complete"]
@@ -141,14 +142,15 @@ class FiveStarPursuit:
 
     def spend_energy(self):
         stock = self.inventory
+        owned = stock.owned_colors()
         value = Counter()
         for part in self.focus_parts(stock.progress()):
             if self.chance_priority:
                 weight = stock.marginal_new_colour_chance(
-                    part["name"], part["slot"], embryos=part.get("embryos", 0)
+                    part["name"], part["slot"], embryos=part.get("embryos", 0), owned=owned
                 )
             elif self.power_mode:
-                weight = 0 if (stock.part_complete(part["name"], part["slot"]) or part.get("embryos", 0) > 0) else 1
+                weight = 0 if (stock.part_complete(part["name"], part["slot"], owned=owned) or part.get("embryos", 0) > 0) else 1
             else:
                 weight = len(part["missing_colors"])
             value[part["source"]] += weight
