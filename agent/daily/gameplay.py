@@ -125,6 +125,44 @@ class Gameplay:
         record = re.sub(r"\s+", "", self.rt.text([740, 310, 360, 60], image=image) or "")
         return bool(re.search(r"最佳[时時][间間][记記][录錄][：:]?暂无", record))
 
+    def _find_fearless_child_box(self, frame, header_box):
+        """Locate the clickable trial row directly below a 无畏心芒 accordion header."""
+        hx, hy, hw, hh = header_box
+        # First prefer an explicit child row mentioning 无畏心芒 or 今日剩余 below the header.
+        child_res = self.rt.recognize(
+            "MaaNikki_Daily_OCR",
+            {"roi": self.REALM_HEADER_ROI, "expected": r"无畏心芒|今日剩[余餘]"},
+            image=frame,
+        )
+        child_items = list(getattr(child_res, "filtered_results", None) or []) if child_res and child_res.hit else []
+        below_explicit = sorted(
+            (list(item.box) for item in child_items if item.box[1] >= hy + max(24, hh)),
+            key=lambda b: (b[1], b[0]),
+        )
+        if below_explicit:
+            return below_explicit[0]
+        # Otherwise pick the first non-header trial label directly below the header
+        # in the level column (above the next region header / boss group).
+        scan_top = min(670, hy + hh + 6)
+        scan_h = max(0, min(140, 685 - scan_top))
+        if scan_h < 20:
+            return None
+        below_res = self.rt.recognize(
+            "MaaNikki_Daily_OCR",
+            {"roi": [self.REALM_LEVEL_ROI[0], scan_top, self.REALM_LEVEL_ROI[2], scan_h], "expected": ".+"},
+            image=frame,
+        )
+        below_items = list(getattr(below_res, "filtered_results", None) or []) if below_res and below_res.hit else []
+        region_pat = re.compile(r"产出[：:]|心愿原野|[伊尹]赞之土|西西亚")
+        candidates = []
+        for item in below_items:
+            txt = re.sub(r"\s+", "", getattr(item, "text", "") or "")
+            if not txt or region_pat.search(txt):
+                continue
+            candidates.append(list(item.box))
+        candidates.sort(key=lambda b: (b[1], b[0]))
+        return candidates[0] if candidates else None
+
     def select_fearless_level(self):
         """Select 无畏心芒试炼 in 魔物试炼幻境.
 
@@ -149,25 +187,62 @@ class Gameplay:
 
         res = self.rt.recognize(
             "MaaNikki_Daily_OCR",
-            {"roi": self.REALM_HEADER_ROI, "expected": r"无畏心芒|巨石岩仔|贪婪囚鸟|魔气怪群|地缚狼首|艺变怪潮|产出[：:]"},
+            {
+                "roi": self.REALM_HEADER_ROI,
+                "expected": r"无畏心芒|巨石岩仔|贪婪囚鸟|魔气怪群|地缚狼首|艺变怪潮|艺蚀魔影|心愿原野|[伊尹]赞之土|西西亚|产出[：:]",
+            },
             image=frame,
         )
         items = list(getattr(res, "filtered_results", None) or []) if res and res.hit else []
-        fearless_boxes = [
-            list(item.box)
-            for item in items
-            if "无畏心芒" in re.sub(r"\s+", "", getattr(item, "text", "") or "")
-        ]
+        fearless_boxes = sorted(
+            (
+                list(item.box)
+                for item in items
+                if "无畏心芒" in re.sub(r"\s+", "", getattr(item, "text", "") or "")
+            ),
+            key=lambda b: (b[1], b[0]),
+        )
         if not fearless_boxes:
             if items:
                 return "not_unlocked"
             return "failed"
 
-        # Distinguish group header (x < 145) from expanded child entry (x >= 145).
-        child_boxes = [b for b in fearless_boxes if b[0] >= 145]
-        header_boxes = [b for b in fearless_boxes if b[0] < 145]
-        if not child_boxes and header_boxes:
-            if not self.ui.click_box(header_boxes[0]) or not self.rt.pause(0.45):
+        # If both a group header and an expanded child row contain "无畏心芒",
+        # always click the lower child row rather than toggling the top header.
+        if len(fearless_boxes) >= 2 and fearless_boxes[-1][1] - fearless_boxes[0][1] >= 24:
+            if not self.ui.click_box(fearless_boxes[-1]) or not self.rt.pause(0.35):
+                return "failed"
+            if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
+                return "selected"
+
+        header_box = fearless_boxes[0]
+        chevron = self._realm_chevron_state(frame, header_box[1] - 12, header_box[1] + header_box[3] + 24)
+        # If the accordion is already expanded, click its child row directly so
+        # we don't collapse it by clicking the header.
+        if chevron == "expanded":
+            child_box = self._find_fearless_child_box(frame, header_box)
+            if child_box is not None:
+                if not self.ui.click_box(child_box) or not self.rt.pause(0.35):
+                    return "failed"
+                if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
+                    return "selected"
+
+        # Click the matched entry once: either it selects a flat row directly,
+        # or it expands a collapsed accordion header.
+        if not self.ui.click_box(header_box) or not self.rt.pause(0.45):
+            return "failed"
+        frame = self.rt.capture()
+        if frame is None:
+            return "failed"
+        title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
+        if "无畏心芒" in title_text:
+            return "selected"
+
+        # If clicking toggled an expanded header closed (chevron now collapsed),
+        # click it once more to re-expand before locating the child row.
+        after_chevron = self._realm_chevron_state(frame, header_box[1] - 12, header_box[1] + header_box[3] + 24)
+        if after_chevron == "collapsed":
+            if not self.ui.click_box(header_box) or not self.rt.pause(0.45):
                 return "failed"
             frame = self.rt.capture()
             if frame is None:
@@ -175,19 +250,13 @@ class Gameplay:
             title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
             if "无畏心芒" in title_text:
                 return "selected"
-            child_res = self.rt.recognize(
-                "MaaNikki_Daily_OCR",
-                {"roi": self.REALM_LEVEL_ROI, "expected": r"无畏心芒|今日剩[余餘]"},
-                image=frame,
-            )
-            child_items = list(getattr(child_res, "filtered_results", None) or []) if child_res and child_res.hit else []
-            child_boxes = [list(item.box) for item in child_items]
 
-        target_box = child_boxes[0] if child_boxes else fearless_boxes[-1]
-        if not self.ui.click_box(target_box) or not self.rt.pause(0.35):
-            return "failed"
-        if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
-            return "selected"
+        child_box = self._find_fearless_child_box(frame, header_box)
+        if child_box is not None:
+            if not self.ui.click_box(child_box) or not self.rt.pause(0.35):
+                return "failed"
+            if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
+                return "selected"
         return "failed"
 
     def exhausted(self, allow_exhausted, energy=None):
