@@ -81,6 +81,7 @@ class WeeklyHomeShop:
         self.selected = self._selected_items()
         self.purchased_summary: list[str] = []
         self.purchased_items: dict[str, int] = {}
+        self._last_open_error: str | None = None
 
     def _selected_items(self) -> list[str]:
         has_flag = any(
@@ -115,18 +116,40 @@ class WeeklyHomeShop:
             return True
         if self.ui.page_matches("MaaNikki_HomeShop_ShopReady"):
             return True
-        # Fast path: default hotkey I directly opens 家园经营 when inside Home.
+        # Fast path: the configured infinite_heart hotkey (default I) opens
+        # 家园经营 inside Home, or 无限之心 outside Home. Exit early if
+        # 无限之心 opens so we don't stall waiting for 家园经营 when outside Home.
+        opened_infinite_heart = False
+
+        def manage_or_heart():
+            nonlocal opened_infinite_heart
+            if self.ui.page_matches("MaaNikki_HomeShop_ManageReady"):
+                opened_infinite_heart = False
+                return True
+            if self.rt.hit("MaaNikki_InfiniteHeartReady"):
+                opened_infinite_heart = True
+                return True
+            return False
+
         if self.ui.enter_page(
-            lambda: self.rt.action("Key", key=ord("I")),
-            "MaaNikki_HomeShop_ManageReady",
+            lambda: self.rt.key("infinite_heart", 0),
+            manage_or_heart,
             source="MaaNikki_MainDetected",
             attempts=1,
-            seconds=2.5,
+            seconds=4.5,
         ):
-            return True
+            if not opened_infinite_heart and self.ui.page_matches("MaaNikki_HomeShop_ManageReady"):
+                return True
+            if opened_infinite_heart:
+                self.rt.main()
+                return False
         if self.rt.stopped:
             return False
-        # Fallback if I was rebound while already in Home: click top-right 家园经营 icon text.
+        # Restore overworld HUD before attempting the HUD fallback click so a
+        # partially opened menu (e.g. 无限之心) does not occlude the top-right bar.
+        if not self.rt.hit("MaaNikki_MainDetected") and not self.rt.main():
+            return False
+        # Fallback if the hotkey was rebound while already in Home: click top-right 家园经营 icon text.
         frame = self.rt.capture()
         if frame is not None:
             hud_btn = self.rt.recognize(
@@ -142,7 +165,7 @@ class WeeklyHomeShop:
                     "MaaNikki_HomeShop_ManageReady",
                     source="MaaNikki_MainDetected",
                     attempts=1,
-                    seconds=3.0,
+                    seconds=4.5,
                 ):
                     return True
         return False
@@ -152,6 +175,7 @@ class WeeklyHomeShop:
         from navigation.teleport import Teleporter
         from navigation.vision import Locator
 
+        self._last_open_error = None
         self.rt.log(f"{self.LABEL}：当前不在家园，正在传送前往家园…", live=True)
         try:
             with self.rt.input_guard() as inputs:
@@ -159,6 +183,7 @@ class WeeklyHomeShop:
                 teleporter = Teleporter(self.rt, locator, lambda _ev: None, inputs)
                 teleporter.transport(HOME_TELEPORT)
         except NavigationError as error:
+            self._last_open_error = str(error)
             self.rt.log(f"{self.LABEL}：传送前往家园失败（{error}）。", detail=True)
             return False
         return bool(self.rt.main())
@@ -464,7 +489,15 @@ class WeeklyHomeShop:
                 self.rt.log(f"{self.LABEL}：本周所选项目已完成，跳过。")
                 completed = True
             else:
-                completed = self.scan() if self.open_shop() else self.fail("未能进入园宝小铺页面")
+                if self.open_shop():
+                    completed = self.scan()
+                else:
+                    reason = (
+                        self._last_open_error
+                        if self._last_open_error and "资源包" in self._last_open_error
+                        else "未能进入园宝小铺页面"
+                    )
+                    completed = self.fail(reason)
         finally:
             if not self.rt.stopped:
                 _, ok = self.rt.finish(self.ENTRY)

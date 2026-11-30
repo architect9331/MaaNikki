@@ -203,6 +203,59 @@ class Teleporter:
                 self.rt.ui.map_failure(0, str(error), self.event, stage="region")
             raise
 
+    def _read_home_row_name(self, box, list_roi, *, image=None):
+        """Read the user-defined home island label beside IconBigMapHomeFeature."""
+        frame = self.rt.frame() if image is None else image
+        if frame is None:
+            return ""
+        x, y, w, h = box
+        text_x = x + w + 4
+        name_roi = [text_x, max(0, y - 8), max(1, list_roi[0] + list_roi[2] - text_x), h + 16]
+        name = normalized(self.rt.ui.text(name_roi, image=frame))
+        if name:
+            return name
+        # Short ASCII / kaomoji custom home names (e.g. "oVo") can score around
+        # 0.55..0.64, below MaaNikki_Daily_OCR's default 0.65 threshold. Retry
+        # with a relaxed threshold and a 3x enlarged crop like region_name().
+        ocr = self.rt.recognize(
+            "MaaNikki_Daily_OCR",
+            {"roi": name_roi, "expected": ".+", "threshold": 0.4},
+            image=frame,
+        )
+        rows = (
+            getattr(ocr, "filtered_results", None)
+            or getattr(ocr, "all_results", None)
+            or []
+        ) if ocr else []
+        name = normalized("".join(str(getattr(item, "text", "") or "") for item in rows))
+        if name:
+            return name
+        left = max(0, name_roi[0])
+        top = max(0, name_roi[1])
+        right = min(frame.shape[1], name_roi[0] + name_roi[2])
+        bottom = min(frame.shape[0], name_roi[1] + name_roi[3])
+        if right - left >= 4 and bottom - top >= 4:
+            patch = cv2.resize(
+                frame[top:bottom, left:right],
+                None,
+                fx=3,
+                fy=3,
+                interpolation=cv2.INTER_CUBIC,
+            )
+            patch = cv2.copyMakeBorder(patch, 8, 8, 8, 8, cv2.BORDER_REPLICATE)
+            enlarged = self.rt.recognize(
+                "MaaNikki_Daily_OCR",
+                {"roi": [0, 0, patch.shape[1], patch.shape[0]], "expected": ".+", "threshold": 0.4},
+                image=patch,
+            )
+            erows = (
+                getattr(enlarged, "filtered_results", None)
+                or getattr(enlarged, "all_results", None)
+                or []
+            ) if enlarged else []
+            name = normalized("".join(str(getattr(item, "text", "") or "") for item in erows))
+        return name
+
     def home_region(self, region_roi, list_roi):
         color = ([10, 0, 190], [30, 80, 255])
         menu_visible = self.region_menu_visible
@@ -224,6 +277,8 @@ class Teleporter:
                 recover=lambda: self.rt.ui.open_map(self.event), seconds=3)
         selected = False
         home_name = None
+        missing_resource = None
+        next_missing_check = 0.0
         def choose_home():
             nonlocal selected, home_name
             self.check()
@@ -234,10 +289,7 @@ class Teleporter:
                 return False
             # Compare the home row with the current header, including renamed
             # homes. Reselecting an active region resets the map zoom.
-            x, y, w, h = box
-            text_x = x+w+4
-            name_roi = [text_x, max(0, y-8), max(1, list_roi[0]+list_roi[2]-text_x), h+16]
-            name = normalized(self.rt.ui.text(name_roi))
+            name = self._read_home_row_name(box, list_roi)
             home_name = name
             same = bool(current and name == current)
             self.event({"type": "map_home_observed", "actual": current, "entry": name, "reused": same})
@@ -246,10 +298,31 @@ class Teleporter:
                 self.event({"type": "map_region_reused", "actual": current})
             return selected
         def ready():
-            return bool(selected and self.rt.hit("MaaNikki_Navigation_MapFeature") and not menu_visible())
+            nonlocal missing_resource, next_missing_check
+            if selected and self.rt.hit("MaaNikki_Navigation_MapFeature") and not menu_visible():
+                missing_resource = None
+                return True
+            if selected:
+                now = time.monotonic()
+                if missing_resource is not None or now >= next_missing_check:
+                    info = self.rt.ui.missing_resource_modal()
+                    if info is not None:
+                        missing_resource = info
+                        return True
+                    missing_resource = None
+                    next_missing_check = now + 1.2
+            return False
         try:
             if open_menu() and self.rt.ui.enter_page(choose_home, ready, source=menu_visible,
                                                      recover=open_menu, seconds=8):
+                if missing_resource is not None:
+                    region_label = missing_resource.get("region") or "家园"
+                    self.event({"type": "teleport_missing_resource", "region": region_label,
+                                "checkpoint": "家园"})
+                    self.rt.ui.dismiss_missing_resource_modal(info=missing_resource)
+                    raise NavigationError(
+                        f"游戏缺少「{region_label}」资源包，无法前往家园，请先在游戏内下载该区域资源后再运行。"
+                    )
                 # Remember only a confirmed home selection for this route.
                 # Empty/changed names still use the glyph-based entrance.
                 actual = self.region_name(home_name)
@@ -288,11 +361,20 @@ class Teleporter:
             if not self.close_region_menu():
                 raise NavigationError("确认家园后未能关闭地图区域列表。")
             return False
-        x, y, w, h = box
-        text_x = x+w+4
-        name_roi = [text_x, max(0, y-8), max(1, list_roi[0]+list_roi[2]-text_x), h+16]
-        name = normalized(self.rt.ui.text(name_roi))
+        name = self._read_home_row_name(box, list_roi)
         if not name:
+            known_non_home = {
+                "星海", "万相境", "丹青屿", "无忧岛", "花焰群岛",
+                "纪念山地", "花愿镇", "微风绿野", "小石树田村", "石树田无人区",
+                "祈愿树林", "巨木之森", "蜗牛城", "心愿原野", "伊赞之土",
+                "西西亚", "西西亚城", "茜尔梅斯", "浊息之沼",
+            }
+            if current in known_non_home:
+                self.event({"type": "map_player_home", "actual": current, "entry": "",
+                            "in_home": False, "fallback": "known_non_home"})
+                if not self.close_region_menu():
+                    raise NavigationError("确认家园后未能关闭地图区域列表。")
+                return False
             raise NavigationError("未能读取家园地图名称，无法确认当前地图。")
         in_home = current == name
         self.event({"type": "map_player_home", "actual": current, "entry": name,
@@ -785,14 +867,19 @@ class Teleporter:
         def teleport_settled():
             nonlocal missing_resource, next_missing_check
             if self.rt.ui.star_collect_world_ready():
+                missing_resource = None
                 return True
             now = time.monotonic()
-            if now >= next_missing_check:
-                next_missing_check = now + 1.2
+            # wait_page requires two consecutive True reads ~0.25s apart. Once
+            # the modal is seen once, recheck immediately on the next poll so
+            # the 1.2s throttle never resets wait_page's confirmation counter.
+            if missing_resource is not None or now >= next_missing_check:
                 info = self.rt.ui.missing_resource_modal()
                 if info is not None:
                     missing_resource = info
                     return True
+                missing_resource = None
+                next_missing_check = now + 1.2
             return False
         if not self.rt.ui.enter_page(lambda: self.confirm_transport(checkpoint),
                 teleport_settled, source=selection_visible, attempts=1, seconds=60):
