@@ -31,8 +31,9 @@
         },
         {
           "name": "starsea_crystals",
-          "label": "星海结晶全路线（1–8）",
-          "description": "按顺序自动传送并逐条测试星海全部 8 条星光结晶路线，单条中断后自动恢复并继续后续路线。",
+          "label": "星海结晶路线（1–8 任选）",
+          "description": "任选星海 1–8 条星光结晶路线按顺序自动传送并逐条测试，默认全选；单条中断后自动恢复并继续后续路线。",
+          "option": ["RouteTestCrystalRoutes"],
           "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"mode": "movement", "route": "", "file": "resource/routes/collections/starsea_crystals.json"}}}
         },
         {
@@ -54,6 +55,56 @@
           "description": "逐点尝试拾取，成功后继续跑完整条路线，记录各点结果及总拾取次数。",
           "option": ["RouteTestBottleRoute"],
           "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"mode": "bottle"}}}
+        }
+      ]
+    },
+    "RouteTestCrystalRoutes": {
+      "type": "checkbox",
+      "label": "选择结晶路线",
+      "description": "勾选需要测试的星海结晶路线（可单选或多选），按编号顺序逐条执行。",
+      "default_case": ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"],
+      "min_count": 1,
+      "max_count": 8,
+      "cases": [
+        {
+          "name": "r1",
+          "label": "路线 1 · 星梦群屿·海滩",
+          "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"crystal_r1": true}}}
+        },
+        {
+          "name": "r2",
+          "label": "路线 2 · 无界枢纽",
+          "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"crystal_r2": true}}}
+        },
+        {
+          "name": "r3",
+          "label": "路线 3 · 星梦群屿·主岛",
+          "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"crystal_r3": true}}}
+        },
+        {
+          "name": "r4",
+          "label": "路线 4 · 晶簇之谷",
+          "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"crystal_r4": true}}}
+        },
+        {
+          "name": "r5",
+          "label": "路线 5 · 星梦群屿·主岛",
+          "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"crystal_r5": true}}}
+        },
+        {
+          "name": "r6",
+          "label": "路线 6 · 星梦群屿·海滩",
+          "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"crystal_r6": true}}}
+        },
+        {
+          "name": "r7",
+          "label": "路线 7 · 繁星之滨",
+          "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"crystal_r7": true}}}
+        },
+        {
+          "name": "r8",
+          "label": "路线 8 · 繁星之滨",
+          "pipeline_override": {"MaaNikki_RouteTest": {"custom_action_param": {"crystal_r8": true}}}
         }
       ]
     },

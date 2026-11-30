@@ -159,6 +159,21 @@ def read_test_document(resource: Path, settings: dict):
 
 def resolve_multi_route_document(resource: Path, settings: dict):
     """Resolve single or multi-selected routes into a route document or route_collection."""
+    selected_crystals = [i for i in range(1, 9) if settings.get(f"crystal_r{i}")]
+    if selected_crystals:
+        label = "全部 1–8" if len(selected_crystals) == 8 else "、".join(str(i) for i in selected_crystals)
+        return {
+            "schema_version": 1,
+            "kind": "route_collection",
+            "id": "starsea_crystals",
+            "title": f"星海星光结晶合集（路线 {label}）",
+            "map": "starsea",
+            "continue_on_failure": True,
+            "routes": [
+                {"route": f"xinghai_crystal_{i}", "title": f"结晶路线 {i}"}
+                for i in selected_crystals
+            ],
+        }
     raw_files = settings.get("files")
     items: list[str] = []
     if isinstance(raw_files, list):
