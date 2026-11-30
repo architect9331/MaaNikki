@@ -115,7 +115,7 @@ class RouteActions:
         self.gb_pending_approach_pickups = []
         self.gb_empty_stop_streak = 0
         self.gingerbread_proximity = False
-        if self.executor == "navigation":
+        if self.executor == "navigation" and route.map_id not in {"starsea", "home"}:
             from .gingerbread_pickup import GingerbreadRouteAnalyzer, LeftMaterialToastReader
             root_dir = self.resource.parent
             self.gb_analyzer = GingerbreadRouteAnalyzer(root_dir, route.map_id)
@@ -652,7 +652,7 @@ class RouteActions:
                 self.inputs.wait(wait_sec)
                 from .position_review import compare_map_positions
                 compare_map_positions(self.rt, self.teleporter, point, self.event)
-            elif self.gb_analyzer is not None and self.gb_toast_reader is not None and wait_sec > 0:
+            elif self.gb_analyzer is not None and self.gb_toast_reader is not None and wait_sec >= 1.5:
                 self.wait_gingerbread(point, wait_sec)
             elif self.count_materials and wait_sec > 0:
                 deadline = time.monotonic() + wait_sec
