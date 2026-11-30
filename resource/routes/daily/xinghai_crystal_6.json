@@ -33,10 +33,17 @@
       "jump": false
     },
     {
+      "x": 1536.8,
+      "y": 1108.1,
+      "radius": 1.1,
+      "jump": false
+    },
+    {
       "x": 1533.33,
       "y": 1105.28,
       "radius": 0.95,
-      "jump": true
+      "jump": true,
+      "jump_mode": "single"
     },
     {
       "x": 1538.2,
@@ -245,14 +252,14 @@
       "jump": false
     },
     {
-      "x": 1574.57,
-      "y": 903.75,
-      "radius": 1.45,
+      "x": 1575.57,
+      "y": 903.82,
+      "radius": 0.9,
       "jump": true
     },
     {
-      "x": 1572.5,
-      "y": 906.0,
+      "x": 1574.57,
+      "y": 903.75,
       "radius": 2.5,
       "jump": false,
       "action": "wait",
@@ -375,14 +382,14 @@
       "jump": false
     },
     {
-      "x": 1587.55,
-      "y": 962.6,
-      "radius": 1.45,
+      "x": 1588.86,
+      "y": 964.1,
+      "radius": 0.85,
       "jump": true
     },
     {
-      "x": 1589.1,
-      "y": 965.4,
+      "x": 1587.69,
+      "y": 963.83,
       "radius": 2.8,
       "jump": false,
       "action": "wait",

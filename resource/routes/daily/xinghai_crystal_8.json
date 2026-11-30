@@ -87,14 +87,14 @@
       "jump": false
     },
     {
-      "x": 1241.77,
-      "y": 789.1,
-      "radius": 1.15,
+      "x": 1242.0,
+      "y": 790.43,
+      "radius": 0.9,
       "jump": true
     },
     {
-      "x": 1240.5,
-      "y": 788.8,
+      "x": 1241.77,
+      "y": 789.1,
       "radius": 2.2,
       "jump": false,
       "action": "wait",
@@ -223,15 +223,15 @@
       "jump": false
     },
     {
-      "x": 1210.66,
-      "y": 801.88,
-      "radius": 1.5,
+      "x": 1209.72,
+      "y": 801.54,
+      "radius": 0.9,
       "jump": true
     },
     {
-      "x": 1212.0,
-      "y": 803.0,
-      "radius": 2.5,
+      "x": 1210.66,
+      "y": 801.88,
+      "radius": 2.4,
       "jump": false,
       "action": "wait",
       "params": {
