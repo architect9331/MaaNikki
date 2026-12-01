@@ -183,7 +183,8 @@ class Crown(Runtime):
         # Use the arena's existing 60-second transition budget. A missing
         # dialogue option is an unknown state, not evidence of completion.
         deadline, dialogue_seen = time.monotonic()+60, False
-        leave_requested, leave_clicks, last_leave_at = False, 0, 0.0
+        leave_requested, leave_clicks, exit_presses, last_leave_at = False, 0, 0, 0.0
+        arena_idle_since, arena_idle_frames = None, 0
         roi = self.ui.roi("AreaDialogSelection")
         dialog_roi = self.ui.roi("AreaDialog")
 
@@ -195,11 +196,17 @@ class Crown(Runtime):
             self.require(self.action("Click", target=box), "未能选择继续挑战")
             return "challenge"
 
+        def in_dungeon():
+            return bool(self.asset(
+                "IconDungeonFeature", threshold=.9, gray=(230, 255), method=cv2.TM_CCORR_NORMED
+            ))
+
         def world_ready():
             with self.observe():
                 return (not self.hit("MaaNikki_RewardOverlayReady")
                         and not self.dialogue_visible()
                         and not self.text(roi, r"继续挑战|开始挑战|离开赛场")
+                        and not in_dungeon()
                         and self.hit("MaaNikki_MainDetected"))
 
         def leave_confirm_box():
@@ -227,8 +234,25 @@ class Crown(Runtime):
                                    and option_box(r"重新挑战"))
                 settled = not (reward or choice or leave or confirm_box or dialogue)
                 summit = settled and self.hit("MaaNikki_Crown_SummitReady")
-                world = (settled and (dialogue_seen or result_dismissed or leave_requested)
-                         and self.hit("MaaNikki_MainDetected"))
+                main_visible = bool(
+                    settled and not summit
+                    and (dialogue_seen or result_dismissed or leave_requested)
+                    and self.hit("MaaNikki_MainDetected")
+                )
+                dungeon_visible = main_visible and in_dungeon()
+                world = main_visible and not dungeon_visible
+                # After the final stage (or a failed stage), dismissing the result
+                # overlay can return Nikki to free control inside the arena without
+                # auto-opening a leave dialogue. Require sustained idle frames before
+                # pressing exit (BACKSPACE) so a brief HUD flash never aborts early.
+                arena_idle = main_visible and dungeon_visible
+            if not arena_idle:
+                arena_idle_since = None
+                arena_idle_frames = 0
+            else:
+                if arena_idle_since is None:
+                    arena_idle_since = time.monotonic()
+                arena_idle_frames += 1
             if reward:
                 self.require(self.reward_popup(), "未能关闭本关挑战奖励")
                 result_dismissed = True
@@ -262,6 +286,19 @@ class Crown(Runtime):
                     leave_clicks += 1
                     last_leave_at = time.monotonic()
                     self.require(self.action("Click", target=recheck_leave), "未能选择离开赛场")
+            elif (arena_idle and arena_idle_since is not None
+                  and arena_idle_frames >= 4
+                  and time.monotonic() - arena_idle_since >= 3.0
+                  and exit_presses < 2 and time.monotonic() - last_leave_at >= 2.0):
+                if not leave_requested:
+                    self.log("赛场已恢复自由控制且无后续挑战对话，正在退出赛场领取嘉奖。", detail=True)
+                deadline = max(deadline, time.monotonic()+30)
+                leave_requested = True
+                exit_presses += 1
+                last_leave_at = time.monotonic()
+                arena_idle_since = None
+                arena_idle_frames = 0
+                self.require(self.key("exit", 0), "未能退出赛场")
             elif summit and self.ui.wait_page("MaaNikki_Crown_SummitReady"):
                 return "rewards"
             elif world and self.ui.wait_page(world_ready, seconds=2):
@@ -472,6 +509,7 @@ class Crown(Runtime):
             self.pause(5)
             self.require(self.wait_asset("ButtonMiraCrownNextStep", click=True), "未找到下一步按钮")
             self.require(self.wait_asset("ButtonMiraCrownConfirmMatch", click=True), "未找到确认搭配按钮")
+            dismissed_skip = False
             deadline = time.monotonic() + 20
             while not self.stopped and time.monotonic() < deadline:
                 self.wait_asset("ButtonMiraCrownSkipAll", attempts=1, click=True)
@@ -479,13 +517,15 @@ class Crown(Runtime):
                     break
                 if self.asset("IconClickSkip"):
                     self.key("interact", 0)
+                    dismissed_skip = True
                     break
                 self.pause(1)
             else:
                 if not self.stopped:
                     self.key("interact", 0)
+                    dismissed_skip = True
             self.pause(2)
-            result_dismissed = self.reward_popup()
+            result_dismissed = self.reward_popup() or dismissed_skip
         return "stopped"
 
     def claim_awards(self, account, award):
@@ -608,8 +648,27 @@ class Crown(Runtime):
         account.record_crown_progress(*progress, period=period_key("crown"), source=source)
         return progress
 
+    def _settle_if_report(self):
+        """Settle a 巅峰赛速报 modal that Esc cannot close, keeping report_reward_claimed accurate."""
+        with self.observe():
+            is_report = self.hit("MaaNikki_Crown_ReportReady")
+            is_entry_reward = (
+                not is_report
+                and self.hit("MaaNikki_Crown_EntryRewardReady")
+                and self.hit("MaaNikki_Crown_SummitFeature")
+            )
+        if is_report or is_entry_reward:
+            return self.settle_summit_entry()
+        return False
+
     def run_crown(self, account, target):
         self.log("正在检查巅峰赛进度；切出游戏会暂停，切回后自动继续。")
+        # If the game is already showing the 巅峰赛速报 modal before we start,
+        # Esc cannot close it during calendar/map navigation; claim it first.
+        # Reset report_reward_claimed afterward because read_progress() reads the
+        # updated stars and challenge() will later re-enter Summit fresh.
+        if self._settle_if_report():
+            self.report_reward_claimed = False
         # The calendar exposes the same star count inside and outside home.
         # World preparation is needed only when entering the challenge/lobby.
         progress = self.read_progress(account)
@@ -632,8 +691,13 @@ class Crown(Runtime):
                 if teleporter.player_in_home():
                     self.log("当前位于家园，正在传送到星海无界枢纽后处理巅峰赛。", detail=True)
                     teleporter.transport(HUB)
-                else:
-                    self.require(self.main(), "确认当前地图后未能返回主界面")
+                elif not self.main():
+                    # Closing the map can uncover a 巅峰赛速报 modal underneath that
+                    # Esc cannot dismiss; settle it onto SummitReady directly.
+                    self.require(
+                        self._settle_if_report(),
+                        "确认当前地图后未能返回主界面",
+                    )
         finally:
             travel.report("crown_world")
         with self.input_guard():
