@@ -270,6 +270,56 @@ def ability_matches(runtime, node):
     return float(cv2.matchTemplate(patch, image[y:y+h, x:x+w], cv2.TM_CCORR_NORMED).max()) > .78
 
 
+# Plan header text ROI stops before the vertical divider (x≈206) and dropdown
+# chevron "V" (x≈216..239) inside AreaAbilityPlanChangeButton ([21, 77, 220, 30])
+# so OCR never appends "V" to the selected plan name.
+PLAN_HEADER_TEXT_ROI = [21, 77, 175, 30]
+# Strip only whitespace and decorative bullet dots; keep hyphens/dashes because
+# OCR can confuse horizontal stroke "一" with "-" or "—".
+_PLAN_DECORATION_RE = re.compile(r"[\s·•・]+")
+_PLAN_EDGE_LOOKALIKES = (
+    frozenset("1Il|一-—_"),
+    frozenset("0Oo〇"),
+)
+
+
+def _normalize_plan_name(text):
+    """Strip whitespace and decorative bullet dots from an ability-plan label."""
+    return _PLAN_DECORATION_RE.sub("", text or "")
+
+
+def _single_char_ocr_submatch(a, b):
+    """True when one normalized plan name differs by a single alphanumeric/CJK edge char."""
+    if not a or not b or abs(len(a) - len(b)) != 1:
+        return False
+    shorter, longer = (a, b) if len(a) < len(b) else (b, a)
+    if len(shorter) < 2:
+        return False
+    if longer.startswith(shorter):
+        extra = longer[-1]
+    elif longer.endswith(shorter):
+        extra = longer[0]
+    else:
+        return False
+    return extra.isalnum()
+
+
+def _edge_lookalike_match(a, b):
+    """True when same-length labels share all chars except an OCR-confusable edge char."""
+    if not a or not b or len(a) != len(b) or len(a) < 2:
+        return False
+    pairs = []
+    if a[:-1] == b[:-1] and a[-1] != b[-1]:
+        pairs.append((a[-1], b[-1]))
+    if a[1:] == b[1:] and a[0] != b[0]:
+        pairs.append((a[0], b[0]))
+    return any(
+        ca in group and cb in group
+        for ca, cb in pairs
+        for group in _PLAN_EDGE_LOOKALIKES
+    )
+
+
 class Ability:
     def __init__(self, actions, label, icon, node, ability_id, mode):
         self.actions, self.rt = actions, actions.rt
@@ -277,6 +327,8 @@ class Ability:
         self.label, self.icon, self.node = label, icon, node
         self.ability_id, self.mode, self.slot = ability_id, mode, None
         self.plan_label = None
+        self._plan_names = None
+        self._plan_index = None
 
     def ability_plan(self):
         """Plan the player allows this feature to modify when the ability is missing."""
@@ -287,8 +339,7 @@ class Ability:
             return True
         if not self.ui.ability_page():
             raise NavigationError(f"未能进入能力配置，尚未开始{self.label}。")
-        ability = self.ui.feature(asset="IconAbilityFeature", threshold=.99,
-                                  method=cv2.TM_CCORR_NORMED)
+        ability = self.ui.ability_page_visible
         if not self.ui.wait_page(ability):
             raise NavigationError("未能确认能力配置页面，未更改能力轮盘。")
         frames = wait_wheel_settled(self.rt, check_page=ability)
@@ -382,20 +433,46 @@ class Ability:
     def plan_name(self, roi):
         return re.sub(r"\s+", "", self.ui.text(roi))
 
-    def plan_selected(self):
-        return bool(self.plan_label
-                    and self.plan_name(self.ui.roi("AreaAbilityPlanChangeButton")) == self.plan_label)
+    def _header_plan_name(self):
+        return self.plan_name(PLAN_HEADER_TEXT_ROI)
+
+    def plan_selected(self, *, strict=False):
+        if not self.plan_label:
+            return False
+        header_clean = _normalize_plan_name(self._header_plan_name())
+        if not header_clean:
+            return False
+        if not self._plan_names or self._plan_index is None:
+            return header_clean == _normalize_plan_name(self.plan_label)
+        cleaned = [_normalize_plan_name(name) for name in self._plan_names]
+        target = cleaned[self._plan_index]
+        others = [name for idx, name in enumerate(cleaned) if idx != self._plan_index]
+        if header_clean == target:
+            return True
+        if strict or header_clean in others:
+            return False
+        # Allow a single edge-character OCR drop (e.g. dropdown reading
+        # "自定义方案" while header reads "自定义方案二") only when it matches
+        # the target uniquely and cannot be a submatch or edge-char lookalike of
+        # either sibling plan.
+        return (
+            _single_char_ocr_submatch(header_clean, target)
+            and not any(
+                _single_char_ocr_submatch(header_clean, other)
+                or _edge_lookalike_match(header_clean, other)
+                for other in others
+            )
+        )
 
     def change_plan(self, plan):
         # Players can rename plans, so list position identifies the permitted
         # plan. Its name only confirms what the header shows afterwards.
-        if not self.ui.wait_page(asset="IconAbilityFeature"):
+        ability = self.ui.ability_page_visible
+        if not self.ui.wait_page(ability):
             raise NavigationError("未能确认能力配置页面，未更改能力轮盘。")
         header = self.ui.roi("AreaAbilityPlanChangeButton")
         entry = self.ui.roi(f"AreaAbilityPlan{plan}Button")
         entries = [self.ui.roi(f"AreaAbilityPlan{index}Button") for index in (1, 2, 3)]
-        ability = self.ui.feature(asset="IconAbilityFeature", threshold=.99,
-                                  method=cv2.TM_CCORR_NORMED)
         def plan_list_visible():
             names = [self.plan_name(roi) for roi in entries]
             self.rt.evidence.observe("ability_plan", requested=plan, roi=entry, names=names)
@@ -409,12 +486,17 @@ class Ability:
         if not open_plan_list():
             raise NavigationError("未能确认能力方案列表，未更改能力轮盘。")
         names = [self.plan_name(roi) for roi in entries]
-        if not names[plan-1] or names.count(names[plan-1]) > 1:
+        cleaned = [_normalize_plan_name(name) for name in names]
+        if not cleaned[plan-1] or cleaned.count(cleaned[plan-1]) > 1:
             # A shared name could not tell the permitted plan from another one.
             raise NavigationError("能力方案名称重复或无法读取，未更改能力轮盘，请先改用不同的名称。")
         self.plan_label = names[plan-1]
-        # The header toggles the list; the current entry's click is not needed.
-        target = header if self.plan_selected() else entry
+        self._plan_names = list(names)
+        self._plan_index = plan - 1
+        # Only skip clicking the dropdown entry on an exact header match; any
+        # fuzzy/OCR-dropped match clicks the target row explicitly (which both
+        # switches to the permitted plan and closes the dropdown).
+        target = header if self.plan_selected(strict=True) else entry
         def selected():
             return bool(ability() and self.plan_selected() and not self.plan_name(entry))
         if not self.ui.enter_page(lambda: self.rt.action("Click", target=target), selected,

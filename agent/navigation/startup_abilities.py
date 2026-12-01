@@ -288,7 +288,7 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
     ui = runtime.ui
     if not ui.ability_page():
         raise NavigationError("未能进入能力配置页面，尚未开启常驻能力。")
-    ability_feature = ui.feature(asset="IconAbilityFeature", threshold=0.99, method=cv2.TM_CCORR_NORMED)
+    ability_feature = ui.ability_page_visible
     if not ui.wait_page(ability_feature):
         raise NavigationError("未能确认能力配置页面，未更改能力轮盘。")
 

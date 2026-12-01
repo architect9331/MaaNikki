@@ -1838,46 +1838,91 @@ class GameUI:
         self.rt.log("未能进入奇想日历，请检查当前游戏页面。")
         return False
 
+    @staticmethod
+    def _wardrobe_tab_underline_bright(frame, x0, x1):
+        """Return True when the active tab's crisp bright bottom highlight line is lit."""
+        if frame is None:
+            return False
+        left = max(0, int(x0))
+        right = min(frame.shape[1], int(x1))
+        if right <= left:
+            return False
+        patch = frame[63:67, left:right]
+        if patch.size == 0:
+            return False
+        val = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)[..., 2]
+        return float((val >= 225).mean()) >= .45
+
+    def _wardrobe_ocr_tab_active(self, frame, active_node, inactive_node):
+        """Fallback active-tab check for custom wardrobe backgrounds via OCR + bright underline."""
+        if frame is None or not self.rt.hit("MaaNikki_Wardrobe_TextReady", image=frame):
+            return False
+        active_res = self.rt.recognize(active_node, image=frame)
+        active_box = getattr(active_res.best_result, "box", None) if active_res and active_res.hit else None
+        if active_box is None or len(active_box) != 4:
+            return False
+        active_cx = round(active_box[0] + active_box[2] / 2)
+        if not self._wardrobe_tab_underline_bright(frame, active_cx - 50, active_cx + 50):
+            return False
+        inactive_res = self.rt.recognize(inactive_node, image=frame)
+        inactive_box = getattr(inactive_res.best_result, "box", None) if inactive_res and inactive_res.hit else None
+        if inactive_box is None or len(inactive_box) != 4:
+            return False
+        inactive_cx = round(inactive_box[0] + inactive_box[2] / 2)
+        if self._wardrobe_tab_underline_bright(frame, inactive_cx - 50, inactive_cx + 50):
+            return False
+        return True
+
+    def wardrobe_page_visible(self):
+        """Confirm the Dress-Up (换装) tab is actively selected, not Ability Config or another UI."""
+        with self.rt.observe():
+            frame = self.rt.frame()
+            if frame is None:
+                return False
+            # Mean-subtracted correlation plus the active tab's bright white
+            # bottom highlight line rejects both non-wardrobe pages and warm
+            # sunset wardrobe backgrounds where unselected tabs are gold-tinted.
+            box = self.asset("IconWardrobeFeature", image=frame, threshold=.78,
+                             method=cv2.TM_CCOEFF_NORMED)
+            if box and self._wardrobe_tab_underline_bright(frame, box[0] + 8, box[0] + box[2] - 8):
+                return True
+            return self._wardrobe_ocr_tab_active(
+                frame, "MaaNikki_Wardrobe_DressTab", "MaaNikki_Wardrobe_AbilityTab"
+            )
+
+    def ability_page_visible(self):
+        """Confirm the Ability Config (能力配置) tab is actively selected."""
+        with self.rt.observe():
+            frame = self.rt.frame()
+            if frame is None:
+                return False
+            if self.asset("ButtonDungeonQuitOK", image=frame, threshold=.75,
+                          method=cv2.TM_CCOEFF_NORMED):
+                return False
+            # Unmasked TM_CCORR_NORMED >= 0.99 falsely matched unselected warm-lit
+            # 能力配置 tabs on the 换装 page and bright non-wardrobe headers; require
+            # mean-subtracted CCOEFF >= 0.78 plus the active tab's bright underline.
+            box = self.asset("IconAbilityFeature", image=frame, threshold=.78,
+                             method=cv2.TM_CCOEFF_NORMED)
+            if box and self._wardrobe_tab_underline_bright(frame, box[0] + 8, box[0] + box[2] - 8):
+                return True
+            return self._wardrobe_ocr_tab_active(
+                frame, "MaaNikki_Wardrobe_AbilityTab", "MaaNikki_Wardrobe_DressTab"
+            )
+
     def ability_page(self):
         # The centered top tab bar shifts right by half a tab pitch (+63px) when
-        # the fourth tab (大喵战斗) is not unlocked; the catalog ROIs span both
+        # the fourth tab (战斗配置) is not unlocked; the catalog ROIs span both
         # 3-tab and 4-tab positions while requiring the active-tab highlight.
-        wardrobe_icon = self.feature(asset="IconWardrobeFeature", threshold=.99,
-                                     method=cv2.TM_CCORR_NORMED)
-        def wardrobe():
-            # Header artwork changes with the wardrobe background. The paired
-            # tabs and Save Outfit label identify the same actionable page;
-            # their OCR ROIs are widened by the same half-pitch shift, while
-            # the active tab's gold bottom bar rules out Ability and Momo tabs.
-            if wardrobe_icon():
-                return True
-            if not self.rt.hit("MaaNikki_Wardrobe_TextReady"):
-                return False
-            frame = self.rt.frame()
-            result = self.rt.recognize("MaaNikki_Wardrobe_DressTab", image=frame)
-            box = getattr(result.best_result, "box", None) if result and result.hit else None
-            if frame is None or box is None or len(box) != 4:
-                return False
-            center = round(box[0] + box[2] / 2)
-            patch = frame[55:68, max(0, center - 55):min(frame.shape[1], center + 55)]
-            if patch.size == 0:
-                return False
-            selected = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV),
-                                   (10, 40, 150), (35, 220, 255))
-            return cv2.countNonZero(selected) / selected.size >= .45
-        ability_icon = self.feature(asset="IconAbilityFeature", threshold=.99,
-                                    method=cv2.TM_CCORR_NORMED)
-        def ability():
-            return bool(ability_icon()
-                        and not self.asset("ButtonDungeonQuitOK", threshold=.75,
-                                           method=cv2.TM_CCOEFF_NORMED))
-        if self.page_matches(ability) and self.wait_page(ability):
+        if self.page_matches(self.ability_page_visible) and self.wait_page(self.ability_page_visible):
             return True
         def open_wardrobe():
-            return self.main() and self.enter_page(lambda: self.rt.key("dress", 0), wardrobe,
+            return self.main() and self.enter_page(
+                lambda: self.rt.key("dress", 0), self.wardrobe_page_visible,
                 source="MaaNikki_MainDetected", recover=self.main)
-        if open_wardrobe() and self.enter_page(lambda: self.rt.key("ability_config", 0), ability,
-                                               source=wardrobe, recover=open_wardrobe):
+        if open_wardrobe() and self.enter_page(
+                lambda: self.rt.key("ability_config", 0), self.ability_page_visible,
+                source=self.wardrobe_page_visible, recover=open_wardrobe):
             return True
         self.rt.log("未能进入能力配置，请检查换装页面及「游戏键位」中的换装按键是否与游戏内一致；若仍是旧版界面，请先接取“变强吧大喵”任务。")
         return False
