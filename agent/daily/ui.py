@@ -324,6 +324,8 @@ class GameUI:
     # Confirmed parent relationships allow Esc without returning to the world.
     PAGE_PARENTS = {
         "MaaNikki_MenuReady": "MaaNikki_MainDetected",
+        "MaaNikki_HomeShop_ManageReady": "MaaNikki_MainDetected",
+        "MaaNikki_HomeShop_ShopReady": "MaaNikki_HomeShop_ManageReady",
         "MaaNikki_GameKeys_SettingsReady": "MaaNikki_MenuReady",
         "MaaNikki_Mailbox_PageReady": "MaaNikki_MenuReady",
         "MaaNikki_CompendiumReady": "MaaNikki_MenuReady",

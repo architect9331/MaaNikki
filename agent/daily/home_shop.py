@@ -30,6 +30,9 @@ MODAL_ITEM_NAME_ROI = [340, 322, 230, 44]
 MODAL_LIMIT_ROI = [710, 364, 185, 36]
 MODAL_QTY_ROI = [750, 266, 95, 36]
 MODAL_TOTAL_ROI = [760, 444, 150, 40]
+MODAL_MIN_BTN_BOX = [678, 271, 28, 28]
+MODAL_MINUS_BTN_BOX = [717, 271, 28, 28]
+MODAL_PLUS_BTN_BOX = [849, 271, 28, 28]
 MODAL_MAX_BTN_BOX = [886, 271, 28, 28]
 MODAL_CONFIRM_ROI = [520, 505, 240, 62]
 
@@ -352,12 +355,24 @@ class WeeklyHomeShop:
             return True
         return False
 
+    def _modal_open(self) -> bool:
+        with self.rt.observe():
+            return bool(
+                self.ui.page_matches("MaaNikki_HomeShop_BuyModalReady")
+                or self.rt.text(CONFIRM2_TITLE_ROI, r"兑换确认")
+            )
+
     def _close_modal_to_shop(self) -> None:
         for _ in range(3):
-            if self.rt.stopped or self.ui.page_matches("MaaNikki_HomeShop_ShopReady"):
+            if self.rt.stopped:
                 return
-            self.rt.back()
-            self.rt.pause(0.35)
+            with self.rt.observe(fresh=True):
+                if (
+                    not self._modal_open()
+                    and self.ui.page_matches("MaaNikki_HomeShop_ShopReady")
+                ):
+                    return
+            self.rt.key("menu", 0.35)
 
     def _dismiss_reward_to_shop(self) -> bool:
         deadline = time.monotonic() + 8.0
@@ -397,6 +412,18 @@ class WeeklyHomeShop:
                 and self.ui.page_matches("MaaNikki_HomeShop_ShopReady")
             )
 
+    def _read_modal_qty_cost(self, frame, unit_price: int) -> tuple[int, int | None]:
+        total_cost = _parse_int(self.ui.text(MODAL_TOTAL_ROI, image=frame))
+        qty = _parse_int(self.ui.text(MODAL_QTY_ROI, image=frame))
+        if (
+            total_cost is not None
+            and unit_price > 0
+            and total_cost % unit_price == 0
+            and total_cost > 0
+        ):
+            qty = total_cost // unit_price
+        return qty or 1, total_cost
+
     def _buy_item(self, name: str, box: list[int]) -> bool:
         spec = ITEM_SPECS[name]
         unit_price = spec["unit_price"]
@@ -428,14 +455,24 @@ class WeeklyHomeShop:
 
         limit_text = self.ui.text(MODAL_LIMIT_ROI, image=frame)
         ratio = _parse_ratio(limit_text)
-        remaining = ratio[0] if ratio is not None else 1
+        limit_known = ratio is not None
+        remaining = ratio[0] if limit_known else 1
         if remaining <= 0:
             self._close_modal_to_shop()
             self.confirm(name, "sold_out")
             self.rt.log(f"{self.LABEL}：{name}本周已售罄，跳过。", detail=True)
             return True
 
-        if remaining > 1:
+        balance = self._read_balance(frame)
+        desired = remaining if balance is None else min(remaining, balance // unit_price)
+        if desired <= 0:
+            self._close_modal_to_shop()
+            self.rt.log(
+                f"{self.LABEL}：万象星实不足（当前 {balance:,}，购买{name}至少需 {unit_price:,}），本次跳过。"
+            )
+            return True
+
+        if desired >= remaining and remaining > 1:
             if not self.ui.click_box(MODAL_MAX_BTN_BOX):
                 self._close_modal_to_shop()
                 return self.fail(f"未能点击{name}最大数量按钮")
@@ -444,9 +481,62 @@ class WeeklyHomeShop:
             if frame is None:
                 self._close_modal_to_shop()
                 return self.fail(f"调整{name}购买数量后未能读取画面")
+        elif 1 <= desired < remaining:
+            if desired > remaining // 2:
+                if not self.ui.click_box(MODAL_MAX_BTN_BOX):
+                    self._close_modal_to_shop()
+                    return self.fail(f"未能点击{name}最大数量按钮")
+                self.rt.pause(0.25)
+                for _ in range(remaining - desired):
+                    if not self.ui.click_box(MODAL_MINUS_BTN_BOX):
+                        self._close_modal_to_shop()
+                        return self.fail(f"未能减少{name}购买数量")
+                    self.rt.pause(0.15)
+            else:
+                cur_qty, _ = self._read_modal_qty_cost(frame, unit_price)
+                if cur_qty > desired:
+                    if not self.ui.click_box(MODAL_MIN_BTN_BOX):
+                        self._close_modal_to_shop()
+                        return self.fail(f"未能重置{name}购买数量")
+                    self.rt.pause(0.2)
+                    cur_qty = 1
+                for _ in range(max(0, desired - cur_qty)):
+                    if not self.ui.click_box(MODAL_PLUS_BTN_BOX):
+                        self._close_modal_to_shop()
+                        return self.fail(f"未能增加{name}购买数量")
+                    self.rt.pause(0.15)
+            self.rt.pause(0.25)
+            clicked_last = False
+            for _ in range(5):
+                frame = self.rt.capture()
+                if frame is None:
+                    self._close_modal_to_shop()
+                    return self.fail(f"调整{name}购买数量后未能读取画面")
+                cur_qty, cur_cost = self._read_modal_qty_cost(frame, unit_price)
+                cur_bal = self._read_balance(frame)
+                over_budget = cur_bal is not None and cur_cost is not None and cur_cost > cur_bal
+                clicked_last = False
+                if over_budget or cur_qty > desired:
+                    if cur_qty <= 1:
+                        break
+                    if not self.ui.click_box(MODAL_MINUS_BTN_BOX):
+                        break
+                    clicked_last = True
+                    self.rt.pause(0.2)
+                elif cur_qty < desired and not over_budget:
+                    if not self.ui.click_box(MODAL_PLUS_BTN_BOX):
+                        break
+                    clicked_last = True
+                    self.rt.pause(0.2)
+                else:
+                    break
+            if clicked_last:
+                frame = self.rt.capture()
+                if frame is None:
+                    self._close_modal_to_shop()
+                    return self.fail(f"调整{name}购买数量后未能读取画面")
 
-        qty = _parse_int(self.ui.text(MODAL_QTY_ROI, image=frame)) or 1
-        total_cost = _parse_int(self.ui.text(MODAL_TOTAL_ROI, image=frame))
+        qty, total_cost = self._read_modal_qty_cost(frame, unit_price)
         balance = self._read_balance(frame)
         if balance is not None and total_cost is not None and total_cost > balance:
             self._close_modal_to_shop()
@@ -507,16 +597,18 @@ class WeeklyHomeShop:
             return self.fail(f"{name}购买后未能确认领取奖励并返回园宝小铺")
 
         gained_units = qty * spec["pack_size"]
-        if qty >= remaining:
-            self.confirm(name, "purchased")
-        else:
-            self.rt.log(
-                f"{self.LABEL}：已购买 {name}×{gained_units}（万象星实不足，本周仍剩 {remaining - qty} 份未购）。"
-            )
         self.purchased_items[name] = self.purchased_items.get(name, 0) + gained_units
         self.purchased_summary.append(f"{name}×{gained_units}")
         cost_note = f"（消耗 {total_cost:,} 万象星实）" if total_cost else ""
-        self.rt.log(f"{self.LABEL}：已购买 {name}×{gained_units}{cost_note}。")
+        if limit_known and qty >= remaining:
+            self.confirm(name, "purchased")
+            self.rt.log(f"{self.LABEL}：已购买 {name}×{gained_units}{cost_note}。")
+        elif limit_known:
+            self.rt.log(
+                f"{self.LABEL}：已购买 {name}×{gained_units}{cost_note}（万象星实不足，本周仍剩 {remaining - qty} 份未购）。"
+            )
+        else:
+            self.rt.log(f"{self.LABEL}：已购买 {name}×{gained_units}{cost_note}（未读到本周限购上限，暂不标记本周完成）。")
         return True
 
     def scan(self) -> bool:
@@ -564,6 +656,7 @@ class WeeklyHomeShop:
 
     def run(self) -> bool:
         completed = False
+        shop_opened = False
         try:
             if not self.selected:
                 self.rt.log(f"{self.LABEL}：未勾选任何购买项目，跳过。")
@@ -573,6 +666,7 @@ class WeeklyHomeShop:
                 completed = True
             else:
                 if self.open_shop():
+                    shop_opened = True
                     completed = self.scan()
                 else:
                     reason = (
@@ -583,6 +677,12 @@ class WeeklyHomeShop:
                     completed = self.fail(reason)
         finally:
             if not self.rt.stopped:
+                if shop_opened:
+                    if self._modal_open():
+                        self._close_modal_to_shop()
+                    # Fast verified parent unwind (园宝小铺 -> 家园经营 -> 主界面)
+                    # avoids ui.main()'s per-layer unknown-modal OCR bottleneck.
+                    self.ui.back_to("MaaNikki_MainDetected")
                 _, ok = self.rt.finish(self.ENTRY)
                 if not ok:
                     self.fail("未能返回后续任务需要的页面")
