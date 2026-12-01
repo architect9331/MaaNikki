@@ -92,7 +92,7 @@ class Crown(Runtime):
             options["roi"] = self.ui.roi("AreaPickup")
             options["scale"] = 2/3
         elif name == "ButtonMiraCrownRank":
-            options["gray"] = (50, 255)
+            options.update(roi=[280, 0, 720, 70], threshold=.8, method=cv2.TM_CCOEFF_NORMED)
         elif name == "ButtonMiraCrownSkipAll":
             options.update(threshold=.8, color=([20, 20, 180], [30, 100, 255]))
         elif name in ("ButtonMiraCrownShop", "ButtonMiraCrownAward"):
@@ -364,12 +364,10 @@ class Crown(Runtime):
                 and self.ui.wait_page("MaaNikki_Crown_SummitArrivalReady")):
             return self.settle_summit_entry()
         def enter_summit():
-            # The current Match page has three portals; its old entrance
-            # coordinates are no longer a Summit entrance. Use the Summit tab.
+            # Regional Match pages share the top tab bar whose tab count grows
+            # with unlocked regions (e.g. 2/3/4 tabs across 1.0/2.0/3.0), so
+            # locate the unselected Summit crown tab dynamically across the bar.
             if self.hit("MaaNikki_Crown_MatchTitle"):
-                # The tab's selected and unselected glyphs differ. Its fixed
-                # hit area is safe once the Match page title is confirmed;
-                # enter_page still requires the Summit arrival feature.
                 return self.click_template("MaaNikki_Crown_SummitTab", attempts=1,
                                            wait_seconds=0, verify=False)
             return self.area_click("AreaMiraCrownEntrance")

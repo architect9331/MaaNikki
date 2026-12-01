@@ -30,14 +30,16 @@
     }
   },
   "MaaNikki_Crown_SummitTab": {
-    "recognition": "And",
-    "all_of": ["MaaNikki_Crown_MatchTitle"],
+    "recognition": "TemplateMatch",
+    "roi": [280, 0, 720, 70],
+    "template": "game/ui/buttonmiracrownrank.png",
+    "method": 5,
+    "threshold": 0.8,
     "action": "Custom",
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "source": "MaaNikki_Crown_MatchTitle",
-      "ready": "MaaNikki_Crown_SummitArrivalReady",
-      "target": [736, 9, 50, 50]
+      "ready": "MaaNikki_Crown_SummitArrivalReady"
     }
   },
   "MaaNikki_Crown_ReportClaim": {
