@@ -329,7 +329,10 @@ class FiveStarInventory(BlessingLocker):
         """Leave recognised operation pages without submitting more materials."""
         upgrade = UpgradeUI(self)
         if self.rt.hit(RESULT):
-            if not upgrade.dismiss_result(attempts=3):
+            if not upgrade.dismiss_result(attempts=3, allow_list=True):
+                return False
+        if upgrade.in_zhencai_subpage():
+            if not upgrade.leave_zhencai(attempts=3, allow_list=True):
                 return False
         if upgrade.upgrade_ready():
             return self.rt.ui.enter_page(
