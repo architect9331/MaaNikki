@@ -134,6 +134,28 @@
             255
           ],
           "threshold": 0.85
+        },
+        {
+          "roi": [
+            18,
+            12,
+            50,
+            46
+          ],
+          "template": "nikki/common/main_pearpal_icon.png",
+          "color": [
+            [
+              16,
+              80,
+              170
+            ],
+            [
+              36,
+              255,
+              255
+            ]
+          ],
+          "threshold": 0.72
         }
       ]
     },

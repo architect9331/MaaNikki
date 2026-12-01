@@ -1573,33 +1573,59 @@ class Executors(Runtime):
             return False
 
         mouse_interact = self.game_keys.get("interact").kind == "mouse"
+
+        def stand_up():
+            # Confirm the chat drawer is fully closed before pressing interact,
+            # otherwise the keystroke is typed into the chat editor and Nikki stays seated.
+            if not self.main() or self.hit("MaaNikki_Daily_GroupChat"):
+                return False
+            with (self.foreground_task("鼠标绑定起身交互") if mouse_interact else nullcontext()):
+                for attempt in range(2):
+                    prompt = self.text(INTERACTION_ROI, r"起身|坐下")
+                    if "起身" not in prompt:
+                        if "坐下" in prompt:
+                            return True
+                        if attempt > 0 or not self.ui.wait_text(r"起身", INTERACTION_ROI, attempts=3):
+                            return not self.text(INTERACTION_ROI, r"起身")
+                    if not self.key("interact", .5):
+                        return False
+                    if self.ui.wait_page(lambda: not self.text(INTERACTION_ROI, r"起身"), seconds=2.5):
+                        return True
+            return not self.text(INTERACTION_ROI, r"起身")
+
         with (self.foreground_task("鼠标绑定坐下交互") if mouse_interact else nullcontext()):
             # Gathering chat only appears while seated; never open chat standing.
             if not sit_on_couch():
                 return False
-        if not self.ui.enter_page(lambda: self.key("chat", 0), "MaaNikki_Daily_GroupChat",
-                                  source="MaaNikki_MainDetected", recover=sit_on_couch):
-            return False
-        # An unread message opens its own conversation first while the party
-        # channel entry stays visible, so the entry must be clicked. Wait for
-        # the panel to finish sliding in so the click lands on the entry.
-        def party_ready():
-            return self.ui.wait_page("MaaNikki_Daily_GroupChat", stable=True)
-        if not (party_ready() and self.click_template("MaaNikki_Daily_GroupChat", attempts=1)
-                and party_ready()):
-            self.log("未能切换到聚会频道，本次不发言。")
-            self.main()
-            return False
-        raw_chat = self.setting(mode).get("chat_text")
-        content = (str(raw_chat).strip() if raw_chat is not None else "")[:40] or "1"
-        # Selecting the channel removes editor focus. Refocus inside the text
-        # field, clear of the emoji and Send buttons, in the 1280x720 frame.
-        if (not content or not self.action("Click", target=[500, 680])
-                or not self.pause(.3) or not self.input_text(content)):
-            return False
-        with (self.foreground_task("鼠标绑定起身交互") if mouse_interact else nullcontext()):
+        sent = False
+        try:
+            if not self.ui.enter_page(lambda: self.key("chat", 0), "MaaNikki_Daily_GroupChat",
+                                      source="MaaNikki_MainDetected", recover=sit_on_couch):
+                return False
+            # An unread message opens its own conversation first while the party
+            # channel entry stays visible, so the entry must be clicked. Wait for
+            # the panel to finish sliding in so the click lands on the entry.
+            def party_ready():
+                return self.ui.wait_page("MaaNikki_Daily_GroupChat", stable=True)
+            if not (party_ready() and self.click_template("MaaNikki_Daily_GroupChat", attempts=1)
+                    and party_ready()):
+                self.log("未能切换到聚会频道，本次不发言。")
+                return False
+            raw_chat = self.setting(mode).get("chat_text")
+            content = (str(raw_chat).strip() if raw_chat is not None else "")[:40] or "1"
+            # Selecting the channel removes editor focus. Refocus inside the text
+            # field, clear of the emoji and Send buttons, in the 1280x720 frame.
+            if (not content or not self.action("Click", target=[500, 680])
+                    or not self.pause(.3) or not self.input_text(content)):
+                return False
             # Chat opening is rebindable; the text editor's Send is always Enter.
-            return self.key(13, .5) and self.main() and self.key("interact", .5)
+            if not self.key(13, .5):
+                return False
+            sent = True
+            return stand_up()
+        finally:
+            if not sent and not self.stopped:
+                stand_up()
 
     def animal(self, card, times=None):
         if times is None:
