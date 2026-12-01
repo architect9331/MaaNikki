@@ -95,12 +95,22 @@ class MonthlyExchange(ShopWorkflow):
             if image is None:
                 return False
             # Safety guard: confirm we are still on 静谧水滴兑换 before touching any crystal card.
+            # Retry once via wait_page when a focus restore or reward-fade frame briefly misses.
             quiet_ok = self.rt.recognize("MaaNikki_Shop_QuietReady", image=image)
             if not quiet_ok or not quiet_ok.hit:
-                return self.fail("未能确认处于静谧水滴兑换页签")
+                if not self.ui.wait_page("MaaNikki_Shop_QuietReady", seconds=3):
+                    return self.fail("未能确认处于静谧水滴兑换页签")
+                image = self.rt.capture()
+                if image is None:
+                    return False
+                quiet_ok = self.rt.recognize("MaaNikki_Shop_QuietReady", image=image)
+                if not quiet_ok or not quiet_ok.hit:
+                    return self.fail("未能确认处于静谧水滴兑换页签")
             result = self.rt.recognize("MaaNikki_Daily_OCR", {
                 "roi": self.LIST_ROI, "expected": "^"+name+"$"}, image=image)
-            if not result or not result.hit:
+            if result is None or not self.rt.image_current(image):
+                return False
+            if not result.hit:
                 self.confirm(name, "already_exchanged")
                 self.rt.log(f"{self.LABEL}：{name}本月已兑换，跳过。", detail=True)
                 continue
