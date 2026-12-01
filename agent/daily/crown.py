@@ -13,6 +13,30 @@ from adventure_report import try_record_adventure_entry
 
 SUMMIT_STAGE_LABEL_ROI = [220, 220, 960, 220]
 SUMMIT_FIRST_DOOR_ROI = [310, 390, 110, 120]
+CONTINUE_PROMPT_ROI = [1020, 650, 260, 70]
+
+# Verified on 1280x720 晶石兑换 modal captures.
+SHOP_BALANCE_ROI = [1130, 10, 140, 45]
+SHOP_MODAL_TITLE_ROI = [580, 125, 120, 48]
+SHOP_MODAL_UNIT_ROI = [510, 450, 110, 38]
+SHOP_MODAL_LIMIT_ROI = [700, 365, 195, 38]
+SHOP_MODAL_QTY_ROI = [750, 266, 95, 36]
+SHOP_MODAL_TOTAL_ROI = [765, 446, 150, 42]
+SHOP_MODAL_MIN_BOX = [678, 271, 28, 28]
+SHOP_MODAL_MINUS_BOX = [717, 271, 28, 28]
+SHOP_MODAL_PLUS_BOX = [849, 271, 28, 28]
+
+
+def _parse_int(text):
+    match = re.search(r"\d+", (text or "").replace(",", "").replace("，", ""))
+    return int(match.group(0)) if match else None
+
+
+def _parse_ratio(text):
+    match = re.search(r"(\d+)\s*[/／]\s*(\d+)", text or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
 
 
 def count_stage_stars(frame, label_box):
@@ -155,13 +179,23 @@ class Crown(Runtime):
             return False
         return bool(self.ui.wait_page(lambda: not self.score_detail_exit_box(), seconds=5, allow_reward=True))
 
+    def continue_prompt_visible(self):
+        """Detect the bottom-right 'F / 左键 空白区域继续' prompt on v3.0 result screens."""
+        with self.observe():
+            if self.hit("MaaNikki_MainDetected") or self.dialogue_visible():
+                return False
+            return bool(
+                self.asset("IconClickSkip")
+                or self.text(CONTINUE_PROMPT_ROI, r"空白区域继续|点击.*继续|轻触.*继续")
+            )
+
     def reward_popup(self):
         def visible():
             with self.observe():
                 return bool(
                     self.score_detail_exit_box()
                     or self.hit("MaaNikki_RewardOverlayReady")
-                    or self.asset("IconClickSkip")
+                    or self.continue_prompt_visible()
                 )
 
         if not self.ui.wait_page(visible, seconds=3, allow_reward=True):
@@ -175,8 +209,28 @@ class Crown(Runtime):
             # A challenge reward returns to arena dialogue, while an entry
             # reward returns to the lobby. Confirm dismissal, not its parent.
             return self.ui.dismiss_reward(include_title=True) is True
-        return bool(self.pause(1) and self.key("skip", 0)
-                    and self.ui.wait_page(lambda: not visible(), allow_reward=True))
+        if not self.pause(1):
+            return False
+        for attempt in range(4):
+            if self.stopped:
+                return False
+            if self.score_detail_exit_box():
+                if not self.dismiss_score_detail():
+                    return False
+                if not self.ui.wait_page(visible, seconds=2, allow_reward=True):
+                    return True
+                continue
+            if self.hit("MaaNikki_RewardOverlayReady"):
+                return self.ui.dismiss_reward(include_title=True) is True
+            # Alternate skip key with blank-area click so rebound interact keys still dismiss.
+            if attempt % 2 == 1:
+                if not self.action("Click", target=[640, 660]):
+                    return False
+            elif not self.key("skip", 0):
+                return False
+            if self.ui.wait_page(lambda: not visible(), seconds=2.5, allow_reward=True):
+                return True
+        return False
 
     def challenge_transition(self, *, result_dismissed=False):
         """Follow arena rewards and dialogue until a positive next-state signal."""
@@ -222,7 +276,9 @@ class Crown(Runtime):
         while not self.stopped and time.monotonic() < deadline:
             with self.observe(fresh=True):
                 score_detail = bool(self.score_detail_exit_box())
-                reward = score_detail or bool(self.hit("MaaNikki_RewardOverlayReady") or self.asset("IconClickSkip"))
+                reward = score_detail or bool(
+                    self.hit("MaaNikki_RewardOverlayReady") or self.continue_prompt_visible()
+                )
                 choice = None if reward else option_box("继续挑战|开始挑战")
                 dialogue = not (reward or choice) and self.dialogue_visible()
                 confirm_box = (leave_confirm_box()
@@ -271,7 +327,7 @@ class Crown(Runtime):
                 if not self.pause(.4):
                     break
                 with self.observe(fresh=True):
-                    if self.hit("MaaNikki_RewardOverlayReady") or self.asset("IconClickSkip"):
+                    if self.hit("MaaNikki_RewardOverlayReady") or self.continue_prompt_visible():
                         continue
                     recheck_choice = option_box("继续挑战|开始挑战")
                     recheck_leave = (None if (recheck_choice or self.dialogue_visible())
@@ -515,7 +571,7 @@ class Crown(Runtime):
                 self.wait_asset("ButtonMiraCrownSkipAll", attempts=1, click=True)
                 if self.hit("MaaNikki_RewardOverlayReady"):
                     break
-                if self.asset("IconClickSkip"):
+                if self.continue_prompt_visible():
                     self.key("interact", 0)
                     dismissed_skip = True
                     break
@@ -565,6 +621,168 @@ class Crown(Runtime):
             self.diagnostic("crown_awards", "嘉奖列表领取超时")
             raise RuntimeError("等待嘉奖领取完成超时")
 
+    def _close_shop_modal(self):
+        for _ in range(3):
+            if self.stopped:
+                return
+            with self.observe(fresh=True):
+                if not self.text(SHOP_MODAL_TITLE_ROI, r"^兑换$") and not self.asset("ButtonMiraCrownShopMax"):
+                    return
+            self.key("menu", 0.35)
+
+    def _read_shop_modal(self, frame=None):
+        image = self.capture() if frame is None else frame
+        if image is None:
+            return None
+        balance = _parse_int(self.text(SHOP_BALANCE_ROI, image=image))
+        unit_price = _parse_int(self.text(SHOP_MODAL_UNIT_ROI, image=image))
+        limit_ratio = _parse_ratio(self.text(SHOP_MODAL_LIMIT_ROI, image=image))
+        total_cost = _parse_int(self.text(SHOP_MODAL_TOTAL_ROI, image=image))
+        qty = _parse_int(self.text(SHOP_MODAL_QTY_ROI, image=image))
+        if (
+            total_cost is not None
+            and unit_price is not None
+            and unit_price > 0
+            and total_cost > 0
+            and total_cost % unit_price == 0
+        ):
+            qty = total_cost // unit_price
+        return {
+            "frame": image,
+            "balance": balance,
+            "unit_price": unit_price,
+            "remaining": limit_ratio[0] if limit_ratio is not None else None,
+            "total_cost": total_cost,
+            "qty": qty,
+        }
+
+    def _adjust_shop_qty(self, desired, *, remaining=None):
+        """Adjust exchange modal quantity to `desired` with bounded clicks and live verification."""
+        if remaining is not None and desired > remaining // 2 and remaining - desired <= 30:
+            self.require(self.wait_asset("ButtonMiraCrownShopMax", click=True), "未找到最大数量按钮")
+            self.pause(0.25)
+            for _ in range(remaining - desired):
+                if self.stopped or not self.action("Click", target=SHOP_MODAL_MINUS_BOX):
+                    break
+                self.pause(0.15)
+        else:
+            info = self._read_shop_modal()
+            cur_qty = (info["qty"] or 1) if info else 1
+            if cur_qty > desired:
+                if not self.action("Click", target=SHOP_MODAL_MIN_BOX):
+                    return
+                self.pause(0.2)
+                cur_qty = 1
+            for _ in range(min(30, max(0, desired - cur_qty))):
+                if self.stopped or not self.action("Click", target=SHOP_MODAL_PLUS_BOX):
+                    break
+                self.pause(0.15)
+        self.pause(0.25)
+        for _ in range(5):
+            check = self._read_shop_modal()
+            if check is None or self.stopped:
+                return
+            c_bal, c_cost, c_qty = check["balance"], check["total_cost"], check["qty"]
+            over_budget = c_bal is not None and c_cost is not None and c_cost > c_bal
+            if over_budget or (c_qty is not None and c_qty > desired):
+                if c_qty is not None and c_qty <= 1:
+                    return
+                if not self.action("Click", target=SHOP_MODAL_MINUS_BOX):
+                    return
+                self.pause(0.2)
+            elif c_qty is not None and c_qty < desired and not over_budget:
+                if not self.action("Click", target=SHOP_MODAL_PLUS_BOX):
+                    return
+                self.pause(0.2)
+            else:
+                return
+
+    def _exchange_shop_item(self, target):
+        self.require(self.ui.find(roi=self.ui.roi("AreaMiraCrownShopItemList"),
+                                  pattern=rf"^{re.escape(target)}(?:\s*[xX×]\s*\d+)?$",
+                                  scroll=False), f"未找到“{target}”的兑换按钮")
+        if not self.wait_asset("ButtonMiraCrownShopMax"):
+            self._close_shop_modal()
+            self.log(f"“{target}”当前无法继续兑换，跳过。")
+            return
+        info = self._read_shop_modal()
+        if info is None:
+            self._close_shop_modal()
+            return
+        balance = info["balance"]
+        unit_price = info["unit_price"]
+        remaining = info["remaining"]
+        if remaining is not None and remaining <= 0:
+            self._close_shop_modal()
+            self.log(f"“{target}”本期已兑完，跳过。")
+            return
+        max_affordable = None
+        if balance is not None and unit_price is not None and unit_price > 0:
+            max_affordable = balance // unit_price
+            if max_affordable <= 0:
+                self._close_shop_modal()
+                self.log(f"“{target}”所需晶石不足（当前 {balance}，单价 {unit_price}），跳过。")
+                return
+        desired = (
+            min(remaining, max_affordable)
+            if (remaining is not None and max_affordable is not None)
+            else remaining
+        )
+        if desired is None or (remaining is not None and desired >= remaining):
+            # Either affordable covers the full limit, or limit/price OCR missed:
+            # jump to Max once, then inspect actual max qty and adjust down if over budget.
+            self.require(self.wait_asset("ButtonMiraCrownShopMax", click=True), "未找到最大数量按钮")
+            self.pause(0.3)
+            after_max = self._read_shop_modal()
+            if after_max is not None:
+                a_bal = after_max["balance"]
+                a_unit = after_max["unit_price"] or unit_price
+                a_cost = after_max["total_cost"]
+                a_qty = after_max["qty"]
+                if (
+                    a_bal is not None
+                    and a_cost is not None
+                    and a_cost > a_bal
+                    and a_unit is not None
+                    and a_unit > 0
+                ):
+                    affordable = a_bal // a_unit
+                    if affordable <= 0:
+                        self._close_shop_modal()
+                        self.log(f"“{target}”所需晶石不足（当前 {a_bal}，单价 {a_unit}），跳过。")
+                        return
+                    desired = min(a_qty, affordable) if a_qty is not None else affordable
+                    self._adjust_shop_qty(desired, remaining=a_qty)
+        elif desired >= 1:
+            self._adjust_shop_qty(desired, remaining=remaining)
+
+        final = self._read_shop_modal()
+        if final is None or self.stopped:
+            self._close_shop_modal()
+            return
+        if (
+            final["balance"] is not None
+            and final["total_cost"] is not None
+            and final["total_cost"] > final["balance"]
+        ):
+            self._close_shop_modal()
+            self.log(
+                f"“{target}”晶石不足（当前 {final['balance']}，合计需 {final['total_cost']}），跳过。"
+            )
+            return
+        if desired is not None and final["qty"] is not None and final["qty"] > desired:
+            self._close_shop_modal()
+            self.log(f"“{target}”兑换数量核对异常（期望 {desired}，实际 {final['qty']}），跳过。")
+            return
+        self.require(self.wait_asset("ButtonMiraCrownShopConfirm", click=True), "未找到兑换确认按钮")
+        if self.reward_popup():
+            qty_note = f"×{final['qty']}" if final["qty"] else ""
+            self.log(f"已兑换“{target}”{qty_note}。")
+        else:
+            self.log(f"“{target}”未确认兑换结果，已关闭弹窗并跳过。", detail=True)
+        self._close_shop_modal()
+        self.pause(.5)
+
     def rewards(self, account):
         self.require(self.open_summit(), "未能进入巅峰赛")
         award = self.ui.feature(text="赛事嘉奖|献予胜者的嘉奖", roi=[0, 0, 1280, 230])
@@ -589,17 +807,7 @@ class Crown(Runtime):
         for target in dict.fromkeys(targets):
             if self.stopped:
                 return
-            self.require(self.ui.find(roi=self.ui.roi("AreaMiraCrownShopItemList"),
-                                      pattern=rf"^{re.escape(target)}(?:\s*[xX×]\s*\d+)?$",
-                                      scroll=False), f"未找到“{target}”的兑换按钮")
-            if not self.wait_asset("ButtonMiraCrownShopMax"):
-                self.log(f"“{target}”当前无法继续兑换，跳过。")
-                continue
-            self.require(self.wait_asset("ButtonMiraCrownShopMax", click=True), "未找到最大数量按钮")
-            self.require(self.wait_asset("ButtonMiraCrownShopConfirm", click=True), "未找到兑换确认按钮")
-            self.reward_popup()
-            self.log(f"已兑换“{target}”。")
-            self.pause(.5)
+            self._exchange_shop_item(target)
 
     def target_stars(self):
         raw = parameters(self.context, "MaaNikki_Crown_TargetStars").get("value")
