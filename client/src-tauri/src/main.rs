@@ -4,6 +4,44 @@
 #[cfg(target_os = "windows")]
 mod webview2;
 
+#[cfg(target_os = "windows")]
+fn quote_windows_argument(argument: &str) -> String {
+    let mut encoded = String::from("\"");
+    let mut backslashes = 0;
+    for character in argument.chars() {
+        if character == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        let escaped = if character == '"' {
+            backslashes * 2 + 1
+        } else {
+            backslashes
+        };
+        encoded.extend(std::iter::repeat_n('\\', escaped));
+        encoded.push(character);
+        backslashes = 0;
+    }
+    encoded.extend(std::iter::repeat_n('\\', backslashes * 2));
+    encoded.push('"');
+    encoded
+}
+
+#[cfg(target_os = "windows")]
+fn elevation_parameters(cli: &mxu_lib::commands::system::Cli) -> Option<String> {
+    let mut arguments = Vec::new();
+    if cli.autostart {
+        arguments.push("--autostart".to_string());
+    }
+    if let Some(instance) = &cli.instance {
+        arguments.push(quote_windows_argument(&format!("--instance={instance}")));
+    }
+    if cli.quit_after_run {
+        arguments.push("--quit-after-run".to_string());
+    }
+    (!arguments.is_empty()).then(|| arguments.join(" "))
+}
+
 fn main() {
     #[cfg(target_os = "windows")]
     if let Some(code) = mxu_lib::mouse_guard::maybe_run_cli() {
@@ -61,9 +99,11 @@ fn main() {
             use winsafe::co::{SEE_MASK, SW};
             use winsafe::{ShellExecuteEx, SHELLEXECUTEINFO};
 
+            let parameters = elevation_parameters(_cli);
             let result = ShellExecuteEx(&SHELLEXECUTEINFO {
                 file: &exe_path.to_string_lossy(),
                 verb: Option::from("runas"),
+                parameters: parameters.as_deref(),
                 show: SW::SHOWNORMAL,
                 mask: SEE_MASK::NOASYNC | SEE_MASK::FLAG_NO_UI,
                 ..Default::default()
