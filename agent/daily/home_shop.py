@@ -245,19 +245,83 @@ class WeeklyHomeShop:
         text = self.ui.text(STAR_SEED_BALANCE_ROI, image=frame)
         return _parse_int(text)
 
-    def _find_item_card(self, name: str):
+    def _reward_visible(self, image=None) -> bool:
+        r1 = self.rt.recognize("MaaNikki_HomeShop_RewardReady", image=image)
+        if r1 and r1.hit:
+            return True
+        r2 = self.rt.recognize("MaaNikki_RewardOverlayReady", image=image)
+        return bool(r2 and r2.hit)
+
+    def _find_item_card(self, name: str, *, wait_seconds: float = 2.0):
+        """Locate an item card on the settled 园宝严选 list.
+
+        Returns `(status, box, frame)` where status is `"found"`, `"not_found"`,
+        or `"aborted"`. Requires multiple clean ShopReady + 能力道具 misses
+        across `wait_seconds` before reporting `"not_found"` so post-purchase
+        re-sorting or focus transitions never hide an available card.
+        """
         expected = ITEM_SPECS[name]["ocr_expected"]
-        frame = self.rt.capture()
-        if frame is None:
-            return None, None
-        result = self.rt.recognize(
-            "MaaNikki_Daily_OCR",
-            {"roi": LIST_ROI, "expected": expected},
-            image=frame,
-        )
-        if result and result.hit:
-            return list(result.box), frame
-        return None, frame
+        deadline = time.monotonic() + max(0.0, wait_seconds)
+        clean_misses = 0
+        focus_retries = 0
+        extra_checked = False
+        last_frame = None
+        while not self.rt.stopped:
+            frame = self.rt.capture()
+            if frame is None:
+                return "aborted", None, None
+            shop_ok = self.rt.recognize("MaaNikki_HomeShop_ShopReady", image=frame)
+            if shop_ok is None or not self.rt.image_current(frame):
+                if self.rt.stopped or focus_retries >= 2:
+                    return "aborted", None, None
+                focus_retries += 1
+                clean_misses = 0
+                deadline = max(deadline, time.monotonic() + 1.0)
+                continue
+            if not shop_ok.hit or self._reward_visible(image=frame):
+                clean_misses = 0
+                if time.monotonic() >= deadline:
+                    return "aborted", None, None
+                if not self.rt.pause(0.25):
+                    return "aborted", None, None
+                continue
+            result = self.rt.recognize(
+                "MaaNikki_Daily_OCR",
+                {"roi": LIST_ROI, "expected": expected},
+                image=frame,
+            )
+            if result is None or not self.rt.image_current(frame):
+                if self.rt.stopped or focus_retries >= 2:
+                    return "aborted", None, None
+                focus_retries += 1
+                clean_misses = 0
+                deadline = max(deadline, time.monotonic() + 1.0)
+                continue
+            if result.hit:
+                return "found", list(result.box), frame
+            section_ok = bool(self.rt.text(ABILITY_SECTION_ROI, r"能力道具", image=frame))
+            if not self.rt.image_current(frame):
+                if self.rt.stopped or focus_retries >= 2:
+                    return "aborted", None, None
+                focus_retries += 1
+                clean_misses = 0
+                deadline = max(deadline, time.monotonic() + 1.0)
+                continue
+            if section_ok:
+                clean_misses += 1
+                last_frame = frame
+            else:
+                clean_misses = 0
+            if time.monotonic() >= deadline:
+                if clean_misses >= 2:
+                    return "not_found", None, last_frame
+                if clean_misses == 1 and not extra_checked:
+                    extra_checked = True
+                else:
+                    return "aborted", None, None
+            if not self.rt.pause(0.25):
+                return "aborted", None, None
+        return "aborted", None, None
 
     def _card_overlay_roi(self, box: list[int]) -> list[int]:
         bx, by, bw, _ = box
@@ -297,20 +361,41 @@ class WeeklyHomeShop:
 
     def _dismiss_reward_to_shop(self) -> bool:
         deadline = time.monotonic() + 8.0
+        clear_frames = 0
         while not self.rt.stopped and time.monotonic() < deadline:
-            with self.rt.observe():
-                if self.ui.page_matches("MaaNikki_HomeShop_ShopReady"):
-                    return True
-                reward = (
-                    self.rt.hit("MaaNikki_HomeShop_RewardReady")
-                    or self.rt.hit("MaaNikki_RewardOverlayReady")
-                )
+            with self.rt.observe(fresh=True):
+                reward = self._reward_visible()
+                shop_ready = (not reward) and self.ui.page_matches("MaaNikki_HomeShop_ShopReady")
             if reward:
+                clear_frames = 0
                 self.rt.action("Click", target=[640, 620])
                 self.rt.pause(0.45)
-            else:
+            elif shop_ready:
+                clear_frames += 1
+                if clear_frames >= 2:
+                    # Wait for post-purchase card re-sorting to settle before
+                    # scanning the next item; tolerate minor background motion.
+                    remaining = min(2.0, max(0.4, deadline - time.monotonic()))
+                    self.ui.stable(0.98, seconds=remaining, roi=LIST_ROI)
+                    with self.rt.observe(fresh=True):
+                        if (
+                            not self._reward_visible()
+                            and self.ui.page_matches("MaaNikki_HomeShop_ShopReady")
+                        ):
+                            return True
+                    clear_frames = 0
+                    continue
                 self.rt.pause(0.25)
-        return self.ui.page_matches("MaaNikki_HomeShop_ShopReady")
+            else:
+                clear_frames = 0
+                self.rt.pause(0.25)
+        if self.rt.stopped:
+            return False
+        with self.rt.observe(fresh=True):
+            return bool(
+                not self._reward_visible()
+                and self.ui.page_matches("MaaNikki_HomeShop_ShopReady")
+            )
 
     def _buy_item(self, name: str, box: list[int]) -> bool:
         spec = ITEM_SPECS[name]
@@ -413,11 +498,7 @@ class WeeklyHomeShop:
                     return False
                 settled = self._dismiss_reward_to_shop()
                 break
-            reward = (
-                self.rt.recognize("MaaNikki_HomeShop_RewardReady", image=cur)
-                or self.rt.recognize("MaaNikki_RewardOverlayReady", image=cur)
-            )
-            if reward and reward.hit:
+            if self._reward_visible(image=cur):
                 settled = self._dismiss_reward_to_shop()
                 break
             self.rt.pause(0.25)
@@ -446,13 +527,15 @@ class WeeklyHomeShop:
                 return False
             if name in self.completed:
                 continue
-            box, frame = self._find_item_card(name)
-            if frame is None:
-                return False
-            if box is None:
-                # Bought-out weekly items move out of the top 园宝严选 row; confirm sold_out.
-                self.confirm(name, "sold_out")
-                self.rt.log(f"{self.LABEL}：{name}本周已购买，跳过。", detail=True)
+            status, box, frame = self._find_item_card(name)
+            if status == "aborted" or frame is None:
+                if self.rt.stopped:
+                    return False
+                return self.fail(f"未能在园宝小铺确认{name}商品列表")
+            if status == "not_found":
+                # Never persist weekly sold_out without positively seeing 已售罄 / 0/N;
+                # a transient layout shift or scrolled-off card must not lock out the week.
+                self.rt.log(f"{self.LABEL}：未在园宝严选当前页找到{name}，本次跳过。", detail=True)
                 continue
             if self._card_is_sold_out(box, frame):
                 self.confirm(name, "sold_out")
