@@ -887,10 +887,12 @@ class FiveStarInventory(BlessingLocker):
                     self.observe_bling(result["bling"])
                 self.report["shortage"] = result
                 return self.batch_result(result["status"], **{k: v for k, v in result.items() if k != "status"})
-            if not self.active["locked"]:
+            if self.active is not None and not self.active["locked"]:
                 # A duplicate may have merged elsewhere. It is material,
                 # never a stable position or a protected anchor.
-                rows.remove(self.active)
+                current_rows = self.organization["slots"][target["slot"]]
+                if self.active in current_rows:
+                    current_rows.remove(self.active)
             self.active = None
             self.organization["unfinished"] = None
             self._slot_rebuilt_without_progress.discard(target["slot"])

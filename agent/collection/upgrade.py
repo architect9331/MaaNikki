@@ -6,7 +6,7 @@ import re
 import numpy as np
 
 from task_control import ForegroundChanged, task_time as time
-from .details import COLORS
+from .details import COLORS, TEXT_NORMALIZATION, TITLE
 from .locking import READY
 from .scanner import LEVEL, FocusRetryBudget, IncompleteObservation, RescanSlot, clean_text
 
@@ -15,6 +15,15 @@ UPGRADE = "MaaNikki_Pursuit_UpgradeReady"
 RESULT = "MaaNikki_Pursuit_UpgradeResult"
 ZHENCAI = "MaaNikki_Pursuit_ZhencaiPage"
 FILTER = r"[5五]星及以下素材"
+
+# Verified on 1280x720 v3.0 Lv.10 RESULT + 祝福闪光臻彩进阶 captures.
+RESULT_LEVEL_ROI = [590, 160, 95, 70]
+RESULT_COLOR_LABEL_ROI = [440, 365, 200, 48]
+RESULT_COLOR_VALUE_ROI = [690, 365, 145, 50]
+ZHENCAI_TITLE_ROI = [900, 35, 340, 48]
+ZHENCAI_COLOR_ROI = [960, 228, 130, 42]
+ZHENCAI_LEVEL_ROI = [950, 328, 110, 40]
+ZHENCAI_BACK_TARGET = [38, 38]
 
 
 class UpgradeUI:
@@ -164,37 +173,134 @@ class UpgradeUI:
         with self.rt.observe():
             return self.upgrade_ready() or (allow_list and self.list_ready())
 
-    def leave_zhencai(self, *, attempts=3, allow_list=False):
-        """Back out of a separate v3.0 祝福闪光臻彩进阶 subpage via Esc without clicking."""
+    def leave_zhencai(self, *, attempts=4, allow_list=False):
+        """Back out of a separate v3.0 祝福闪光臻彩进阶 subpage via Esc (with back-button fallback)."""
         arrived = (lambda: self._arrived(allow_list=True)) if allow_list else self.upgrade_ready
         if not self.in_zhencai_subpage():
             return arrived()
+        click_count = 0
+
+        def step_back():
+            nonlocal click_count
+            click_count += 1
+            if click_count <= 2:
+                return self.rt.key(27, 0)
+            return self.rt.action("Click", target=ZHENCAI_BACK_TARGET)
+
         return self.rt.ui.enter_page(
-            lambda: self.rt.key(27, 0),
+            step_back,
             arrived,
             source=self.in_zhencai_subpage,
             attempts=attempts,
         )
 
-    def dismiss_result(self, *, attempts=4, allow_list=False):
+    def dismiss_result(self, *, attempts=4, allow_list=False, stay_on_zhencai=False):
         # Click the blank 3D-preview floor as prompted ("点击空白区域继续") rather
-        # than pressing interact (F): in v3.0, F on a maxed non-rainbow 5-star
-        # blessing opens 祝福闪光臻彩进阶 directly, and Esc does not close RESULT.
-        # In v3.0, dismissing a max-level RESULT also exits directly back to the
-        # inventory list (READY) with the maxed card still selected.
+        # than immediately pressing interact (F): in v3.0, F on a maxed non-rainbow
+        # 5-star blessing opens 祝福闪光臻彩进阶 directly, and Esc does not close RESULT.
+        # Fall back to an alternate blank point and then skip key (only while RESULT
+        # is still confirmed open) if a single blank click is swallowed during animation.
         arrived = (lambda: self._arrived(allow_list=True)) if allow_list else self.upgrade_ready
+        click_count = 0
+
+        def dismiss_once():
+            nonlocal click_count
+            click_count += 1
+            if click_count <= 2:
+                return self.rt.action("Click", target=[640, 660])
+            if click_count == 3:
+                return self.rt.action("Click", target=[260, 500])
+            return bool(self.rt.hit(RESULT) and self.rt.key("skip", 0))
+
         if self.rt.ui.enter_page(
-            lambda: self.rt.action("Click", target=[640, 660]),
+            dismiss_once,
             lambda: arrived() or self.in_zhencai_subpage(),
             source=RESULT,
             attempts=attempts,
         ):
             if self.in_zhencai_subpage():
-                return self.leave_zhencai(allow_list=allow_list)
+                return True if stay_on_zhencai else self.leave_zhencai(allow_list=allow_list)
             return arrived()
         if not self.rt.stopped and self.in_zhencai_subpage():
-            return self.leave_zhencai(allow_list=allow_list)
+            return True if stay_on_zhencai else self.leave_zhencai(allow_list=allow_list)
         return arrived()
+
+    def _read_result_color(self, current, maximum, *, expected_focus_gen=None):
+        """Opportunistically read the newly rolled Lv.10 color from the RESULT overlay."""
+        for attempt in range(3):
+            if self.rt.stopped:
+                return None, None
+            if expected_focus_gen is not None and self.rt._focus_generation != expected_focus_gen:
+                return None, None
+            frame = self.rt.capture()
+            if frame is None or frame.shape[:2] != (720, 1280):
+                return None, None
+            if expected_focus_gen is not None and self.rt._focus_generation != expected_focus_gen:
+                return None, None
+            overlay = self.rt.recognize(RESULT, image=frame)
+            if not overlay or not overlay.hit:
+                return None, None
+            level = self.integer(clean_text(self.rt.text(RESULT_LEVEL_ROI, image=frame)))
+            label = clean_text(self.rt.text(RESULT_COLOR_LABEL_ROI, image=frame))
+            color_text = clean_text(self.rt.text(RESULT_COLOR_VALUE_ROI, image=frame))
+            colors = {mapped for text_label, mapped in COLORS.items() if text_label in color_text}
+            if level == maximum and "刷新颜色" in label and len(colors) == 1:
+                color = next(iter(colors))
+                if color in self.owner.definitions[current["name"]]["colors"]:
+                    return color, frame
+            if attempt < 2 and not self.rt.pause(0.25):
+                return None, None
+        return None, None
+
+    def _read_maxed_from_zhencai(self, generation, current, maximum, *, need_color):
+        """Read confirmed Lv.10 identity and color directly from the v3.0 祝福闪光臻彩进阶 panel."""
+        previous = None
+        for _ in range(8):
+            self.rt.check_focus()
+            frame = self.rt.capture()
+            self.owner.check_generation(generation)
+            if frame is None or frame.shape[:2] != (720, 1280):
+                raise IncompleteObservation("臻彩进阶截图尺寸无效")
+            overlay = self.rt.recognize(RESULT, image=frame)
+            self.owner.check_generation(generation)
+            if overlay and overlay.hit:
+                raise IncompleteObservation("升级结果弹层尚未关闭，未读取臻彩进阶页")
+            zhencai = self.rt.recognize(ZHENCAI, image=frame)
+            self.owner.check_generation(generation)
+            if not zhencai or not zhencai.hit:
+                raise IncompleteObservation("臻彩进阶页面特征未确认")
+            fields = (
+                clean_text(self.rt.text(ZHENCAI_TITLE_ROI, image=frame)).translate(TEXT_NORMALIZATION),
+                clean_text(self.rt.text(ZHENCAI_LEVEL_ROI, image=frame)),
+                clean_text(self.rt.text(ZHENCAI_COLOR_ROI, image=frame)),
+            )
+            self.owner.check_generation(generation)
+            title_text, level_text, color_text = fields
+            # Do not treat fading-in empty right-panel fields as a stabilized mismatch.
+            fields_populated = bool(title_text and level_text and (not need_color or color_text))
+            if fields_populated and fields == previous:
+                match = TITLE.fullmatch(title_text)
+                level = self.integer(level_text)
+                if (
+                    match is None
+                    or match.group(1).rstrip("·.．・:：") != current["name"]
+                    or match.group(2) != current["slot"]
+                    or level != maximum
+                ):
+                    raise RuntimeError("臻彩进阶页未同时确认同一对象的名称、部位和满级等级，停止且不重试")
+                color = None
+                if need_color:
+                    colors = {label_map for label_key, label_map in COLORS.items() if label_key in color_text}
+                    if len(colors) != 1:
+                        raise RuntimeError("臻彩进阶页未能唯一读取满级颜色，停止且不重试")
+                    color = next(iter(colors))
+                    if color not in self.owner.definitions[current["name"]]["colors"]:
+                        raise RuntimeError("臻彩进阶页颜色不在当前图鉴中")
+                return color, frame
+            previous = fields if fields_populated else None
+            if not self.rt.pause(0.2):
+                raise IncompleteObservation("臻彩进阶信息核对中断")
+        raise IncompleteObservation("臻彩进阶页面信息未稳定")
 
     def _cleanup_hover_best_effort(self, generation):
         if getattr(self.owner, "_hover_box", None) is None:
@@ -301,6 +407,10 @@ class UpgradeUI:
         return new_gen
 
     def _recover_selection_after_upgrade(self, facts, list_gen):
+        if not getattr(self.owner, "prepared", False):
+            # Uninitialized daily wishes do not lock colors; avoid extra list OCR.
+            self.owner.protect_selected(facts, list_gen)
+            return
         if self.owner.key(facts) in self.owner.protected:
             self.owner.protect_selected(facts, list_gen)
             return
@@ -310,9 +420,11 @@ class UpgradeUI:
             else self.owner.frame(list_gen)
         )
         levels = self.owner.ocr(self.owner.grid, frame, LEVEL)
-        for box in self.owner.cards(frame, levels):
-            if not self.owner.selected(frame, box):
-                continue
+        cards = self.owner.cards(frame, levels)
+        selected_boxes = [box for box in cards if self.owner.selected(frame, box)]
+        if not selected_boxes and hasattr(self.owner, "unhovered_selected"):
+            selected_boxes = [box for box in cards if self.owner.unhovered_selected(frame, box)]
+        for box in selected_boxes:
             matched, _ = self.owner.verify_selected_card(
                 frame, box, facts, list_gen, slot=facts["slot"]
             )
@@ -470,12 +582,34 @@ class UpgradeUI:
             expect_result_modal = preview_level > current["level"]
             allow_list_return = preview_level == maximum
             returned_to_list = False
+            need_verify_selection = False
+            observed_result = None
+
+            def _capture_result_color():
+                nonlocal observed_result
+                if (
+                    allow_list_return
+                    and observed_result is None
+                    and not focus_switched
+                    and self.rt._focus_generation == submit_focus_gen
+                    and (not once or facts["rarity"] == 5)
+                ):
+                    res_color, res_frame = self._read_result_color(
+                        current, maximum, expected_focus_gen=submit_focus_gen
+                    )
+                    if res_color is not None:
+                        observed_result = (res_color, res_frame)
 
             def _post_page_ready():
-                return self.upgrade_ready() or (allow_list_return and self.list_ready())
+                with self.rt.observe():
+                    return (
+                        self.upgrade_ready()
+                        or (allow_list_return and (self.list_ready() or self.in_zhencai_subpage()))
+                    )
 
             def _post_any_page():
-                return _post_page_ready() or self.rt.hit(RESULT) or self.in_zhencai_subpage()
+                with self.rt.observe():
+                    return _post_page_ready() or self.rt.hit(RESULT) or self.in_zhencai_subpage()
 
             post_budget = FocusRetryBudget(self.rt, max_stalled=4)
             first_post = True
@@ -518,30 +652,72 @@ class UpgradeUI:
                     if page_gen != generation:
                         focus_switched = True
                     if self.rt.hit(RESULT):
-                        if not self.dismiss_result(attempts=4, allow_list=allow_list_return):
+                        _capture_result_color()
+                        if not self.dismiss_result(
+                            attempts=4,
+                            allow_list=allow_list_return,
+                            stay_on_zhencai=allow_list_return,
+                        ):
                             raise RuntimeError("未能关闭升级完成界面")
-                    if self.in_zhencai_subpage():
-                        if not self.leave_zhencai(allow_list=allow_list_return):
+                    if not allow_list_return and self.in_zhencai_subpage():
+                        if not self.leave_zhencai(allow_list=False):
                             raise RuntimeError("未能从臻彩进阶返回升级界面")
                     if not _post_page_ready():
                         # Max-level (10) upgrades play a brief dimmed "(10)"
                         # transition after the result overlay closes; wait for
-                        # the underlying upgrade panel or inventory list to settle.
+                        # the underlying upgrade, Zhencai, or inventory list page to settle.
                         if not self.rt.ui.wait_page(_post_any_page, seconds=5):
                             raise IncompleteObservation("升级结果弹层尚未关闭，未读取底下升级页")
                         if self.rt.hit(RESULT):
-                            if not self.dismiss_result(attempts=4, allow_list=allow_list_return):
+                            _capture_result_color()
+                            if not self.dismiss_result(
+                                attempts=4,
+                                allow_list=allow_list_return,
+                                stay_on_zhencai=allow_list_return,
+                            ):
                                 raise RuntimeError("未能关闭升级完成界面")
-                        if self.in_zhencai_subpage():
-                            if not self.leave_zhencai(allow_list=allow_list_return):
+                        if not allow_list_return and self.in_zhencai_subpage():
+                            if not self.leave_zhencai(allow_list=False):
                                 raise RuntimeError("未能从臻彩进阶返回升级界面")
                     with self.rt.observe():
-                        on_list = allow_list_return and not self.upgrade_ready() and self.list_ready()
+                        on_upgrade = self.upgrade_ready()
+                        on_zhencai = allow_list_return and not on_upgrade and self.in_zhencai_subpage()
+                        on_list = allow_list_return and not on_upgrade and not on_zhencai and self.list_ready()
+                    if on_zhencai:
+                        need_color = not once or facts["rarity"] == 5
+                        color, frame = self._read_maxed_from_zhencai(
+                            page_gen, current, maximum, need_color=need_color
+                        )
+                        if not self.leave_zhencai(allow_list=True):
+                            raise RuntimeError("未能从臻彩进阶返回升级界面")
+                        with self.rt.observe():
+                            returned_to_list = not self.upgrade_ready() and self.list_ready()
+                        level, xp = maximum, None
+                        updated = {**current, "level": maximum, "color": color}
+                        need_verify_selection = returned_to_list
+                        break
                     if on_list:
                         need_color = not once or facts["rarity"] == 5
-                        color, frame, page_gen = self._read_maxed_from_list(
-                            current, maximum, need_color=need_color
-                        )
+                        try:
+                            color, frame, page_gen = self._read_maxed_from_list(
+                                current, maximum, need_color=need_color
+                            )
+                        except IncompleteObservation:
+                            if (
+                                observed_result is None
+                                or focus_switched
+                                or self.rt._focus_generation != submit_focus_gen
+                                or not self.list_ready()
+                            ):
+                                raise
+                            # When a newly maxed Lv.10 roll merges into an existing
+                            # unlocked duplicate stack, the inventory list drops the
+                            # single-card selection highlight. Fall back to the color
+                            # positively read from the Lv.10 RESULT overlay and let
+                            # _recover_selection_after_upgrade verify/lock any new color.
+                            color, frame = observed_result
+                            page_gen = self.owner.current_generation()
+                            need_verify_selection = True
                         level, xp = maximum, None
                         updated = {**current, "level": maximum, "color": color}
                         returned_to_list = True
@@ -561,20 +737,31 @@ class UpgradeUI:
                     if self.rt.stopped or not post_budget.advance(stalled=True):
                         raise
                     if self.rt.hit(RESULT):
+                        _capture_result_color()
                         page_gen = self.owner.current_generation()
-                        if not self.dismiss_result(attempts=4, allow_list=allow_list_return):
+                        if not self.dismiss_result(
+                            attempts=4,
+                            allow_list=allow_list_return,
+                            stay_on_zhencai=allow_list_return,
+                        ):
                             raise RuntimeError("未能关闭升级完成界面")
                     elif self.in_zhencai_subpage():
                         page_gen = self.owner.current_generation()
-                        if not self.leave_zhencai(allow_list=allow_list_return):
+                        if not allow_list_return and not self.leave_zhencai(allow_list=False):
                             raise RuntimeError("未能从臻彩进阶返回升级界面")
                     elif allow_list_return and self.list_ready():
                         page_gen = self.owner.current_generation()
                     elif not _post_page_ready() and self.rt.ui.wait_page(_post_any_page, seconds=5):
                         page_gen = self.owner.current_generation()
-                        if self.rt.hit(RESULT) and not self.dismiss_result(attempts=4, allow_list=allow_list_return):
-                            raise RuntimeError("未能关闭升级完成界面")
-                        if self.in_zhencai_subpage() and not self.leave_zhencai(allow_list=allow_list_return):
+                        if self.rt.hit(RESULT):
+                            _capture_result_color()
+                            if not self.dismiss_result(
+                                attempts=4,
+                                allow_list=allow_list_return,
+                                stay_on_zhencai=allow_list_return,
+                            ):
+                                raise RuntimeError("未能关闭升级完成界面")
+                        if not allow_list_return and self.in_zhencai_subpage() and not self.leave_zhencai(allow_list=False):
                             raise RuntimeError("未能从臻彩进阶返回升级界面")
                     else:
                         raise
@@ -603,7 +790,7 @@ class UpgradeUI:
                     while True:
                         protect_budget.begin()
                         try:
-                            if focus_switched:
+                            if focus_switched or need_verify_selection:
                                 self._recover_selection_after_upgrade(updated, list_gen)
                             else:
                                 self.owner.protect_selected(updated, list_gen)

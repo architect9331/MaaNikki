@@ -220,13 +220,15 @@ class DailyUpgrade(FiveStarInventory):
                     self.active = self.split_original
                     if self.active["rarity"] == 5 and not self.active["locked"]:
                         self.organization["unfinished"] = self.active["id"]
-                if self.active["rarity"] == 5 and self.active["maximum"]:
-                    if not self.active["locked"]:
-                        self.organization["slots"][self.active["slot"]].remove(self.active)
-                    self.organization["unfinished"] = None
-                elif self.active["rarity"] != 5:
-                    # Lower rarities never enter the five-star unfinished queue.
-                    self.active["anchor_eligible"] = False
+                if self.active is not None:
+                    if self.active["rarity"] == 5 and self.active["maximum"]:
+                        slot_rows = self.organization["slots"][self.active["slot"]]
+                        if not self.active["locked"] and self.active in slot_rows:
+                            slot_rows.remove(self.active)
+                        self.organization["unfinished"] = None
+                    elif self.active["rarity"] != 5:
+                        # Lower rarities never enter the five-star unfinished queue.
+                        self.active["anchor_eligible"] = False
             self.report.update(complete=True, phase="complete", batch_result=result)
             if result["status"] == "upgraded":
                 self.rt.log("朝夕心愿：祝福闪光升级完成，核对积分。")
