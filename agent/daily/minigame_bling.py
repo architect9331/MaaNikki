@@ -129,7 +129,12 @@ COURSE_TURNS_CAMERA_ASSIST_OFF: tuple[tuple[str, float, float], ...] = (
     ("right", 2.45, 3.25),
 )
 MAX_CONSECUTIVE_FAILURES = 6
-MAX_START_DIALOGUE_PRESSES = 8
+# After a perfect clear the same chain always comes back: Qimiya's 完美 line, the reward
+# panel, 要不要再挑战, the choice, the rules line, the fee line, the fee choice and the
+# previous-best line, i.e. 8 stops. A press that lands in a fade between two of them does
+# nothing, so a press count can't cover the chain; keep pressing while the dialogue is
+# confirmed on screen, for at most this long.
+START_DIALOGUE_MAX_SECONDS = 30.0
 # The 「挑战成功！」 banner shows for about 2s after the finish line; a round counts only once it is seen.
 ROUND_RESULT_WAIT_SECONDS = 5.0
 ROUND_RESULT_POLL_SECONDS = 0.25
@@ -629,7 +634,7 @@ class MinigameBlingRun(Runtime):
         aligned_t_go: float | None = None
         countdown_unlock_est: float | None = None
         last_frame = None
-        dialogue_presses = 0
+        dialogue_started_at = time.monotonic()
         last_dialogue_check = 0.0
 
         def _effective_deadline() -> float:
@@ -761,7 +766,7 @@ class MinigameBlingRun(Runtime):
                 first_sample is None
                 and static_hits == 0
                 and fwd_down_at is None
-                and dialogue_presses < MAX_START_DIALOGUE_PRESSES
+                and time.monotonic() - dialogue_started_at < START_DIALOGUE_MAX_SECONDS
                 and t_after - last_dialogue_check >= 0.5
             ):
                 last_dialogue_check = t_after
@@ -769,7 +774,6 @@ class MinigameBlingRun(Runtime):
                     # Qimiya can say one more line (e.g. the previous best time) after the entry
                     # fee is paid, and after a clear the reward panel and the fee choice come
                     # first; the course only starts once they are dismissed.
-                    dialogue_presses += 1
                     self.log("起跑前仍停留在「奇米亚」对话或奖励弹窗，补按交互键继续。", detail=True)
                     inputs.hold("interact", 0.2, restore=False)
                     trigger_at = time.monotonic()
