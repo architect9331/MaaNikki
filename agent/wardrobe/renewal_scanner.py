@@ -1404,22 +1404,21 @@ class RenewalScanner:
         after = self.rt.capture()
         if after is not None:
             cid, yc, _sc = self.model.detect_active_category(after)
-            # Treat unresolved 'acc' as mid-expansion/animation and wait briefly for the active minor slot.
+            # Treat unresolved 'acc' or an unchanged cid (even when scrolling shifts
+            # the old slot's yc upward mid-animation) as still transitioning; returning
+            # the already-visited prev_cid early makes _scan_rail press [S] twice and
+            # skip the newly selected subcategory (e.g. 饰品·戒指).
             if cid is not None and cid != "acc" and cid != prev_cid:
                 return after, cid, yc, True
-            if cid is not None and cid != "acc" and yc is not None and prev_yc is not None and abs(yc - prev_yc) > 12:
-                return after, cid, yc, True
-            for wait_s in (0.16, 0.18):
+            for wait_s in (0.16, 0.18, 0.20):
                 if not self.rt.pause(wait_s):
-                    break
+                    return None, None, None, False
                 after_retry = self.rt.capture()
                 if after_retry is None:
                     break
                 after = after_retry
                 cid, yc, _sc = self.model.detect_active_category(after_retry)
                 if cid is not None and cid != "acc" and cid != prev_cid:
-                    return after_retry, cid, yc, True
-                if cid is not None and cid != "acc" and yc is not None and prev_yc is not None and abs(yc - prev_yc) > 12:
                     return after_retry, cid, yc, True
             if cid == "acc" and prev_cid != "acc":
                 return after, cid, yc, True
