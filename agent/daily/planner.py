@@ -67,10 +67,19 @@ class Card:
 
 
 def bell_notice(text: str) -> bool:
-    """Transient dialogue, not the daily description about ringing the bell."""
+    """Transient Star Sea bell subtitle, not a daily wish description.
+
+    Anchor to Star Sea bell phrasing ("在闪烁", "星之铃" + cue, or bell-ringing
+    verb + "试试") so standalone "试试吧" in v3.0 朝夕心愿 descriptions (such as
+    "挑战0/1次试试吧" or "用美鸭梨挖掘0/1次材料试试吧") is never mistaken for an
+    occluding bell notice.
+    """
     text = re.sub(r"\s+", "", text)
-    return ("闪烁" in text or "试试吧" in text
-            or "星之铃" in text and ("似乎" in text or "试试" in text))
+    return bool(
+        "在闪烁" in text
+        or ("星之铃" in text and ("似乎" in text or "试试" in text or "闪烁" in text))
+        or (("摇一摇" in text or "摇动" in text or "摇铃" in text) and "试试" in text)
+    )
 
 
 def classify(mode: str, text: str, slot: int) -> Card:
