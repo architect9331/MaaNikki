@@ -18,7 +18,7 @@ class Rule:
 
 # These are observed task descriptions, not a prediction of the game's task pool.
 ZHAOXI = (
-    Rule("energy", "消耗活跃能量", ("活跃能量", "消耗"), 200, 5, "energy", True),
+    Rule("energy", "消耗活跃能量", ("活跃能量",), 200, 5, "energy", True),
     Rule("jihua", "素材激化", ("素材激化幻境",), 200, 5, "jihua", True),
     Rule("bless", "获取祝福闪光", ("幻境", "祝福闪光"), 200, 5, "bless", True),
     Rule("monster", "魔物试炼", ("魔物试炼",), 200, 5, "monster", True),
@@ -82,8 +82,22 @@ def bell_notice(text: str) -> bool:
     )
 
 
+def _unwrap_marquee(text: str) -> str:
+    """Rejoin circularly scrolled wish descriptions (`<tail>“<head>` -> `“<head><tail>`).
+
+    Long v3.0 朝夕心愿 cards scroll horizontally in a loop, so OCR can capture the
+    sentence rotated around its decorative opening quote `“` and split a keyword
+    (such as `幻境` -> `...听说有个幻` + `境专门收集了...`) across the wrap boundary.
+    """
+    if "“" in text and not text.startswith("“"):
+        tail, head = text.split("“", 1)
+        if tail and head and "”" not in head:
+            return "“" + head + tail
+    return text
+
+
 def classify(mode: str, text: str, slot: int) -> Card:
-    normalized = re.sub(r"\s+", "", text).replace("／", "/")
+    normalized = _unwrap_marquee(re.sub(r"\s+", "", text).replace("／", "/"))
     rule = next((r for r in (ZHAOXI if mode == "zhaoxi" else XINGHAI)
                  if all(word in normalized for word in r.words)), None)
     progress = re.search(r"[（(]?(\d+)\s*/\s*(\d+)[）)]?", normalized)
@@ -93,7 +107,7 @@ def classify(mode: str, text: str, slot: int) -> Card:
         if 0 <= used <= total <= 10000:
             remaining = total - used
     if rule and rule.key == "energy" and remaining is None:
-        required = re.search(r"(?:消耗|累计消耗)(\d+)点?活跃能量", normalized)
+        required = re.search(r"(?:消耗|累计消耗|花个?)(\d+)点?活跃能量", normalized)
         if required:
             remaining = int(required.group(1))
     return Card(slot, text, rule, remaining)
