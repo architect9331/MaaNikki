@@ -698,7 +698,12 @@ class Runtime:
             return False
         self.invalidate_frame()
         inputs = self._active_inputs()
-        if self._use_window_input(inputs):
+        if inputs is not None:
+            inputs.check()
+        # Match ClickKey's window_only dispatch: mixing foreground SendInput
+        # (hardware queue) with window-only PostMessageW(Enter) lets Enter jump
+        # ahead of the typed character in Win32's message priority order.
+        if getattr(inputs, "window_only", False):
             with measure("input.text"):
                 return bool(inputs.input_window_text(content))
         with measure("input.text"):
@@ -1613,16 +1618,31 @@ class Executors(Runtime):
                 return False
             raw_chat = self.setting(mode).get("chat_text")
             content = (str(raw_chat).strip() if raw_chat is not None else "")[:40] or "1"
+            if not content:
+                return False
             # Selecting the channel removes editor focus. Refocus inside the text
             # field, clear of the emoji and Send buttons, in the 1280x720 frame.
-            if (not content or not self.action("Click", target=[500, 680])
-                    or not self.pause(.3) or not self.input_text(content)):
+            toast_roi = [460, 160, 360, 100]
+            empty_toast = r"无法发送空|無法發送空|空白信息|空白消息"
+            for attempt in range(2):
+                if (not self.action("Click", target=[500, 680])
+                        or not self.pause(.3)
+                        or not self.input_text(content)
+                        or not self.pause(.2)):
+                    return False
+                # Chat opening is rebindable; the text editor's Send is always Enter.
+                if not self.key(13, .5):
+                    return False
+                if not self.text(toast_roi, empty_toast):
+                    sent = True
+                    return stand_up()
+                if attempt == 0:
+                    self.log("聚会频道触发空白消息提示，等待提示消失后重新输入发送。", detail=True)
+                    self.ui.wait_page(lambda: not self.text(toast_roi, empty_toast), seconds=2.5)
+                    continue
+                self.log("聚会频道发言失败：游戏提示无法发送空白信息。")
                 return False
-            # Chat opening is rebindable; the text editor's Send is always Enter.
-            if not self.key(13, .5):
-                return False
-            sent = True
-            return stand_up()
+            return False
         finally:
             if not sent and not self.stopped:
                 stand_up()
@@ -2322,7 +2342,7 @@ class Executors(Runtime):
                             return False
                     finally:
                         self.release_key(17)
-                if not self.input_text(str(desired)):
+                if not self.input_text(str(desired)) or not self.pause(0.15):
                     return False
                 self.action("ClickKey", key=13)
                 if not self.pause(0.25):
