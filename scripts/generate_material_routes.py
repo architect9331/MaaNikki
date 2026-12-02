@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "agent"))
 
 from navigation.material_route_generator import (  # noqa: E402
+    GATHER_SUIT_SPECS,
     GingerbreadSpec,
     KIND_LABELS,
     MaterialRouteGenerator,
@@ -150,15 +151,184 @@ def build_full_library(gen: MaterialRouteGenerator, out_dir: Path) -> int:
     return 0
 
 
+def build_aoe_library(gen: MaterialRouteGenerator, out_dir: Path) -> int:
+    """Build curated Tier 1 range-gathering route sets & playlists under resource/routes/aoe."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old_f in out_dir.glob("aoe_*.json"):
+        old_f.unlink(missing_ok=True)
+
+    saved_routes = 0
+    saved_collections = 0
+
+    def save_plans(plans):
+        nonlocal saved_routes
+        for p in plans:
+            rp = out_dir / f"{p.route_doc['id']}.json"
+            rp.write_text(json.dumps(p.route_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            saved_routes += 1
+
+    def save_collection(plans, col_id: str, title: str):
+        nonlocal saved_collections
+        if not plans:
+            return
+        col_doc = gen.build_route_collection(plans, col_id, title)
+        (out_dir / f"{col_id}.json").write_text(
+            json.dumps(col_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        saved_collections += 1
+
+    wf_regions = ["花愿镇", "微风绿野", "小石树田村", "石树田无人区", "祈愿树林"]
+    iz_regions = ["巨木之森", "蜗牛城", "埋骨地"]
+    island_maps = ["firework", "serenity", "danqing", "wanxiang"]
+
+    # 1. 森之涟 · 芳间巡游（植物 15m 双倍催熟）
+    plant_wf = gen.generate_for_suit(
+        "firefly_elf_regrow", map_ids=["miraland"], regions=wf_regions,
+        top_k=5, route_id_prefix="aoe_plant_wf", title_label="森之涟双倍·心愿原野",
+    )
+    plant_iz = gen.generate_for_suit(
+        "firefly_elf_regrow", map_ids=["miraland"], regions=iz_regions,
+        top_k=5, route_id_prefix="aoe_plant_iz", title_label="森之涟双倍·伊赞之土",
+    )
+    plant_is = gen.generate_for_suit(
+        "firefly_elf_regrow", map_ids=island_maps,
+        top_k=4, route_id_prefix="aoe_plant_is", title_label="森之涟双倍·群岛秘境",
+    )
+    plant_rare = gen.generate_for_suit(
+        "firefly_elf_regrow",
+        mode="target",
+        materials=[
+            "晴日蝶兰/雨滴蝶兰", "烛融花/烛荧花", "日光果/星光果",
+            "风旋果", "袋袋果", "浮冠果", "机芯果", "蓝鳞晶",
+        ],
+        map_ids=["miraland", "firework"],
+        top_k=5,
+        route_id_prefix="aoe_plant_rare",
+        title_label="森之涟双倍·稀有演化植物",
+    )
+    for grp in (plant_wf, plant_iz, plant_is, plant_rare):
+        save_plans(grp)
+
+    # 2. 仙踪绮遇 · 洁净魔法（动物 26.5m 瞬清）
+    animal_wf = gen.generate_for_suit(
+        "godmother", map_ids=["miraland"], regions=wf_regions,
+        top_k=5, route_id_prefix="aoe_animal_wf", title_label="仙踪动物清·心愿原野",
+    )
+    animal_iz = gen.generate_for_suit(
+        "godmother", map_ids=["miraland"], regions=iz_regions,
+        top_k=4, route_id_prefix="aoe_animal_iz", title_label="仙踪动物清·伊赞之土",
+    )
+    animal_is = gen.generate_for_suit(
+        "godmother", map_ids=island_maps,
+        top_k=3, route_id_prefix="aoe_animal_is", title_label="仙踪动物清·群岛秘境",
+    )
+    animal_rare = gen.generate_for_suit(
+        "godmother",
+        mode="target",
+        materials=[
+            "曦光毛团", "天星之羽", "盛宴毛毡", "围兜毛球",
+            "玫色天鹅绒", "夜色天鹅绒", "贵族卷毛", "鹿冠毛团", "涅拉羽",
+        ],
+        map_ids=["miraland"],
+        top_k=5,
+        route_id_prefix="aoe_animal_rare",
+        title_label="仙踪动物清·传奇稀有毛羽",
+    )
+    for grp in (animal_wf, animal_iz, animal_is, animal_rare):
+        save_plans(grp)
+
+    # 3. 栖骨生花 · 璨花捕影（昆虫 40m 立方体瞬捕）
+    insect_wf = gen.generate_for_suit(
+        "bonebloom", map_ids=["miraland"], regions=wf_regions,
+        top_k=5, route_id_prefix="aoe_insect_wf", title_label="栖骨捕虫·心愿原野",
+    )
+    insect_iz = gen.generate_for_suit(
+        "bonebloom", map_ids=["miraland"], regions=iz_regions,
+        top_k=4, route_id_prefix="aoe_insect_iz", title_label="栖骨捕虫·伊赞之土",
+    )
+    insect_is = gen.generate_for_suit(
+        "bonebloom", map_ids=island_maps,
+        top_k=3, route_id_prefix="aoe_insect_is", title_label="栖骨捕虫·群岛秘境",
+    )
+    for grp in (insect_wf, insect_iz, insect_is):
+        save_plans(grp)
+
+    # 4. 花影心期 · 栖林沐光（80m 走廊聚虫 + 初始网 / 栖骨生花一网收）
+    fl_basic_wf = gen.generate_for_suit(
+        "forest_light", map_ids=["miraland"], regions=wf_regions,
+        top_k=4, route_id_prefix="aoe_fl_basic_wf", title_label="花影聚虫(初始网)·心愿原野",
+    )
+    fl_basic_iz = gen.generate_for_suit(
+        "forest_light", map_ids=["miraland"], regions=iz_regions,
+        top_k=4, route_id_prefix="aoe_fl_basic_iz", title_label="花影聚虫(初始网)·伊赞之土",
+    )
+    fl_basic_is = gen.generate_for_suit(
+        "forest_light", map_ids=island_maps,
+        top_k=2, route_id_prefix="aoe_fl_basic_is", title_label="花影聚虫(初始网)·群岛秘境",
+    )
+    fl_bb_wf = gen.generate_for_suit(
+        "forest_light_bonebloom", map_ids=["miraland"], regions=wf_regions,
+        top_k=4, route_id_prefix="aoe_fl_bb_wf", title_label="花影+栖骨联捕·心愿原野",
+    )
+    fl_bb_iz = gen.generate_for_suit(
+        "forest_light_bonebloom", map_ids=["miraland"], regions=iz_regions,
+        top_k=4, route_id_prefix="aoe_fl_bb_iz", title_label="花影+栖骨联捕·伊赞之土",
+    )
+    fl_bb_is = gen.generate_for_suit(
+        "forest_light_bonebloom", map_ids=island_maps,
+        top_k=2, route_id_prefix="aoe_fl_bb_is", title_label="花影+栖骨联捕·群岛秘境",
+    )
+    for grp in (fl_basic_wf, fl_basic_iz, fl_basic_is, fl_bb_wf, fl_bb_iz, fl_bb_is):
+        save_plans(grp)
+
+    # 5. Curated playlists (route_collection)
+    all_plant = plant_wf + plant_iz + plant_is
+    all_animal = animal_wf + animal_iz + animal_is
+    all_insect = insect_wf + insect_iz + insect_is
+    all_fl_basic = fl_basic_wf + fl_basic_iz + fl_basic_is
+    all_fl_bb = fl_bb_wf + fl_bb_iz + fl_bb_is
+
+    save_collection(all_plant, "aoe_col_01_firefly_plants", f"【森之涟合集】全地图植物 15m 双倍催熟速刷（{len(all_plant)}条）")
+    save_collection(plant_rare, "aoe_col_02_firefly_rare_plants", f"【森之涟合集】稀有演化植物双倍催熟巡猎（{len(plant_rare)}条）")
+    save_collection(all_animal, "aoe_col_03_godmother_animals", f"【仙踪绮遇合集】全地图动物 26.5m 移动瞬清（{len(all_animal)}条）")
+    save_collection(animal_rare, "aoe_col_04_godmother_rare_animals", f"【仙踪绮遇合集】传奇稀有动物 26.5m 巡猎（{len(animal_rare)}条）")
+    save_collection(all_insect, "aoe_col_05_bonebloom_insects", f"【栖骨生花合集】全地图昆虫 40m 立方瞬捕（{len(all_insect)}条）")
+    save_collection(all_fl_basic, "aoe_col_06_forestlight_basic", f"【花影心期合集】80m 走廊聚虫 + 初始捕虫网收网（{len(all_fl_basic)}条）")
+    save_collection(all_fl_bb, "aoe_col_07_forestlight_bonebloom", f"【花影+栖骨合集】80m 走廊聚虫一网全收（{len(all_fl_bb)}条）")
+
+    print(f"Built Tier 1 AOE library in {out_dir}: {saved_routes} routes + {saved_collections} collections!")
+    for name, grp in [
+        ("森之涟·植物双倍", all_plant),
+        ("森之涟·稀有植物", plant_rare),
+        ("仙踪绮遇·动物瞬清", all_animal),
+        ("仙踪绮遇·传奇动物", animal_rare),
+        ("栖骨生花·立方捕虫", all_insect),
+        ("花影心期·初始网", all_fl_basic),
+        ("花影+栖骨联捕", all_fl_bb),
+    ]:
+        if grp:
+            tot_y = sum(p.effective_yield or p.total_count for p in grp)
+            tot_s = sum(p.estimated_seconds for p in grp)
+            rate = tot_y * 60.0 / max(1.0, tot_s)
+            print(f"  - {name}: {len(grp)} routes, yield={tot_y}, time={tot_s/60:.1f}min, avg={rate:.1f}/min")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Generate Gingerbread-Man material collection routes from Pear-Pal 3D spawners and terrain."
     )
     parser.add_argument(
         "--mode",
-        choices=("target", "max-yield", "list-materials", "build-library"),
+        choices=("target", "max-yield", "list-materials", "build-library", "build-aoe-library"),
         default="target",
-        help="Generation mode: 'target', 'max-yield', 'list-materials', or 'build-library'.",
+        help="Generation mode: 'target', 'max-yield', 'list-materials', 'build-library', or 'build-aoe-library'.",
+    )
+    parser.add_argument(
+        "--suit",
+        choices=tuple(GATHER_SUIT_SPECS.keys()),
+        default="gingerbread",
+        help="Gathering suit profile (gingerbread, firefly_elf_regrow, firefly_elf, godmother, bonebloom, forest_light, forest_light_bonebloom).",
     )
     parser.add_argument(
         "--materials",
@@ -218,9 +388,38 @@ def main() -> int:
         )
         return build_full_library(gen, lib_dir)
 
+    if args.mode == "build-aoe-library":
+        lib_dir = (
+            ROOT / "resource/routes/aoe"
+            if args.output_dir == str(ROOT / "config/routes")
+            else Path(args.output_dir)
+        )
+        return build_aoe_library(gen, lib_dir)
+
     map_ids = [m.strip() for m in args.maps.split(",") if m.strip()] or None
     regions = [r.strip() for r in args.regions.split(",") if r.strip()] or None
-    if args.mode == "target":
+    suit_spec = GATHER_SUIT_SPECS[args.suit]
+    if args.suit != "gingerbread":
+        queries = [m.strip() for m in args.materials.split(",") if m.strip()]
+        if args.mode == "target" and not queries:
+            parser.error("--materials is required when --mode=target")
+        plans = gen.generate_for_suit(
+            args.suit,
+            mode=args.mode,
+            materials=queries if args.mode == "target" else None,
+            map_ids=map_ids,
+            regions=regions,
+            top_k=args.top_k,
+            quota=args.quota,
+            radius_override=args.radius if args.radius != 13.8 else None,
+            route_id_prefix=args.prefix,
+        )
+        col_title = (
+            f"【{suit_spec.short_label}速刷】{'/'.join(queries[:2])}（共{len(plans)}条）"
+            if args.mode == "target"
+            else f"【{suit_spec.short_label}】高密采集清单（共{len(plans)}条）"
+        )
+    elif args.mode == "target":
         queries = [m.strip() for m in args.materials.split(",") if m.strip()]
         if not queries:
             parser.error("--materials is required when --mode=target")

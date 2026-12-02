@@ -1,0 +1,217 @@
+{
+  "schema_version": 3,
+  "id": "aoe_plant_rare_miraland_05",
+  "title": "【森之涟双倍·稀有演化植物】埋骨地·疗愈地（预计28个(催熟×2)/91秒）",
+  "map": "miraland",
+  "gather_profile": "firefly_elf_regrow",
+  "start_radius": 12,
+  "timeout": 264,
+  "teleport": {
+    "name": "疗愈地",
+    "province": "伊赞之土",
+    "region": "埋骨地",
+    "x": 7509.209,
+    "y": 4444.597
+  },
+  "material": "森之涟双倍·稀有演化植物",
+  "count_materials": [
+    "蓝鳞晶"
+  ],
+  "capacity": 28,
+  "points": [
+    {
+      "x": 7509.21,
+      "y": 4444.6,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7499.21,
+      "y": 4470.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7496.21,
+      "y": 4485.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7517.21,
+      "y": 4491.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7523.21,
+      "y": 4509.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7544.21,
+      "y": 4539.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7556.21,
+      "y": 4557.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7571.21,
+      "y": 4560.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7575.37,
+      "y": 4558.1,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 16,
+        "regrow": true
+      }
+    },
+    {
+      "x": 7568.61,
+      "y": 4564.13,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7556.61,
+      "y": 4556.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7552.61,
+      "y": 4552.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7532.61,
+      "y": 4524.13,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7520.61,
+      "y": 4504.13,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7516.61,
+      "y": 4492.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7508.61,
+      "y": 4488.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7496.61,
+      "y": 4484.13,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7496.61,
+      "y": 4460.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7492.61,
+      "y": 4424.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7484.61,
+      "y": 4388.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7488.61,
+      "y": 4364.13,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7500.61,
+      "y": 4352.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7495.61,
+      "y": 4343.13,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 12,
+        "regrow": true
+      }
+    }
+  ]
+}

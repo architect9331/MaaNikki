@@ -1,0 +1,348 @@
+{
+  "schema_version": 3,
+  "id": "aoe_plant_iz_miraland_05",
+  "title": "【森之涟双倍·伊赞之土】巨木之森·蜗牛诊所（预计90个(催熟×8)/161秒）",
+  "map": "miraland",
+  "gather_profile": "firefly_elf_regrow",
+  "start_radius": 12,
+  "timeout": 430,
+  "teleport": {
+    "name": "蜗牛诊所",
+    "province": "伊赞之土",
+    "region": "巨木之森",
+    "x": 4489.828,
+    "y": 8147.981
+  },
+  "material": "森之涟双倍·伊赞之土",
+  "count_materials": [
+    "小野菊",
+    "满满果",
+    "纽扣松果",
+    "壁灯红椒",
+    "结结蕨",
+    "蜜妆粉"
+  ],
+  "capacity": 90,
+  "points": [
+    {
+      "x": 4489.83,
+      "y": 8147.98,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4494.5,
+      "y": 8155.66,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4500.5,
+      "y": 8143.66,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4497.5,
+      "y": 8137.66,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4494.5,
+      "y": 8134.66,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4482.5,
+      "y": 8125.66,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4473.5,
+      "y": 8134.66,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4471.5,
+      "y": 8132.66,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 20,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4491.5,
+      "y": 8122.66,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4509.5,
+      "y": 8110.66,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4521.5,
+      "y": 8125.66,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4524.5,
+      "y": 8128.66,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4542.5,
+      "y": 8137.66,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4559.39,
+      "y": 8132.87,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 16,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4542.67,
+      "y": 8140.87,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4527.67,
+      "y": 8146.87,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4525.67,
+      "y": 8142.91,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 10,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4542.67,
+      "y": 8153.91,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4554.67,
+      "y": 8165.91,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4548.67,
+      "y": 8186.91,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4566.67,
+      "y": 8198.91,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4572.67,
+      "y": 8222.91,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4571.98,
+      "y": 8226.7,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 12,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4553.0,
+      "y": 8262.38,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4537.59,
+      "y": 8258.38,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4507.59,
+      "y": 8276.38,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4493.59,
+      "y": 8283.17,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4493.73,
+      "y": 8294.17,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4479.73,
+      "y": 8308.37,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4505.73,
+      "y": 8280.74,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4517.73,
+      "y": 8247.74,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4529.73,
+      "y": 8211.74,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4529.73,
+      "y": 8199.74,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4541.73,
+      "y": 8181.74,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 4540.42,
+      "y": 8179.74,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    }
+  ]
+}

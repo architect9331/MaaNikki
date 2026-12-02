@@ -100,6 +100,9 @@ GROUPS: dict[str, WheelGroupSpec] = {
     "eagle_eye": WheelGroupSpec(
         "eagle_eye", "金鹰之眼", "蒙尘之罪", "IconAbilityEagleEye", EAGLE_WHITE, EAGLE_HUD_WHITE
     ),
+    "firefly_elf": WheelGroupSpec("firefly_elf", "芳间巡游", "森之涟", "IconAbilityFireflyElf"),
+    "clean_animal": WheelGroupSpec("clean_animal", "洁净魔法·动物清洁", "仙踪绮遇", "IconAbilityCleanAnimal"),
+    "catch_insect": WheelGroupSpec("catch_insect", "捕虫能力", "栖骨生花 / 初始捕虫", "IconAbilityInsect"),
 }
 
 TOGGLE_ORDER: tuple[PersistentToggleSpec, ...] = (

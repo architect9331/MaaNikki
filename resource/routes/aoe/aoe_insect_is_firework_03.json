@@ -1,0 +1,106 @@
+{
+  "schema_version": 3,
+  "id": "aoe_insect_is_firework_03",
+  "title": "【栖骨捕虫·群岛秘境】花焰群岛·幽暗洞窟前（预计19个/38秒）",
+  "map": "firework",
+  "gather_profile": "bonebloom",
+  "start_radius": 12,
+  "timeout": 135,
+  "teleport": {
+    "name": "幽暗洞窟前",
+    "province": "心愿原野",
+    "region": "花焰群岛",
+    "x": 945.342,
+    "y": 225.634
+  },
+  "material": "栖骨捕虫·群岛秘境",
+  "count_materials": [
+    "珠链蝶",
+    "美食家蜜蜂",
+    "尖帽仙",
+    "发卡蚱蜢"
+  ],
+  "capacity": 19,
+  "points": [
+    {
+      "x": 945.34,
+      "y": 225.63,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1037.97,
+      "y": 200.98,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 15
+      }
+    },
+    {
+      "x": 1017.7,
+      "y": 170.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1017.7,
+      "y": 158.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1020.7,
+      "y": 155.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1023.7,
+      "y": 152.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1026.7,
+      "y": 152.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1029.7,
+      "y": 155.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1030.7,
+      "y": 159.14,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 4
+      }
+    }
+  ]
+}

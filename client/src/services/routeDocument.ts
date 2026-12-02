@@ -16,6 +16,7 @@ export interface RouteDocument {
   id: string;
   title: string;
   map: string;
+  gather_profile?: string;
   start_radius: number;
   timeout: number;
   teleport?: Checkpoint;
@@ -105,10 +106,18 @@ export const ACTIONS = [
   { id: 'bottle', label: '漂流瓶', color: '#4aa8a8', hint: '尝试拾取漂流瓶，没有也会继续。' },
   { id: 'macro', label: '连招', color: '#d0567a', hint: '执行预设的连续操作。' },
   { id: 'key', label: '按键', color: '#8a7f73', hint: '按下一个游戏按键。' },
+  { id: 'aoe_gather', label: '范围采集', color: '#8b5cf6', hint: '自动切换并施放范围采集能力（芳间巡游 / 洁净魔法 / 璨花捕影 / 蝶影收网）。' },
 ] as const;
 
 /** Actions the agent accepts for user routes; keep in step with USER_ACTIONS in route_test.py. */
 export const SUPPORTED_ACTIONS: ReadonlySet<string> = new Set(ACTIONS.map((action) => action.id));
+
+export const AOE_ABILITIES = [
+  ['firefly_elf', '芳间巡游（森之涟·植物15m）'],
+  ['clean_animal', '洁净魔法（仙踪绮遇·动物26.5m）'],
+  ['catch_insect', '璨花捕影（栖骨生花·昆虫40m立方）'],
+  ['forest_light_harvest', '栖林沐光·蝶影收网（聚虫结算）'],
+] as const;
 
 export const MACROS = [['starsea_fall', '原地下落攻击'], ['zhaoxi_attack', '净化攻击']] as const;
 
@@ -136,6 +145,7 @@ const DEFAULT_PARAMS: Record<string, Record<string, unknown>> = {
   fishing: { cast_count: 3 },
   macro: { id: 'starsea_fall' },
   key: { key: 'interact', hold: 0.1, times: 1 },
+  aoe_gather: { ability: 'firefly_elf', regrow: false, wait_s: 1.35 },
 };
 
 export function usesFacingHeading(point: RoutePoint): boolean {

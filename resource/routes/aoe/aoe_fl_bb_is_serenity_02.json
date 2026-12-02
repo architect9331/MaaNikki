@@ -1,0 +1,99 @@
+{
+  "schema_version": 3,
+  "id": "aoe_fl_bb_is_serenity_02",
+  "title": "【花影+栖骨联捕·群岛秘境】无忧岛·酿露工坊（预计36个/26秒）",
+  "map": "serenity",
+  "gather_profile": "forest_light_bonebloom",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "酿露工坊",
+    "province": "心愿原野",
+    "region": "无忧岛",
+    "x": 1062.648,
+    "y": 439.809
+  },
+  "material": "花影+栖骨联捕·群岛秘境",
+  "count_materials": [
+    "珠链蝶",
+    "美食家蜜蜂",
+    "丝巾蛾"
+  ],
+  "capacity": 36,
+  "points": [
+    {
+      "x": 1062.65,
+      "y": 439.81,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1066.25,
+      "y": 438.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1075.25,
+      "y": 441.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1072.25,
+      "y": 459.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1072.25,
+      "y": 483.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1072.25,
+      "y": 486.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1054.25,
+      "y": 495.81,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 31
+      }
+    },
+    {
+      "x": 1052.25,
+      "y": 497.36,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 5
+      }
+    }
+  ]
+}

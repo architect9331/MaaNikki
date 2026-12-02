@@ -60,8 +60,12 @@ export interface GeneratedRouteSummary {
   map: string;
   region: string;
   checkpoint: string;
+  suit_profile?: string;
   target_count: number;
   total_count: number;
+  effective_yield?: number;
+  regrow_casts?: number;
+  harvest_stops?: number;
   counts_by_name: Record<string, number>;
   counts_by_kind: Record<string, number>;
   walk_distance_m: number;
@@ -72,6 +76,7 @@ export interface GeneratedRouteSummary {
 }
 
 export interface GenerateGingerbreadResponse {
+  suit_profile?: string;
   routes: RouteDocument[];
   collection: RouteCollectionDocument | null;
   mechanism_notes?: string[];
@@ -133,13 +138,20 @@ export async function readRoute(summary: Pick<RouteSummary, 'id' | 'builtin'>): 
   if (!summary.builtin) {
     return JSON.parse((await readLocalFile(`config/routes/${summary.id}.json`)).replace(/^\uFEFF/, ''));
   }
-  const primary = summary.id.startsWith('gb_') ? 'resource/routes/gingerbread' : 'resource/routes/daily';
-  const fallback = summary.id.startsWith('gb_') ? 'resource/routes/daily' : 'resource/routes/gingerbread';
-  try {
-    return JSON.parse((await readLocalFile(`${primary}/${summary.id}.json`)).replace(/^\uFEFF/, ''));
-  } catch {
-    return JSON.parse((await readLocalFile(`${fallback}/${summary.id}.json`)).replace(/^\uFEFF/, ''));
+  const dirs = summary.id.startsWith('aoe_')
+    ? ['resource/routes/aoe', 'resource/routes/gingerbread', 'resource/routes/daily']
+    : summary.id.startsWith('gb_')
+      ? ['resource/routes/gingerbread', 'resource/routes/aoe', 'resource/routes/daily']
+      : ['resource/routes/daily', 'resource/routes/aoe', 'resource/routes/gingerbread'];
+  let lastError: unknown;
+  for (const dir of dirs) {
+    try {
+      return JSON.parse((await readLocalFile(`${dir}/${summary.id}.json`)).replace(/^\uFEFF/, ''));
+    } catch (error) {
+      lastError = error;
+    }
   }
+  throw lastError;
 }
 
 let pending: Promise<void> | null = null;

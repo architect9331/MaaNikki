@@ -1,0 +1,87 @@
+{
+  "schema_version": 3,
+  "id": "aoe_insect_iz_miraland_04",
+  "title": "【栖骨捕虫·伊赞之土】埋骨地·纪念地（预计29个/22秒）",
+  "map": "miraland",
+  "gather_profile": "bonebloom",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "纪念地",
+    "province": "伊赞之土",
+    "region": "埋骨地",
+    "x": 7065.165,
+    "y": 4255.362
+  },
+  "material": "栖骨捕虫·伊赞之土",
+  "count_materials": [
+    "珠链蝶"
+  ],
+  "capacity": 29,
+  "points": [
+    {
+      "x": 7065.16,
+      "y": 4255.36,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7067.16,
+      "y": 4257.36,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7076.16,
+      "y": 4263.36,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7080.69,
+      "y": 4261.21,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 20
+      }
+    },
+    {
+      "x": 7079.86,
+      "y": 4263.21,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7070.86,
+      "y": 4275.21,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7047.86,
+      "y": 4280.88,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 9
+      }
+    }
+  ]
+}

@@ -1,0 +1,295 @@
+{
+  "schema_version": 3,
+  "id": "aoe_plant_wf_miraland_01",
+  "title": "【森之涟双倍·心愿原野】小石树田村·小石树田村入口（预计164个(催熟×10)/171秒）",
+  "map": "miraland",
+  "gather_profile": "firefly_elf_regrow",
+  "start_radius": 12,
+  "timeout": 456,
+  "teleport": {
+    "name": "小石树田村入口",
+    "province": "心愿原野",
+    "region": "小石树田村",
+    "x": 9675.936,
+    "y": 10849.739
+  },
+  "material": "森之涟双倍·心愿原野",
+  "count_materials": [
+    "纽扣松果",
+    "路灯花",
+    "小绵菊",
+    "布布果",
+    "满满果",
+    "壁灯红椒",
+    "花伞藤萝"
+  ],
+  "capacity": 164,
+  "points": [
+    {
+      "x": 9675.94,
+      "y": 10849.74,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9650.25,
+      "y": 10843.26,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9648.25,
+      "y": 10844.26,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 12,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9642.95,
+      "y": 10824.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9621.95,
+      "y": 10800.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9636.95,
+      "y": 10785.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9624.95,
+      "y": 10767.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9615.95,
+      "y": 10746.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9585.95,
+      "y": 10737.16,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9583.95,
+      "y": 10735.16,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 30,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9560.1,
+      "y": 10737.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9524.1,
+      "y": 10737.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9522.1,
+      "y": 10735.44,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 24,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9505.25,
+      "y": 10752.44,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9497.25,
+      "y": 10752.85,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 14,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9530.29,
+      "y": 10764.3,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 12,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9554.69,
+      "y": 10740.56,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 16,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9562.69,
+      "y": 10737.76,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9568.69,
+      "y": 10722.76,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9559.69,
+      "y": 10713.76,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9555.89,
+      "y": 10711.76,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 12,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9546.66,
+      "y": 10681.92,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 14,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9509.38,
+      "y": 10689.6,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 16,
+        "regrow": true
+      }
+    },
+    {
+      "x": 9544.38,
+      "y": 10703.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9580.38,
+      "y": 10712.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9610.38,
+      "y": 10733.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9614.82,
+      "y": 10733.95,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 14,
+        "regrow": true
+      }
+    }
+  ]
+}

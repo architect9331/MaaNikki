@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "aoe_col_07_forestlight_bonebloom",
+  "title": "【花影+栖骨合集】80m 走廊聚虫一网全收（10条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "aoe_fl_bb_wf_miraland_01",
+      "title": "【花影+栖骨联捕·心愿原野】祈愿树林·古铸剑遗址入口（预计235个/103秒）"
+    },
+    {
+      "route": "aoe_fl_bb_wf_miraland_02",
+      "title": "【花影+栖骨联捕·心愿原野】微风绿野·捕虫小屋（预计225个/141秒）"
+    },
+    {
+      "route": "aoe_fl_bb_wf_miraland_03",
+      "title": "【花影+栖骨联捕·心愿原野】微风绿野·悠悠垂钓协会花愿镇分部（预计173个/112秒）"
+    },
+    {
+      "route": "aoe_fl_bb_wf_miraland_04",
+      "title": "【花影+栖骨联捕·心愿原野】小石树田村·村居岔路（预计136个/103秒）"
+    },
+    {
+      "route": "aoe_fl_bb_iz_miraland_01",
+      "title": "【花影+栖骨联捕·伊赞之土】埋骨地·古息坡道（预计151个/62秒）"
+    },
+    {
+      "route": "aoe_fl_bb_iz_miraland_02",
+      "title": "【花影+栖骨联捕·伊赞之土】埋骨地·疗愈地（预计334个/144秒）"
+    },
+    {
+      "route": "aoe_fl_bb_iz_miraland_03",
+      "title": "【花影+栖骨联捕·伊赞之土】埋骨地·纪念地（预计22个/17秒）"
+    },
+    {
+      "route": "aoe_fl_bb_iz_miraland_04",
+      "title": "【花影+栖骨联捕·伊赞之土】巨木之森·巨兽堡垒断桥旁（预计96个/104秒）"
+    },
+    {
+      "route": "aoe_fl_bb_is_danqing_01",
+      "title": "【花影+栖骨联捕·群岛秘境】丹青屿·逢花林（预计84个/52秒）"
+    },
+    {
+      "route": "aoe_fl_bb_is_serenity_02",
+      "title": "【花影+栖骨联捕·群岛秘境】无忧岛·酿露工坊（预计36个/26秒）"
+    }
+  ]
+}

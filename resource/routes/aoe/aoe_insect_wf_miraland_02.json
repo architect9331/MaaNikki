@@ -1,0 +1,209 @@
+{
+  "schema_version": 3,
+  "id": "aoe_insect_wf_miraland_02",
+  "title": "【栖骨捕虫·心愿原野】祈愿树林·巨树浅滩（预计111个/129秒）",
+  "map": "miraland",
+  "gather_profile": "bonebloom",
+  "start_radius": 12,
+  "timeout": 355,
+  "teleport": {
+    "name": "巨树浅滩",
+    "province": "心愿原野",
+    "region": "祈愿树林",
+    "x": 11850.974,
+    "y": 9024.453
+  },
+  "material": "栖骨捕虫·心愿原野",
+  "count_materials": [
+    "珠链蝶",
+    "发卡蚱蜢",
+    "芭蕾豆娘"
+  ],
+  "capacity": 111,
+  "points": [
+    {
+      "x": 11850.97,
+      "y": 9024.45,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11869.79,
+      "y": 9026.34,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 12
+      }
+    },
+    {
+      "x": 11911.47,
+      "y": 9086.78,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 14
+      }
+    },
+    {
+      "x": 11984.64,
+      "y": 9071.91,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 15
+      }
+    },
+    {
+      "x": 11973.46,
+      "y": 9038.48,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11947.46,
+      "y": 9021.48,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 12
+      }
+    },
+    {
+      "x": 11982.53,
+      "y": 9012.3,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 8
+      }
+    },
+    {
+      "x": 12059.44,
+      "y": 9140.91,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 15
+      }
+    },
+    {
+      "x": 12037.05,
+      "y": 9124.91,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12019.05,
+      "y": 9139.91,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12011.05,
+      "y": 9148.65,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 8
+      }
+    },
+    {
+      "x": 12000.9,
+      "y": 9183.65,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11970.9,
+      "y": 9180.65,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11959.9,
+      "y": 9165.85,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 10
+      }
+    },
+    {
+      "x": 11991.16,
+      "y": 9232.61,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 10
+      }
+    },
+    {
+      "x": 11961.76,
+      "y": 9212.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11946.76,
+      "y": 9218.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11944.76,
+      "y": 9228.14,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 7
+      }
+    }
+  ]
+}

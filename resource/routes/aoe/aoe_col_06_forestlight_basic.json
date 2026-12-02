@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "aoe_col_06_forestlight_basic",
+  "title": "【花影心期合集】80m 走廊聚虫 + 初始捕虫网收网（10条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "aoe_fl_basic_wf_miraland_01",
+      "title": "【花影聚虫(初始网)·心愿原野】祈愿树林·古铸剑遗址入口（预计235个/131秒）"
+    },
+    {
+      "route": "aoe_fl_basic_wf_miraland_02",
+      "title": "【花影聚虫(初始网)·心愿原野】微风绿野·捕虫小屋（预计225个/173秒）"
+    },
+    {
+      "route": "aoe_fl_basic_wf_miraland_03",
+      "title": "【花影聚虫(初始网)·心愿原野】微风绿野·悠悠垂钓协会花愿镇分部（预计173个/136秒）"
+    },
+    {
+      "route": "aoe_fl_basic_wf_miraland_04",
+      "title": "【花影聚虫(初始网)·心愿原野】小石树田村·斯切尔托老宅（预计118个/106秒）"
+    },
+    {
+      "route": "aoe_fl_basic_iz_miraland_01",
+      "title": "【花影聚虫(初始网)·伊赞之土】埋骨地·古息坡道（预计151个/82秒）"
+    },
+    {
+      "route": "aoe_fl_basic_iz_miraland_02",
+      "title": "【花影聚虫(初始网)·伊赞之土】埋骨地·蓝池北侧疗愈地渡口（预计320个/180秒）"
+    },
+    {
+      "route": "aoe_fl_basic_iz_miraland_03",
+      "title": "【花影聚虫(初始网)·伊赞之土】埋骨地·纪念地（预计22个/21秒）"
+    },
+    {
+      "route": "aoe_fl_basic_iz_miraland_04",
+      "title": "【花影聚虫(初始网)·伊赞之土】巨木之森·巨兽堡垒断桥旁（预计96个/116秒）"
+    },
+    {
+      "route": "aoe_fl_basic_is_danqing_01",
+      "title": "【花影聚虫(初始网)·群岛秘境】丹青屿·逢花林（预计84个/64秒）"
+    },
+    {
+      "route": "aoe_fl_basic_is_serenity_02",
+      "title": "【花影聚虫(初始网)·群岛秘境】无忧岛·酿露工坊（预计36个/34秒）"
+    }
+  ]
+}

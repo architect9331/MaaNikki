@@ -1,0 +1,216 @@
+{
+  "schema_version": 3,
+  "id": "aoe_plant_is_firework_03",
+  "title": "【森之涟双倍·群岛秘境】花焰群岛·月角浅滩（预计102个(催熟×10)/162秒）",
+  "map": "firework",
+  "gather_profile": "firefly_elf_regrow",
+  "start_radius": 12,
+  "timeout": 434,
+  "teleport": {
+    "name": "月角浅滩",
+    "province": "心愿原野",
+    "region": "花焰群岛",
+    "x": 1142.641,
+    "y": 358.56
+  },
+  "material": "森之涟双倍·群岛秘境",
+  "count_materials": [
+    "纽扣松果",
+    "壁灯红椒",
+    "布布果",
+    "路灯花",
+    "满满果",
+    "晴日蝶兰/雨滴蝶兰",
+    "小绵菊",
+    "兔兔妆粉"
+  ],
+  "capacity": 102,
+  "points": [
+    {
+      "x": 1142.64,
+      "y": 358.56,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1057.92,
+      "y": 325.13,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 16,
+        "regrow": true
+      }
+    },
+    {
+      "x": 1029.63,
+      "y": 348.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1003.63,
+      "y": 349.67,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 16,
+        "regrow": true
+      }
+    },
+    {
+      "x": 1016.49,
+      "y": 374.53,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 12,
+        "regrow": true
+      }
+    },
+    {
+      "x": 1027.49,
+      "y": 388.53,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1032.5,
+      "y": 408.9,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 14,
+        "regrow": true
+      }
+    },
+    {
+      "x": 997.82,
+      "y": 405.99,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 988.82,
+      "y": 399.99,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 980.82,
+      "y": 400.99,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 10,
+        "regrow": true
+      }
+    },
+    {
+      "x": 950.71,
+      "y": 402.75,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    },
+    {
+      "x": 966.8,
+      "y": 365.49,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    },
+    {
+      "x": 987.78,
+      "y": 320.62,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    },
+    {
+      "x": 1007.78,
+      "y": 349.62,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1043.78,
+      "y": 352.62,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1057.4,
+      "y": 355.97,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    },
+    {
+      "x": 1054.48,
+      "y": 386.6,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    }
+  ]
+}

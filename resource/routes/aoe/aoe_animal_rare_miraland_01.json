@@ -1,0 +1,84 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_rare_miraland_01",
+  "title": "【仙踪动物清·传奇稀有毛羽】埋骨地·蓝池北侧疗愈地渡口（预计3个/34秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 126,
+  "teleport": {
+    "name": "蓝池北侧疗愈地渡口",
+    "province": "伊赞之土",
+    "region": "埋骨地",
+    "x": 7605.469,
+    "y": 4714.484
+  },
+  "material": "仙踪动物清·传奇稀有毛羽",
+  "count_materials": [
+    "涅拉羽",
+    "蓝珀鸟羽"
+  ],
+  "capacity": 4,
+  "points": [
+    {
+      "x": 7605.47,
+      "y": 4714.48,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7607.47,
+      "y": 4696.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7616.47,
+      "y": 4675.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7628.47,
+      "y": 4639.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7637.47,
+      "y": 4609.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7643.47,
+      "y": 4591.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7665.71,
+      "y": 4580.14,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    }
+  ]
+}

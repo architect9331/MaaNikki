@@ -1,0 +1,54 @@
+{
+  "schema_version": 3,
+  "id": "aoe_fl_bb_iz_miraland_03",
+  "title": "【花影+栖骨联捕·伊赞之土】埋骨地·纪念地（预计22个/17秒）",
+  "map": "miraland",
+  "gather_profile": "forest_light_bonebloom",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "纪念地",
+    "province": "伊赞之土",
+    "region": "埋骨地",
+    "x": 7065.165,
+    "y": 4255.362
+  },
+  "material": "花影+栖骨联捕·伊赞之土",
+  "count_materials": [
+    "珠链蝶",
+    "革袋甲",
+    "木夹跳甲"
+  ],
+  "capacity": 22,
+  "points": [
+    {
+      "x": 7065.16,
+      "y": 4255.36,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7063.14,
+      "y": 4254.36,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7040.14,
+      "y": 4265.98,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 22
+      }
+    }
+  ]
+}

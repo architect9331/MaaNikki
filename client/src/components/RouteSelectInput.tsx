@@ -399,13 +399,14 @@ export function RouteSelectInput({
 }
 
 
-type MultiFilterCategory = 'all' | 'regional' | 'category' | 'collection' | 'user';
+type MultiFilterCategory = 'all' | 'aoe' | 'regional' | 'category' | 'collection' | 'user';
 
 const CATEGORY_TABS: Array<{ id: MultiFilterCategory; label: string }> = [
   { id: 'all', label: '全部' },
+  { id: 'collection', label: '推荐合集' },
+  { id: 'aoe', label: '范围套装' },
   { id: 'regional', label: '区域全收集' },
   { id: 'category', label: '分类速刷' },
-  { id: 'collection', label: '推荐合集' },
   { id: 'user', label: '我的路线' },
 ];
 
@@ -413,6 +414,7 @@ function matchRouteCategory(item: RouteSummary, cat: MultiFilterCategory): boole
   if (cat === 'all') return true;
   if (cat === 'user') return !item.builtin;
   if (cat === 'collection') return item.kind === 'route_collection';
+  if (cat === 'aoe') return item.id.startsWith('aoe_') && item.kind !== 'route_collection';
   if (cat === 'regional') return item.id.startsWith('gb_all_');
   if (cat === 'category') return item.id.startsWith('gb_cat_');
   return true;

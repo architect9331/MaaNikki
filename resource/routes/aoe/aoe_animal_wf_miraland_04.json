@@ -1,0 +1,190 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_wf_miraland_04",
+  "title": "【仙踪动物清·心愿原野】小石树田村·斯切尔托老宅（预计16个/58秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 184,
+  "teleport": {
+    "name": "斯切尔托老宅",
+    "province": "心愿原野",
+    "region": "小石树田村",
+    "x": 9071.793,
+    "y": 10403.813
+  },
+  "material": "仙踪动物清·心愿原野",
+  "count_materials": [
+    "花香羊毛",
+    "蓝珀鸟羽",
+    "名流鸦羽",
+    "抱抱绒团",
+    "衬衫毛团",
+    "礅礅毛团",
+    "兔尾绒团",
+    "领结毛团"
+  ],
+  "capacity": 16,
+  "points": [
+    {
+      "x": 9071.79,
+      "y": 10403.81,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9076.79,
+      "y": 10390.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9082.79,
+      "y": 10390.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9088.79,
+      "y": 10381.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9079.79,
+      "y": 10372.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9079.99,
+      "y": 10370.68,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    },
+    {
+      "x": 9064.56,
+      "y": 10354.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9049.56,
+      "y": 10357.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9031.56,
+      "y": 10372.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9008.56,
+      "y": 10373.28,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 5
+      }
+    },
+    {
+      "x": 9028.56,
+      "y": 10399.28,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9034.56,
+      "y": 10420.28,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9040.56,
+      "y": 10435.28,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9044.21,
+      "y": 10439.47,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    },
+    {
+      "x": 9079.21,
+      "y": 10447.47,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9103.21,
+      "y": 10462.47,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9118.21,
+      "y": 10453.47,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9131.0,
+      "y": 10460.1,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 3
+      }
+    }
+  ]
+}

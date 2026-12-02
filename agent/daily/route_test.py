@@ -55,7 +55,7 @@ def _route_teleport_targets(model) -> list[tuple[str, str, str]]:
 
 NAVIGATION_ACTIONS = {"", "teleport", "wait"}
 # Actions a user route may run. Others need task-specific setup from their daily task.
-USER_ACTIONS = NAVIGATION_ACTIONS | {"collect", "insect", "fishing", "bottle", "macro", "key"}
+USER_ACTIONS = NAVIGATION_ACTIONS | {"collect", "insect", "fishing", "bottle", "macro", "key", "aoe_gather"}
 USER_MACROS = {"starsea_fall", "zhaoxi_attack"}
 TRIAL_FILE = ROOT / "config/route_trial.json"
 TRIAL_PUBLISH_INTERVAL = 0.35
@@ -136,6 +136,7 @@ def read_test_document(resource: Path, settings: dict):
             for candidate in (
                 ROOT / "config/routes" / path.name,
                 resource / "routes/collections" / path.name,
+                resource / "routes/aoe" / path.name,
                 resource / "routes/gingerbread" / path.name,
                 resource / "routes/daily" / path.name,
             ):
@@ -148,6 +149,8 @@ def read_test_document(resource: Path, settings: dict):
         path = resource / "routes" / "daily" / (name+".json")
         if not path.is_file():
             path = resource / "routes" / "collections" / (name+".json")
+        if not path.is_file():
+            path = resource / "routes" / "aoe" / (name+".json")
         if not path.is_file():
             path = resource / "routes" / "gingerbread" / (name+".json")
         if not path.is_file():
@@ -270,6 +273,11 @@ def test_document(resource: Path, settings: dict, *, document=None):
             raise NavigationError(f"第 {index+1} 点的动作或参数格式无效。")
         if action == "wait" and not number(param.get("seconds"), 0, 180):
             raise NavigationError(f"第 {index+1} 点的等待时间须为 0–180 秒。")
+        if action == "aoe_gather":
+            from navigation.aoe_gather import validate_aoe_params
+            aoe_err = validate_aoe_params(param)
+            if aoe_err:
+                raise NavigationError(f"第 {index+1} 点：{aoe_err}")
         if mode == "full" and (action not in USER_ACTIONS
                                or action == "macro" and param.get("id") not in USER_MACROS):
             raise NavigationError(f"第 {index+1} 点的动作不能用于自定义路线。")
@@ -466,6 +474,16 @@ class RouteTest(Runtime):
 
     def prepare_route(self, settings, actions, inputs):
         """Task-specific setup after arriving at the route start, before walking."""
+        route_doc = getattr(getattr(actions, "route", None), "document", None)
+        if not isinstance(route_doc, dict):
+            return
+        from navigation.aoe_gather import AoeGatherController, inspect_route_requirements
+        reqs = inspect_route_requirements(route_doc)
+        if reqs.has_aoe_points or reqs.uses_forest_light:
+            ctrl = AoeGatherController(self, inputs, self.event, settings=settings)
+            if actions is not None:
+                actions.aoe_gather = ctrl
+            ctrl.prepare(route_doc, actions=actions)
 
     def _resolve_locked_teleport_account(self, *, allow_focus=False):
         """Resolve UID-scoped account state from live pixels; never guess from saved index."""
@@ -651,7 +669,9 @@ class RouteTest(Runtime):
                     "mode": mode,
                     "empty_streak": consecutive_empty_routes,
                     **({k: settings[k] for k in ("adaptive_exit", "quiet_seconds", "initial_wait_seconds",
-                                                 "gingerbread_summon", "gingerbread_ability_plan")
+                                                 "gingerbread_summon", "gingerbread_ability_plan",
+                                                 "aoe_auto_setup", "aoe_ability_plan",
+                                                 "firefly_regrow", "insect_harvest_mode")
                         if k in settings}),
                 }
                 ok = runner.run_single(child_run_settings, prepared=(model, spec),
@@ -997,6 +1017,18 @@ class RouteTest(Runtime):
                 if teleporter.confirmed_spires:
                     result["confirmed_spires"] = [list(item) for item in teleporter.confirmed_spires]
             active_route = getattr(navigator, "active_route", None) or model
+            if actions is not None and getattr(actions, "aoe_gather", None) is not None:
+                actions.aoe_gather.finalize_before_teleport(actions)
+                aoe_sum = actions.aoe_summary()
+                if aoe_sum:
+                    result["aoe_gather"] = aoe_sum
+                    self.log(
+                        f"【范围采集汇总】施放 {aoe_sum['casts']} 次"
+                        + (f"（含催熟 {aoe_sum['regrow_casts']} 次）" if aoe_sum.get("regrow_casts") else "")
+                        + (f"（收网 {aoe_sum['harvest_stops']} 次）" if aoe_sum.get("harvest_stops") else "")
+                        + f"，实测拾取 {aoe_sum['total_picked']} 个材料。",
+                        detail=True,
+                    )
             if actions is not None and hasattr(actions, "gingerbread_summary"):
                 gb_summary = actions.gingerbread_summary()
                 if gb_summary and gb_summary.get("waypoints_analyzed", 0) > 0:
@@ -1007,6 +1039,7 @@ class RouteTest(Runtime):
             if not self.dev_only:
                 route_title = str(model.document.get("title") or model.id)
                 gb = result.get("gingerbread")
+                aoe = result.get("aoe_gather")
                 if isinstance(gb, dict) and gb.get("picked_by_name") and int(gb.get("total_picked", 0)) > 0:
                     try_record_adventure_entry(
                         ROOT,
@@ -1017,6 +1050,18 @@ class RouteTest(Runtime):
                         detail=f"实测拾取 {gb['total_picked']} 个材料",
                         runs=1,
                         items=dict(gb["picked_by_name"]),
+                        status="completed" if result.get("success") else "partial",
+                    )
+                elif isinstance(aoe, dict) and aoe.get("picked_by_name") and int(aoe.get("total_picked", 0)) > 0:
+                    try_record_adventure_entry(
+                        ROOT,
+                        self,
+                        category="open_world",
+                        task=self.telemetry_mode(mode),
+                        title=f"{self.label} · {route_title}",
+                        detail=f"范围采集实测拾取 {aoe['total_picked']} 个材料",
+                        runs=1,
+                        items=dict(aoe["picked_by_name"]),
                         status="completed" if result.get("success") else "partial",
                     )
                 elif result.get("success") and actions is not None and getattr(actions, "count", 0) > 0:
@@ -1091,7 +1136,11 @@ class RouteTest(Runtime):
                 try:
                     write_json(self.directory / "result.json", result)
                     gb = result.get("gingerbread")
-                    picked_n = int(gb.get("total_picked", 0)) if isinstance(gb, dict) else 0
+                    aoe = result.get("aoe_gather")
+                    picked_n = (
+                        (int(gb.get("total_picked", 0)) if isinstance(gb, dict) else 0)
+                        + (int(aoe.get("total_picked", 0)) if isinstance(aoe, dict) else 0)
+                    )
                     if result["success"]:
                         status = (
                             f"{self.label}完成（拾取 {picked_n} 个材料）。"

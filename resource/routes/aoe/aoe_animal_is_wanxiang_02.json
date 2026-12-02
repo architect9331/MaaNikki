@@ -1,0 +1,209 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_is_wanxiang_02",
+  "title": "【仙踪动物清·群岛秘境】万相境·抽签大楼（预计25个/58秒）",
+  "map": "wanxiang",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 184,
+  "teleport": {
+    "name": "抽签大楼",
+    "province": "伊赞之土",
+    "region": "万相境",
+    "x": 1461.008,
+    "y": 1112.867
+  },
+  "material": "仙踪动物清·群岛秘境",
+  "count_materials": [
+    "胭脂翎羽",
+    "蓝珀鸟羽",
+    "画眉毛团"
+  ],
+  "capacity": 25,
+  "points": [
+    {
+      "x": 1461.01,
+      "y": 1112.87,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1463.01,
+      "y": 1114.87,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1485.85,
+      "y": 1142.06,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 6
+      }
+    },
+    {
+      "x": 1493.85,
+      "y": 1118.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1517.85,
+      "y": 1091.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1505.85,
+      "y": 1064.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1505.85,
+      "y": 1046.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1496.85,
+      "y": 1046.6,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1493.9,
+      "y": 1047.6,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 6
+      }
+    },
+    {
+      "x": 1478.99,
+      "y": 1046.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1460.99,
+      "y": 1046.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1454.99,
+      "y": 1025.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1448.99,
+      "y": 1019.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1434.99,
+      "y": 1020.95,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 7
+      }
+    },
+    {
+      "x": 1426.44,
+      "y": 1016.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1405.44,
+      "y": 1028.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1402.44,
+      "y": 1043.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1402.44,
+      "y": 1046.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1399.44,
+      "y": 1049.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1396.44,
+      "y": 1052.95,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1391.44,
+      "y": 1051.72,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 6
+      }
+    }
+  ]
+}

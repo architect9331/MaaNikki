@@ -1,0 +1,82 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_wf_miraland_02",
+  "title": "【仙踪动物清·心愿原野】祈愿树林·巨树居民区（预计10个/24秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "巨树居民区",
+    "province": "心愿原野",
+    "region": "祈愿树林",
+    "x": 11959.301,
+    "y": 9084.286
+  },
+  "material": "仙踪动物清·心愿原野",
+  "count_materials": [
+    "蓝珀鸟羽",
+    "兜帽绒羽",
+    "明珠翎羽",
+    "抱抱绒团"
+  ],
+  "capacity": 10,
+  "points": [
+    {
+      "x": 11959.3,
+      "y": 9084.29,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11961.3,
+      "y": 9082.21,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11967.4,
+      "y": 9071.21,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 7
+      }
+    },
+    {
+      "x": 11966.67,
+      "y": 9073.21,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11954.67,
+      "y": 9109.21,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11949.67,
+      "y": 9136.84,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 3
+      }
+    }
+  ]
+}

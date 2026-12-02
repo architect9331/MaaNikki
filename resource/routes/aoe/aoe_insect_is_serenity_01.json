@@ -1,0 +1,52 @@
+{
+  "schema_version": 3,
+  "id": "aoe_insect_is_serenity_01",
+  "title": "【栖骨捕虫·群岛秘境】无忧岛·酿露工坊（预计17个/13秒）",
+  "map": "serenity",
+  "gather_profile": "bonebloom",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "酿露工坊",
+    "province": "心愿原野",
+    "region": "无忧岛",
+    "x": 1062.648,
+    "y": 439.809
+  },
+  "material": "栖骨捕虫·群岛秘境",
+  "count_materials": [
+    "珠链蝶",
+    "美食家蜜蜂"
+  ],
+  "capacity": 17,
+  "points": [
+    {
+      "x": 1062.65,
+      "y": 439.81,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1064.65,
+      "y": 438.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1067.65,
+      "y": 442.98,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 17
+      }
+    }
+  ]
+}

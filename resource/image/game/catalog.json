@@ -240,6 +240,14 @@
       "template": "game/ui/IconAbilityEagleEye.png",
       "roi": null
     },
+    "IconAbilityFireflyElf": {
+      "template": "game/ui/IconAbilityFireflyElf.png",
+      "roi": null
+    },
+    "IconAbilityCleanAnimal": {
+      "template": "game/ui/IconAbilityCleanAnimal.png",
+      "roi": null
+    },
     "IconClickSkip": {
       "template": "game/ui/IconClickSkip.png",
       "roi": [

@@ -1,0 +1,333 @@
+{
+  "schema_version": 3,
+  "id": "aoe_plant_rare_miraland_02",
+  "title": "【森之涟双倍·稀有演化植物】埋骨地·龙埙遗所（预计61个(催熟×9)/162秒）",
+  "map": "miraland",
+  "gather_profile": "firefly_elf_regrow",
+  "start_radius": 12,
+  "timeout": 435,
+  "teleport": {
+    "name": "龙埙遗所",
+    "province": "伊赞之土",
+    "region": "埋骨地",
+    "x": 8586.154,
+    "y": 5376.194
+  },
+  "material": "森之涟双倍·稀有演化植物",
+  "count_materials": [
+    "烛融花/烛荧花",
+    "小野菊",
+    "风舞花",
+    "纽扣松果",
+    "满满果"
+  ],
+  "capacity": 80,
+  "points": [
+    {
+      "x": 8586.15,
+      "y": 5376.19,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8602.75,
+      "y": 5415.22,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 10,
+        "regrow": true
+      }
+    },
+    {
+      "x": 8619.75,
+      "y": 5447.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8624.14,
+      "y": 5451.46,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 10,
+        "regrow": true
+      }
+    },
+    {
+      "x": 8620.14,
+      "y": 5474.46,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8624.88,
+      "y": 5482.33,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    },
+    {
+      "x": 8635.88,
+      "y": 5502.33,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8638.88,
+      "y": 5505.33,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8644.88,
+      "y": 5505.33,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8653.88,
+      "y": 5496.33,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8654.04,
+      "y": 5490.97,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    },
+    {
+      "x": 8651.45,
+      "y": 5498.97,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8642.45,
+      "y": 5516.97,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8648.45,
+      "y": 5552.97,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8634.45,
+      "y": 5568.39,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 16,
+        "regrow": true
+      }
+    },
+    {
+      "x": 8632.2,
+      "y": 5559.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8611.2,
+      "y": 5550.14,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8609.2,
+      "y": 5551.14,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    },
+    {
+      "x": 8609.37,
+      "y": 5533.31,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8600.37,
+      "y": 5521.31,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8604.37,
+      "y": 5519.31,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 8,
+        "regrow": true
+      }
+    },
+    {
+      "x": 8603.37,
+      "y": 5524.31,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8612.37,
+      "y": 5533.31,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8648.37,
+      "y": 5542.31,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8666.76,
+      "y": 5545.21,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    },
+    {
+      "x": 8683.76,
+      "y": 5532.28,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8692.76,
+      "y": 5535.28,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8695.41,
+      "y": 5536.28,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 2,
+        "regrow": false
+      }
+    },
+    {
+      "x": 8660.46,
+      "y": 5526.28,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8624.46,
+      "y": 5535.28,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8591.46,
+      "y": 5544.28,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 8580.46,
+      "y": 5537.53,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    }
+  ]
+}

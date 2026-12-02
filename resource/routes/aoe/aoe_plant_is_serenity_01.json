@@ -1,0 +1,85 @@
+{
+  "schema_version": 3,
+  "id": "aoe_plant_is_serenity_01",
+  "title": "【森之涟双倍·群岛秘境】无忧岛·守望之地（预计24个(催熟×1)/29秒）",
+  "map": "serenity",
+  "gather_profile": "firefly_elf_regrow",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "守望之地",
+    "province": "心愿原野",
+    "region": "无忧岛",
+    "x": 795.589,
+    "y": 511.792
+  },
+  "material": "森之涟双倍·群岛秘境",
+  "count_materials": [
+    "小绵菊",
+    "风絮草"
+  ],
+  "capacity": 24,
+  "points": [
+    {
+      "x": 795.59,
+      "y": 511.79,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 797.59,
+      "y": 513.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 806.59,
+      "y": 510.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 815.59,
+      "y": 516.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 815.59,
+      "y": 522.79,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 809.59,
+      "y": 537.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 798.59,
+      "y": 534.87,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 24,
+        "regrow": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,340 @@
+{
+  "schema_version": 3,
+  "id": "aoe_fl_bb_wf_miraland_02",
+  "title": "【花影+栖骨联捕·心愿原野】微风绿野·捕虫小屋（预计225个/141秒）",
+  "map": "miraland",
+  "gather_profile": "forest_light_bonebloom",
+  "start_radius": 12,
+  "timeout": 383,
+  "teleport": {
+    "name": "捕虫小屋",
+    "province": "心愿原野",
+    "region": "微风绿野",
+    "x": 10143.896,
+    "y": 10474.933
+  },
+  "material": "花影+栖骨联捕·心愿原野",
+  "count_materials": [
+    "珠链蝶",
+    "发卡蚱蜢",
+    "美食家蜜蜂",
+    "芭蕾豆娘",
+    "花球娘",
+    "风铃子"
+  ],
+  "capacity": 225,
+  "points": [
+    {
+      "x": 10143.9,
+      "y": 10474.93,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10145.9,
+      "y": 10482.51,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10157.9,
+      "y": 10479.51,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10187.9,
+      "y": 10461.51,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 33
+      }
+    },
+    {
+      "x": 10192.16,
+      "y": 10456.51,
+      "radius": 3.2,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10188.16,
+      "y": 10491.51,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10203.16,
+      "y": 10518.51,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 31
+      }
+    },
+    {
+      "x": 10223.13,
+      "y": 10547.44,
+      "radius": 3.2,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10216.92,
+      "y": 10543.44,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10186.92,
+      "y": 10564.44,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 30
+      }
+    },
+    {
+      "x": 10156.92,
+      "y": 10585.44,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10132.92,
+      "y": 10591.44,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10099.92,
+      "y": 10582.44,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 32
+      }
+    },
+    {
+      "x": 10078.92,
+      "y": 10561.44,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10076.92,
+      "y": 10555.65,
+      "radius": 3.2,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10081.16,
+      "y": 10554.06,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10081.16,
+      "y": 10551.06,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10063.16,
+      "y": 10524.06,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 29
+      }
+    },
+    {
+      "x": 10060.16,
+      "y": 10488.06,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10072.16,
+      "y": 10455.06,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10070.16,
+      "y": 10450.06,
+      "radius": 3.2,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10068.97,
+      "y": 10483.06,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10044.97,
+      "y": 10507.06,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10032.97,
+      "y": 10523.06,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10028.97,
+      "y": 10551.06,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 28
+      }
+    },
+    {
+      "x": 10004.97,
+      "y": 10575.06,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9976.97,
+      "y": 10595.06,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9963.97,
+      "y": 10600.82,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 28
+      }
+    },
+    {
+      "x": 9992.97,
+      "y": 10620.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10013.97,
+      "y": 10644.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10019.97,
+      "y": 10671.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10034.97,
+      "y": 10674.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10052.97,
+      "y": 10683.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10056.04,
+      "y": 10688.24,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 14
+      }
+    }
+  ]
+}

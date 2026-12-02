@@ -26,7 +26,11 @@
       "quiet_seconds": 6.0,
       "initial_wait_seconds": 9.0,
       "gingerbread_summon": true,
-      "gingerbread_ability_plan": 3
+      "gingerbread_ability_plan": 3,
+      "aoe_auto_setup": true,
+      "aoe_ability_plan": 3,
+      "firefly_regrow": true,
+      "insect_harvest_mode": "auto"
     },
     "post_delay": 0,
     "next": []
@@ -40,6 +44,30 @@
       60
     ],
     "template": "game/ui/IconAbilityGingerbread.png",
+    "threshold": 0.7,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Navigation_FireflyElfAbility": {
+    "recognition": "TemplateMatch",
+    "roi": [
+      1073,
+      631,
+      60,
+      60
+    ],
+    "template": "game/ui/IconAbilityFireflyElf.png",
+    "threshold": 0.7,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Navigation_CleanAnimalAbility": {
+    "recognition": "TemplateMatch",
+    "roi": [
+      1073,
+      631,
+      60,
+      60
+    ],
+    "template": "game/ui/IconAbilityCleanAnimal.png",
     "threshold": 0.7,
     "action": "DoNothing"
   },

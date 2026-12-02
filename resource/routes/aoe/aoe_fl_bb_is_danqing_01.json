@@ -1,0 +1,144 @@
+{
+  "schema_version": 3,
+  "id": "aoe_fl_bb_is_danqing_01",
+  "title": "【花影+栖骨联捕·群岛秘境】丹青屿·逢花林（预计84个/52秒）",
+  "map": "danqing",
+  "gather_profile": "forest_light_bonebloom",
+  "start_radius": 12,
+  "timeout": 171,
+  "teleport": {
+    "name": "逢花林",
+    "province": "心愿原野",
+    "region": "丹青屿",
+    "x": 1749.147,
+    "y": 1183.285
+  },
+  "material": "花影+栖骨联捕·群岛秘境",
+  "count_materials": [
+    "珠链蝶",
+    "玉簪蚱蜢",
+    "织衣蛛"
+  ],
+  "capacity": 84,
+  "points": [
+    {
+      "x": 1749.15,
+      "y": 1183.29,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1751.15,
+      "y": 1187.11,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1760.15,
+      "y": 1187.11,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1775.15,
+      "y": 1166.11,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 28
+      }
+    },
+    {
+      "x": 1778.97,
+      "y": 1155.11,
+      "radius": 3.2,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1765.97,
+      "y": 1130.48,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1741.97,
+      "y": 1109.48,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1744.97,
+      "y": 1082.48,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 29
+      }
+    },
+    {
+      "x": 1768.97,
+      "y": 1061.48,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1789.97,
+      "y": 1034.48,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1807.97,
+      "y": 1016.48,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1816.97,
+      "y": 1013.48,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1821.1,
+      "y": 1020.48,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 27
+      }
+    }
+  ]
+}

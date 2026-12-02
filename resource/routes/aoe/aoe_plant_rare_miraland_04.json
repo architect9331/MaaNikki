@@ -1,0 +1,96 @@
+{
+  "schema_version": 3,
+  "id": "aoe_plant_rare_miraland_04",
+  "title": "【森之涟双倍·稀有演化植物】磐城·启明学庭（预计30个(催熟×5)/97秒）",
+  "map": "miraland",
+  "gather_profile": "firefly_elf_regrow",
+  "start_radius": 12,
+  "timeout": 277,
+  "teleport": {
+    "name": "启明学庭",
+    "province": "伊赞之土",
+    "region": "磐城",
+    "x": 3886.897,
+    "y": 2816.416
+  },
+  "material": "森之涟双倍·稀有演化植物",
+  "count_materials": [
+    "机芯果"
+  ],
+  "capacity": 30,
+  "points": [
+    {
+      "x": 3886.9,
+      "y": 2816.42,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3955.37,
+      "y": 2775.96,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    },
+    {
+      "x": 3971.91,
+      "y": 2710.42,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4016.83,
+      "y": 2718.17,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    },
+    {
+      "x": 4031.19,
+      "y": 2639.74,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    },
+    {
+      "x": 3987.83,
+      "y": 2631.61,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 6,
+        "regrow": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "schema_version": 3,
+  "id": "aoe_plant_rare_miraland_01",
+  "title": "【森之涟双倍·稀有演化植物】埋骨地·纪念地（预计12个(催熟×1)/26秒）",
+  "map": "miraland",
+  "gather_profile": "firefly_elf_regrow",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "纪念地",
+    "province": "伊赞之土",
+    "region": "埋骨地",
+    "x": 7065.165,
+    "y": 4255.362
+  },
+  "material": "森之涟双倍·稀有演化植物",
+  "count_materials": [
+    "烛融花/烛荧花"
+  ],
+  "capacity": 12,
+  "points": [
+    {
+      "x": 7065.16,
+      "y": 4255.36,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7067.16,
+      "y": 4251.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7073.16,
+      "y": 4242.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7073.16,
+      "y": 4236.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7082.16,
+      "y": 4236.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7084.82,
+      "y": 4240.82,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "firefly_elf",
+        "wait_s": 1.35,
+        "expected_count": 12,
+        "regrow": true
+      }
+    }
+  ]
+}

@@ -294,6 +294,213 @@ class GingerbreadSpec:
 
 
 @dataclass(frozen=True)
+class GatherSuitSpec:
+    """Verified geometry and kinematic parameters for Tier 1 range-gathering suits."""
+    key: str
+    label: str
+    short_label: str
+    ability_action: str
+    kinds: tuple[str, ...]
+    shape: str  # "sphere3d" | "cyl2d" | "cube3d" | "corridor3d"
+    aura_radius_m: float
+    safe_radius_m: float
+    max_dz_m: float
+    min_anchor_sep_m: float
+    run_speed_mps: float = 6.2
+    teleport_overhead_s: float = 10.5
+    cast_s: float = 1.35
+    cast_cd_s: float = 1.2
+    regrow: bool = False
+    regrow_min_cluster: int = 3
+    regrow_first_s: float = 9.2
+    regrow_next_s: float = 6.1
+    bag_capacity: int = 0
+    attract_rate_ips: float = 2.0
+    harvest_swings: int = 1
+    harvest_s: float = 2.0
+    max_spire_dist_px: float = 240.0
+
+    @property
+    def safe_radius_px(self) -> float:
+        return self.safe_radius_m / M_PER_MAP_PX
+
+    @property
+    def aura_radius_px(self) -> float:
+        return self.aura_radius_m / M_PER_MAP_PX
+
+    def with_radius(self, radius_m: float | None) -> "GatherSuitSpec":
+        if radius_m is None or radius_m <= 0:
+            return self
+        clamped = max(6.0, min(self.aura_radius_m, float(radius_m)))
+        sep = max(12.0, min(self.min_anchor_sep_m, clamped * 1.45))
+        return GatherSuitSpec(
+            key=self.key,
+            label=self.label,
+            short_label=self.short_label,
+            ability_action=self.ability_action,
+            kinds=self.kinds,
+            shape=self.shape,
+            aura_radius_m=self.aura_radius_m,
+            safe_radius_m=clamped,
+            max_dz_m=self.max_dz_m,
+            min_anchor_sep_m=sep,
+            run_speed_mps=self.run_speed_mps,
+            teleport_overhead_s=self.teleport_overhead_s,
+            cast_s=self.cast_s,
+            cast_cd_s=self.cast_cd_s,
+            regrow=self.regrow,
+            regrow_min_cluster=self.regrow_min_cluster,
+            regrow_first_s=self.regrow_first_s,
+            regrow_next_s=self.regrow_next_s,
+            bag_capacity=self.bag_capacity,
+            attract_rate_ips=self.attract_rate_ips,
+            harvest_swings=self.harvest_swings,
+            harvest_s=self.harvest_s,
+            max_spire_dist_px=self.max_spire_dist_px,
+        )
+
+
+GATHER_SUIT_SPECS: dict[str, GatherSuitSpec] = {
+    "gingerbread": GatherSuitSpec(
+        key="gingerbread",
+        label="绽若颂愿心·幸福雪未融（姜饼人全能）",
+        short_label="姜饼人",
+        ability_action="wait",
+        kinds=("plant", "insect", "animal", "fish"),
+        shape="sphere3d",
+        aura_radius_m=15.0,
+        safe_radius_m=13.8,
+        max_dz_m=4.8,
+        min_anchor_sep_m=20.5,
+    ),
+    "firefly_elf_regrow": GatherSuitSpec(
+        key="firefly_elf_regrow",
+        label="森之涟·芳间巡游（植物15m双倍催熟）",
+        short_label="森之涟双倍",
+        ability_action="firefly_elf",
+        kinds=("plant",),
+        shape="cyl2d",
+        aura_radius_m=15.0,
+        safe_radius_m=13.8,
+        max_dz_m=8.0,
+        min_anchor_sep_m=21.5,
+        cast_s=1.35,
+        cast_cd_s=1.15,
+        regrow=True,
+        regrow_min_cluster=3,
+        max_spire_dist_px=245.0,
+    ),
+    "firefly_elf": GatherSuitSpec(
+        key="firefly_elf",
+        label="森之涟·芳间巡游（植物15m极速单采）",
+        short_label="森之涟极速",
+        ability_action="firefly_elf",
+        kinds=("plant",),
+        shape="cyl2d",
+        aura_radius_m=15.0,
+        safe_radius_m=13.8,
+        max_dz_m=8.0,
+        min_anchor_sep_m=21.5,
+        cast_s=1.35,
+        cast_cd_s=1.15,
+        regrow=False,
+        max_spire_dist_px=245.0,
+    ),
+    "godmother": GatherSuitSpec(
+        key="godmother",
+        label="仙踪绮遇·洁净魔法（动物26.5m瞬清）",
+        short_label="仙踪动物清",
+        ability_action="clean_animal",
+        kinds=("animal",),
+        shape="sphere3d",
+        aura_radius_m=26.5,
+        safe_radius_m=24.0,
+        max_dz_m=10.0,
+        min_anchor_sep_m=36.0,
+        cast_s=0.9,
+        cast_cd_s=5.0,
+        max_spire_dist_px=260.0,
+    ),
+    "bonebloom": GatherSuitSpec(
+        key="bonebloom",
+        label="栖骨生花·璨花捕影（昆虫40m立方瞬捕）",
+        short_label="栖骨捕虫",
+        ability_action="catch_insect",
+        kinds=("insect",),
+        shape="cube3d",
+        aura_radius_m=20.0,
+        safe_radius_m=18.5,
+        max_dz_m=18.0,
+        min_anchor_sep_m=29.0,
+        cast_s=1.65,
+        cast_cd_s=1.65,
+        max_spire_dist_px=260.0,
+    ),
+    "forest_light": GatherSuitSpec(
+        key="forest_light",
+        label="花影心期·栖林沐光（80m聚虫+初始网收）",
+        short_label="花影聚虫",
+        ability_action="forest_light_harvest",
+        kinds=("insect",),
+        shape="corridor3d",
+        aura_radius_m=78.0,
+        safe_radius_m=68.0,
+        max_dz_m=26.0,
+        min_anchor_sep_m=62.0,
+        cast_s=0.0,
+        cast_cd_s=0.0,
+        bag_capacity=30,
+        attract_rate_ips=2.0,
+        harvest_swings=6,
+        harvest_s=6.0,
+        max_spire_dist_px=290.0,
+    ),
+    "forest_light_bonebloom": GatherSuitSpec(
+        key="forest_light_bonebloom",
+        label="花影心期+栖骨生花（80m聚虫一网全收）",
+        short_label="花影栖骨联",
+        ability_action="forest_light_harvest",
+        kinds=("insect",),
+        shape="corridor3d",
+        aura_radius_m=78.0,
+        safe_radius_m=68.0,
+        max_dz_m=26.0,
+        min_anchor_sep_m=62.0,
+        cast_s=0.0,
+        cast_cd_s=0.0,
+        bag_capacity=30,
+        attract_rate_ips=2.0,
+        harvest_swings=1,
+        harvest_s=2.0,
+        max_spire_dist_px=290.0,
+    ),
+}
+
+
+def _point_in_suit_range(
+    suit: GatherSuitSpec,
+    ax: float,
+    ay: float,
+    az: float,
+    px: float,
+    py: float,
+    pz: float,
+    radius_m: float | None = None,
+) -> bool:
+    r = suit.safe_radius_m if radius_m is None else radius_m
+    dz = abs(pz - az)
+    if dz > suit.max_dz_m:
+        return False
+    dx_m = abs(px - ax) * M_PER_MAP_PX
+    dy_m = abs(py - ay) * M_PER_MAP_PX
+    if suit.shape == "cube3d":
+        return dx_m <= r and dy_m <= r
+    if suit.shape == "cyl2d":
+        return (dx_m * dx_m + dy_m * dy_m) <= r * r
+    return (dx_m * dx_m + dy_m * dy_m + dz * dz) <= r * r
+
+
+@dataclass(frozen=True)
 class MaterialPoint:
     id: str
     catalog_id: str
@@ -341,6 +548,10 @@ class GeneratedRoutePlan:
     walk_distance_m: float
     estimated_seconds: float
     efficiency_per_min: float
+    suit_profile: str = "gingerbread"
+    effective_yield: int = 0
+    regrow_casts: int = 0
+    harvest_stops: int = 0
 
 
 class PearPalMaterialCatalog:
@@ -888,6 +1099,80 @@ class TerrainWalkabilityGrid:
                     else:
                         sep_term = min(sep_m, 26.5) * 2.2
                 sc = covered * 100.0 + sep_term - r * 0.32 - slp_pen - obs_pen
+                if sc > best_score:
+                    best_score = sc
+                    best_pt = (round(tx, 2), round(ty, 2), round(tz, 2))
+            if not existing_anchors and best_score >= len(points) * 100.0 - 15.0:
+                break
+        return best_pt
+
+    def find_walkable_anchor_for_suit(
+        self,
+        points: list[MaterialPoint],
+        suit: GatherSuitSpec,
+        existing_anchors: list[tuple[float, float, float]] | None = None,
+    ) -> tuple[float, float, float]:
+        """Find a safe walkable ground anchor covering ``points`` under ``suit`` geometry."""
+        cx = sum(p.x for p in points) / len(points)
+        cy = sum(p.y for p in points) / len(points)
+        cz = float(np.median([p.z for p in points]))
+        gz = self.elevation(cx, cy, default=cz)
+        anchor_z = gz if (not math.isnan(gz) and abs(gz - cz) <= max(6.5, suit.max_dz_m)) else cz
+
+        def count_covered(tx: float, ty: float, tz: float, tol_m: float = 0.0) -> int:
+            r_lim = suit.safe_radius_m + tol_m
+            return sum(
+                1 for p in points if _point_in_suit_range(suit, tx, ty, tz, p.x, p.y, p.z, r_lim)
+            )
+
+        def min_sep_m(tx: float, ty: float, tz: float) -> float:
+            if not existing_anchors:
+                return 999.0
+            best = 999.0
+            for ax, ay, az in existing_anchors:
+                if abs(tz - az) <= max(10.5, suit.max_dz_m):
+                    d_m = math.hypot(tx - ax, ty - ay) * M_PER_MAP_PX
+                    if d_m < best:
+                        best = d_m
+            return best
+
+        if not existing_anchors:
+            if self.is_walkable(cx, cy, ref_z=anchor_z, max_slope=34.0) and not self.has_obstacle_near(cx, cy, clearance_px=3.8):
+                if count_covered(cx, cy, anchor_z) == len(points):
+                    return round(cx, 2), round(cy, 2), round(anchor_z, 2)
+
+        best_pt = (round(cx, 2), round(cy, 2), round(anchor_z, 2))
+        best_score = -1e9
+        max_r = min(32, int(math.ceil(suit.safe_radius_px)))
+        step_r = 2 if max_r <= 20 else 3
+        radii = [0] + list(range(1, max_r + 1, step_r))
+        for r in radii:
+            steps = 1 if r == 0 else max(8, min(28, int(round(2 * math.pi * r / 2.5))))
+            for s in range(steps):
+                ang = 2.0 * math.pi * s / steps
+                tx = cx if r == 0 else cx + r * math.cos(ang)
+                ty = cy if r == 0 else cy + r * math.sin(ang)
+                if not self.is_walkable(tx, ty, ref_z=anchor_z, max_slope=38.0):
+                    continue
+                tz = self.elevation(tx, ty, default=cz)
+                if math.isnan(tz) or abs(tz - cz) > max(6.0, suit.max_dz_m):
+                    tz = cz
+                covered = count_covered(tx, ty, tz, tol_m=0.35)
+                if covered < max(1, int(len(points) * 0.8)) and len(points) > 1:
+                    continue
+                slp_pen = self.slope(tx, ty) * 0.08
+                obs_pen = (
+                    80.0 if self.has_obstacle_near(tx, ty, clearance_px=3.8)
+                    else (24.0 if self.has_obstacle_near(tx, ty, clearance_px=5.5) else 0.0)
+                )
+                sep_term = 0.0
+                if existing_anchors:
+                    sep_m = min_sep_m(tx, ty, tz)
+                    if sep_m < suit.min_anchor_sep_m * 0.85:
+                        sep_term = -500.0 + sep_m * 15.0
+                    else:
+                        sep_term = min(sep_m, suit.min_anchor_sep_m * 1.25) * 1.6
+                sc = covered * 100.0 + sep_term - r * 0.35 - slp_pen - obs_pen
                 if sc > best_score:
                     best_score = sc
                     best_pt = (round(tx, 2), round(ty, 2), round(tz, 2))
@@ -1959,26 +2244,786 @@ class MaterialRouteGenerator:
             ],
         }
 
+    def _build_suit_anchors_around_spire(
+        self,
+        spire: SpireCheckpoint,
+        map_points: list[MaterialPoint],
+        suit: GatherSuitSpec,
+        target_cids: set[str] | None,
+        max_spire_dist_px: float,
+    ) -> tuple[list[AnchorCluster], list[MaterialPoint]]:
+        tgrid = self.grid(spire.map_id)
+        spire_gz = tgrid.elevation(spire.x, spire.y, default=spire.z)
+        spire_on_ground = math.isnan(spire_gz) or abs(spire.z - spire_gz) <= 6.5
+        max_ground_dz = min(max(6.5, suit.max_dz_m + 1.0), 22.0)
+
+        raw_local: list[tuple[MaterialPoint, bool]] = []
+        for p in map_points:
+            if p.kind not in suit.kinds:
+                continue
+            d = math.hypot(p.x - spire.x, p.y - spire.y)
+            if d > max_spire_dist_px:
+                continue
+            pgz = tgrid.elevation(p.x, p.y, default=p.z)
+            has_terrain_z = not math.isnan(pgz)
+            if spire_on_ground:
+                if has_terrain_z and abs(p.z - pgz) > max_ground_dz:
+                    continue
+                if abs(p.z - spire.z) > 45.0:
+                    continue
+            else:
+                if abs(p.z - spire.z) > 22.0:
+                    continue
+
+            steep_or_water = False
+            if has_terrain_z:
+                slp = tgrid.slope(p.x, p.y)
+                in_water = tgrid.is_water(p.x, p.y)
+                obs_cliff = tgrid.is_obstacle(p.x, p.y) and slp >= 40.0 and abs(p.z - pgz) >= 1.5
+                if in_water or slp >= 46.0 or obs_cliff:
+                    steep_or_water = True
+                    # Wide-reach suits (godmother/bonebloom/forest_light) can pull from
+                    # nearby walkable ground even if the target itself hovers over a slope/water.
+                    if suit.safe_radius_m <= 16.0 and (target_cids is None or in_water):
+                        continue
+                elif slp >= 35.0:
+                    steep_or_water = True
+            raw_local.append((p, steep_or_water))
+
+        if not raw_local:
+            return [], []
+
+        cluster_counts: dict[tuple, int] = {}
+        local_points: list[MaterialPoint] = []
+        local_steep: list[bool] = []
+        local_rank: list[int] = []
+        for p, is_steep in raw_local:
+            ckey = _micro_cluster_key(p)
+            rank = cluster_counts.get(ckey, 0)
+            if rank >= 2 and (target_cids is None or p.catalog_id not in target_cids):
+                continue
+            cluster_counts[ckey] = rank + 1
+            local_points.append(p)
+            local_steep.append(is_steep)
+            local_rank.append(rank)
+
+        if not local_points:
+            return [], []
+
+        n_pts = len(local_points)
+        px_arr = np.array([p.x for p in local_points], dtype=np.float32)
+        py_arr = np.array([p.y for p in local_points], dtype=np.float32)
+        pz_arr = np.array([p.z for p in local_points], dtype=np.float32)
+        is_tgt_arr = np.array(
+            [True if target_cids is None else (p.catalog_id in target_cids) for p in local_points],
+            dtype=bool,
+        )
+        w_arr = np.array(
+            [
+                (10.0 if (target_cids is not None and p.catalog_id in target_cids) else (0.15 if target_cids is not None else 1.0))
+                * (1.0 if rk == 0 else (0.45 if rk == 1 else 0.15))
+                * (0.45 if stp else 1.0)
+                for p, rk, stp in zip(local_points, local_rank, local_steep)
+            ],
+            dtype=np.float32,
+        )
+
+        cand_idx = np.where(is_tgt_arr)[0]
+        if len(cand_idx) == 0:
+            return [], []
+        tx, ty, tz = px_arr[cand_idx], py_arr[cand_idx], pz_arr[cand_idx]
+        cx_list, cy_list, cz_list = list(tx), list(ty), list(tz)
+        r_m = suit.safe_radius_m
+        max_dz = suit.max_dz_m
+
+        if len(cand_idx) <= 320:
+            tdx_m = np.abs(tx[:, None] - tx[None, :]) * M_PER_MAP_PX
+            tdy_m = np.abs(ty[:, None] - ty[None, :]) * M_PER_MAP_PX
+            tdz_m = np.abs(tz[:, None] - tz[None, :])
+            if suit.shape == "cube3d":
+                pair_d = np.maximum(tdx_m, tdy_m)
+            elif suit.shape == "cyl2d":
+                pair_d = np.hypot(tdx_m, tdy_m)
+            else:
+                pair_d = np.sqrt(tdx_m * tdx_m + tdy_m * tdy_m + tdz_m * tdz_m)
+            iu, ju = np.triu_indices(len(cand_idx), k=1)
+            pair_mask = (pair_d[iu, ju] <= r_m * 1.95) & (tdz_m[iu, ju] <= max_dz * 1.35)
+            for idx_p in np.where(pair_mask)[0][:700]:
+                ii, jj = int(iu[idx_p]), int(ju[idx_p])
+                cx_list.append((tx[ii] + tx[jj]) * 0.5)
+                cy_list.append((ty[ii] + ty[jj]) * 0.5)
+                cz_list.append((tz[ii] + tz[jj]) * 0.5)
+            nb_mat = (pair_d <= r_m * 1.15) & (tdz_m <= max_dz)
+            for ii in range(len(cand_idx)):
+                nbs = np.where(nb_mat[ii])[0]
+                if len(nbs) >= 3:
+                    cx_list.append(float(np.mean(tx[nbs])))
+                    cy_list.append(float(np.mean(ty[nbs])))
+                    cz_list.append(float(np.mean(tz[nbs])))
+
+        cx_arr = np.array(cx_list, dtype=np.float32)
+        cy_arr = np.array(cy_list, dtype=np.float32)
+        cz_arr = np.array(cz_list, dtype=np.float32)
+
+        dx_m = np.abs(px_arr[:, None] - cx_arr[None, :]) * M_PER_MAP_PX
+        dy_m = np.abs(py_arr[:, None] - cy_arr[None, :]) * M_PER_MAP_PX
+        dz_m = np.abs(pz_arr[:, None] - cz_arr[None, :])
+        if suit.shape == "cube3d":
+            cover_mat = (dx_m <= r_m) & (dy_m <= r_m) & (dz_m <= max_dz)
+        elif suit.shape == "cyl2d":
+            cover_mat = ((dx_m * dx_m + dy_m * dy_m) <= r_m * r_m) & (dz_m <= max_dz)
+        else:
+            cover_mat = ((dx_m * dx_m + dy_m * dy_m + dz_m * dz_m) <= r_m * r_m) & (dz_m <= max_dz)
+
+        active = np.ones(n_pts, dtype=bool)
+        anchors: list[AnchorCluster] = []
+        existing_xyz: list[tuple[float, float, float]] = []
+        min_sep_m = suit.min_anchor_sep_m
+        claim_r_m = min(suit.aura_radius_m - 0.4, r_m + 0.5)
+
+        while np.any(active & is_tgt_arr) and len(anchors) < 26:
+            cur_w = np.where(active, w_arr, 0.0)
+            raw_scores = cover_mat.T @ cur_w
+            tgt_counts = cover_mat.T @ (active & is_tgt_arr).astype(np.int32)
+            cand_scores = np.where(tgt_counts > 0, raw_scores, -1.0)
+
+            if existing_xyz:
+                ex_arr = np.array(existing_xyz, dtype=np.float32)
+                adx_m = (cx_arr[:, None] - ex_arr[None, :, 0]) * M_PER_MAP_PX
+                ady_m = (cy_arr[:, None] - ex_arr[None, :, 1]) * M_PER_MAP_PX
+                adz_m = np.abs(cz_arr[:, None] - ex_arr[None, :, 2])
+                min_d_anc = np.min(np.sqrt(adx_m * adx_m + ady_m * ady_m + adz_m * adz_m), axis=1)
+                if target_cids is None:
+                    cand_scores = np.where(min_d_anc >= min_sep_m, cand_scores, -1.0)
+                else:
+                    pref = np.where(min_d_anc >= min_sep_m, cand_scores, -1.0)
+                    cand_scores = pref if np.max(pref) > 0.0 else np.where(min_d_anc >= min_sep_m * 0.7, cand_scores, -1.0)
+
+            best_c = int(np.argmax(cand_scores))
+            if cand_scores[best_c] <= 0.0:
+                break
+
+            grp_idx = np.where(active & cover_mat[:, best_c])[0]
+            best_group = [local_points[i] for i in grp_idx]
+            ax, ay, az = tgrid.find_walkable_anchor_for_suit(best_group, suit, existing_anchors=existing_xyz)
+            if not tgrid.is_walkable(ax, ay, max_slope=42.0):
+                active[grp_idx] = False
+                continue
+
+            if existing_xyz:
+                min_after_m = min(
+                    math.sqrt(((ax - ex) * M_PER_MAP_PX) ** 2 + ((ay - ey) * M_PER_MAP_PX) ** 2 + (az - ez) ** 2)
+                    for ex, ey, ez in existing_xyz
+                )
+                if min_after_m < min_sep_m * (0.85 if target_cids is None else 0.65):
+                    active[grp_idx] = False
+                    continue
+
+            cov_indices = [
+                i for i in range(n_pts)
+                if active[i] and _point_in_suit_range(suit, ax, ay, az, local_points[i].x, local_points[i].y, local_points[i].z, claim_r_m)
+            ]
+            if not cov_indices or not any(is_tgt_arr[i] for i in cov_indices):
+                active[grp_idx] = False
+                continue
+
+            covered_now = [local_points[i] for i in cov_indices]
+            tgt_cnt = sum(1 for i in cov_indices if is_tgt_arr[i])
+            sc_val = float(sum(w_arr[i] for i in cov_indices))
+            if suit.regrow and (len(covered_now) >= suit.regrow_min_cluster or (target_cids is not None and tgt_cnt >= 2)):
+                sc_val *= 1.85
+            anchors.append(
+                AnchorCluster(
+                    x=ax,
+                    y=ay,
+                    z=az,
+                    points=covered_now,
+                    score=sc_val,
+                    target_count=tgt_cnt,
+                    wait_seconds=suit.cast_s,
+                )
+            )
+            existing_xyz.append((ax, ay, az))
+            active[cov_indices] = False
+
+        return anchors, local_points
+
+    def _plan_aoe_spire_route(
+        self,
+        spire: SpireCheckpoint,
+        map_points: list[MaterialPoint],
+        suit: GatherSuitSpec,
+        target_cids: set[str] | None,
+        max_anchors: int = 10,
+        max_route_seconds: float = 175.0,
+        route_id_prefix: str = "aoe_auto",
+        route_index: int = 1,
+        primary_material_name: str = "",
+        max_spire_dist_px: float | None = None,
+        relaxed_astar: bool = False,
+    ) -> GeneratedRoutePlan | None:
+        search_r = max_spire_dist_px or suit.max_spire_dist_px
+        anchors, local_points = self._build_suit_anchors_around_spire(
+            spire, map_points, suit, target_cids, max_spire_dist_px=search_r
+        )
+        if not anchors:
+            return None
+
+        tgrid = self.grid(spire.map_id)
+        cur_pos = (spire.x, spire.y, spire.z)
+        remaining = list(anchors)
+        selected_anchors: list[AnchorCluster] = []
+        path_segments: list[list[tuple[float, float, float, bool]]] = []
+        total_walk_m = 0.0
+        total_time_s = suit.teleport_overhead_s
+        max_step_px = max(165.0, search_r + 15.0)
+        max_step_dz = 48.0 if relaxed_astar else 28.0
+        regrow_so_far = 0
+
+        # For Forest Light corridor mode, keep continuous attraction within energy budget (~115s walk)
+        effective_max_s = min(max_route_seconds, 125.0) if suit.shape == "corridor3d" else max_route_seconds
+
+        while remaining and len(selected_anchors) < max_anchors:
+            best_idx = -1
+            best_ratio = -1.0
+            best_seg: list[tuple[float, float, float, bool]] | None = None
+            best_seg_m = 0.0
+            best_dt = 0.0
+
+            for idx, anc in enumerate(remaining):
+                dist_px = math.hypot(anc.x - cur_pos[0], anc.y - cur_pos[1])
+                if dist_px > max_step_px or abs(anc.z - cur_pos[2]) > max_step_dz:
+                    continue
+                est_walk_m = dist_px * M_PER_MAP_PX
+                will_regrow = suit.regrow and (
+                    len(anc.points) >= suit.regrow_min_cluster
+                    or (target_cids is not None and anc.target_count >= 2)
+                )
+                extra_s = (
+                    (suit.regrow_first_s if regrow_so_far == 0 else suit.regrow_next_s)
+                    if will_regrow else 0.0
+                )
+                est_dt = max(est_walk_m / suit.run_speed_mps, suit.cast_cd_s if selected_anchors else 0.0) + suit.cast_s + extra_s
+                if total_time_s + est_dt > effective_max_s and selected_anchors:
+                    continue
+                ratio = anc.score / max(2.0, est_dt)
+                if ratio <= best_ratio:
+                    continue
+                seg = tgrid.find_path_astar(cur_pos, (anc.x, anc.y, anc.z), relaxed=relaxed_astar)
+                if not seg and not selected_anchors and target_cids is not None:
+                    seg = tgrid.find_path_astar(cur_pos, (anc.x, anc.y, anc.z), relaxed=True)
+                if not seg:
+                    continue
+                pts_chain = [cur_pos[:2]] + [(s[0], s[1]) for s in seg]
+                seg_px = sum(
+                    math.hypot(pts_chain[k + 1][0] - pts_chain[k][0], pts_chain[k + 1][1] - pts_chain[k][1])
+                    for k in range(len(pts_chain) - 1)
+                )
+                seg_m = seg_px * M_PER_MAP_PX
+                dt = max(seg_m / suit.run_speed_mps, suit.cast_cd_s if selected_anchors else 0.0) + suit.cast_s + extra_s
+                if total_time_s + dt > effective_max_s and selected_anchors:
+                    continue
+                true_ratio = anc.score / max(2.0, dt)
+                if true_ratio > best_ratio:
+                    best_ratio = true_ratio
+                    best_idx = idx
+                    best_seg = seg
+                    best_seg_m = seg_m
+                    best_dt = dt
+
+            if best_idx < 0 or best_seg is None:
+                break
+            min_ratio = 0.14 if suit.kinds == ("animal",) else 0.22
+            if selected_anchors and best_ratio < min_ratio:
+                break
+
+            chosen = remaining.pop(best_idx)
+            if suit.regrow and (
+                len(chosen.points) >= suit.regrow_min_cluster
+                or (target_cids is not None and chosen.target_count >= 2)
+            ):
+                regrow_so_far += 1
+            selected_anchors.append(chosen)
+            path_segments.append(best_seg)
+            total_walk_m += best_seg_m
+            total_time_s += best_dt
+            cur_pos = (chosen.x, chosen.y, chosen.z)
+
+        if not selected_anchors:
+            return None
+
+        return self._assemble_aoe_route_plan(
+            spire=spire,
+            suit=suit,
+            selected_anchors=selected_anchors,
+            path_segments=path_segments,
+            local_points=local_points,
+            target_cids=target_cids,
+            walk_m=total_walk_m,
+            route_id_prefix=route_id_prefix,
+            route_index=route_index,
+            primary_material_name=primary_material_name,
+        )
+
+    def _assemble_aoe_route_plan(
+        self,
+        spire: SpireCheckpoint,
+        suit: GatherSuitSpec,
+        selected_anchors: list[AnchorCluster],
+        path_segments: list[list[tuple[float, float, float, bool]]],
+        local_points: list[MaterialPoint],
+        target_cids: set[str] | None,
+        walk_m: float,
+        route_id_prefix: str,
+        route_index: int,
+        primary_material_name: str,
+    ) -> GeneratedRoutePlan:
+        waypoints: list[dict] = [
+            {
+                "x": round(spire.x, 2),
+                "y": round(spire.y, 2),
+                "radius": 8.5,
+                "jump": False,
+                "action": "",
+                "params": {},
+            }
+        ]
+        wp_z: list[float] = [spire.z]
+        anchor_wp_indices: list[int] = []
+
+        for anc_i, (anc, seg) in enumerate(zip(selected_anchors, path_segments)):
+            if (
+                anc_i == 0
+                and len(seg) == 1
+                and math.hypot(seg[0][0] - spire.x, seg[0][1] - spire.y) * M_PER_MAP_PX <= 3.0
+            ):
+                waypoints[0]["x"] = round(seg[0][0], 2)
+                waypoints[0]["y"] = round(seg[0][1], 2)
+                waypoints[0]["radius"] = 8.5
+                wp_z[0] = seg[0][2]
+                anchor_wp_indices.append(0)
+                continue
+            for idx, (px, py, pz, jmp) in enumerate(seg):
+                is_anchor = idx == len(seg) - 1
+                waypoints.append(
+                    {
+                        "x": round(px, 2),
+                        "y": round(py, 2),
+                        "radius": 3.2 if is_anchor else 2.8,
+                        "jump": bool(jmp),
+                        "action": "",
+                        "params": {},
+                    }
+                )
+                wp_z.append(pz)
+                if is_anchor:
+                    anchor_wp_indices.append(len(waypoints) - 1)
+
+        all_covered: list[MaterialPoint] = []
+        covered_ids: set[str] = set()
+        regrow_casts = 0
+        harvest_stops = 0
+        effective_yield = 0
+        target_effective = 0
+        est_action_s = 0.0
+
+        if suit.shape == "corridor3d":
+            # Forest Light: sweeps all insects within 68m corridor along walking segments
+            # (rate-capped at 2.0/s) and inserts forest_light_harvest whenever bag nears 30
+            # and ALWAYS at the final waypoint so teleporting never wipes gathered butterflies.
+            bag_count = 0
+            cap = max(10, suit.bag_capacity or 30)
+            harvest_trigger = max(cap - 2, 24)
+            corridor_r = suit.safe_radius_m
+
+            for k in range(len(waypoints)):
+                wx, wy, wz = waypoints[k]["x"], waypoints[k]["y"], wp_z[k]
+                seg_pts: list[MaterialPoint] = []
+                if k == 0:
+                    seg_walk_s = 1.5
+                    for p in local_points:
+                        if p.id in covered_ids:
+                            continue
+                        if _point_in_suit_range(suit, wx, wy, wz, p.x, p.y, p.z, corridor_r):
+                            seg_pts.append(p)
+                else:
+                    x0, y0, z0 = waypoints[k - 1]["x"], waypoints[k - 1]["y"], wp_z[k - 1]
+                    vx, vy, vz = wx - x0, wy - y0, wz - z0
+                    seg_len_px = math.hypot(vx, vy)
+                    seg_walk_s = max(0.8, seg_len_px * M_PER_MAP_PX / suit.run_speed_mps)
+                    seg_len_sq = vx * vx + vy * vy
+                    for p in local_points:
+                        if p.id in covered_ids:
+                            continue
+                        t = max(0.0, min(1.0, ((p.x - x0) * vx + (p.y - y0) * vy) / seg_len_sq)) if seg_len_sq > 1e-6 else 0.0
+                        cx, cy, cz = x0 + t * vx, y0 + t * vy, z0 + t * vz
+                        if _point_in_suit_range(suit, cx, cy, cz, p.x, p.y, p.z, corridor_r):
+                            seg_pts.append(p)
+
+                # Prioritize target insects first if rate-capped on a very dense segment
+                if target_cids is not None:
+                    seg_pts.sort(key=lambda p: (0 if p.catalog_id in target_cids else 1))
+                max_pull = max(4, int(math.ceil(seg_walk_s * suit.attract_rate_ips + 3.0)))
+                pulled = seg_pts[:max_pull]
+                for p in pulled:
+                    covered_ids.add(p.id)
+                    all_covered.append(p)
+                    bag_count += 1
+                    effective_yield += 1
+                    if target_cids is None or p.catalog_id in target_cids:
+                        target_effective += 1
+
+                is_last = k == len(waypoints) - 1
+                if (bag_count >= harvest_trigger) or (is_last and (bag_count > 0 or harvest_stops == 0)):
+                    waypoints[k]["action"] = "aoe_gather"
+                    waypoints[k]["params"] = {
+                        "ability": "forest_light_harvest",
+                        "swings": suit.harvest_swings,
+                        "wait_s": 2.0 if suit.harvest_swings == 1 else 0.9,
+                        "expected_count": bag_count,
+                    }
+                    waypoints[k]["radius"] = 8.5 if k == 0 else 3.2
+                    harvest_stops += 1
+                    est_action_s += suit.harvest_s
+                    bag_count = 0
+            # Trim any trailing zero-yield walk waypoints after the final harvest
+            last_harvest_idx = max(
+                (i for i, wp in enumerate(waypoints) if wp.get("action") == "aoe_gather"),
+                default=len(waypoints) - 1,
+            )
+            if last_harvest_idx < len(waypoints) - 1:
+                waypoints = waypoints[: last_harvest_idx + 1]
+                walk_m = sum(
+                    math.hypot(waypoints[i + 1]["x"] - waypoints[i]["x"], waypoints[i + 1]["y"] - waypoints[i]["y"])
+                    for i in range(len(waypoints) - 1)
+                ) * M_PER_MAP_PX
+            est_seconds = round(suit.teleport_overhead_s + walk_m / suit.run_speed_mps + est_action_s, 1)
+        else:
+            # Active instant AOE suits: firefly_elf / firefly_elf_regrow / godmother / bonebloom
+            wp_items: dict[int, list[MaterialPoint]] = {wi: [] for wi in anchor_wp_indices}
+            for anc, wi in zip(selected_anchors, anchor_wp_indices):
+                for p in anc.points:
+                    if p.id not in covered_ids:
+                        covered_ids.add(p.id)
+                        wp_items[wi].append(p)
+            claim_r = suit.aura_radius_m - 0.3
+            for p in local_points:
+                if p.id in covered_ids:
+                    continue
+                for wi in anchor_wp_indices:
+                    if _point_in_suit_range(suit, waypoints[wi]["x"], waypoints[wi]["y"], wp_z[wi], p.x, p.y, p.z, claim_r):
+                        covered_ids.add(p.id)
+                        wp_items[wi].append(p)
+                        break
+
+            prev_wp_idx = 0
+            for cast_order, wi in enumerate(anchor_wp_indices):
+                items = wp_items.get(wi, [])
+                if not items:
+                    continue
+                all_covered.extend(items)
+                tgt_here = sum(1 for p in items if target_cids is None or p.catalog_id in target_cids)
+                do_regrow = bool(
+                    suit.regrow
+                    and (len(items) >= suit.regrow_min_cluster or (target_cids is not None and tgt_here >= 2))
+                )
+                mult = 2 if do_regrow else 1
+                effective_yield += len(items) * mult
+                target_effective += tgt_here * mult
+                if do_regrow:
+                    regrow_casts += 1
+                    est_action_s += suit.regrow_first_s if regrow_casts == 1 else suit.regrow_next_s
+
+                # Travel overlap for cast cooldown (especially godmother 5.0s CD)
+                seg_px = sum(
+                    math.hypot(waypoints[j + 1]["x"] - waypoints[j]["x"], waypoints[j + 1]["y"] - waypoints[j]["y"])
+                    for j in range(prev_wp_idx, wi)
+                )
+                leg_walk_s = seg_px * M_PER_MAP_PX / suit.run_speed_mps
+                cd_wait_s = max(0.0, suit.cast_cd_s - leg_walk_s) if cast_order > 0 else 0.0
+                est_action_s += suit.cast_s + cd_wait_s
+                prev_wp_idx = wi
+
+                params: dict = {
+                    "ability": suit.ability_action,
+                    "wait_s": suit.cast_s,
+                    "expected_count": len(items) * mult,
+                }
+                if suit.ability_action == "firefly_elf":
+                    params["regrow"] = do_regrow
+                waypoints[wi]["action"] = "aoe_gather"
+                waypoints[wi]["params"] = params
+                waypoints[wi]["radius"] = 8.5 if wi == 0 else 3.2
+
+            last_act_idx = max(
+                (i for i, wp in enumerate(waypoints) if wp.get("action") == "aoe_gather"),
+                default=len(waypoints) - 1,
+            )
+            if last_act_idx < len(waypoints) - 1:
+                waypoints = waypoints[: last_act_idx + 1]
+                walk_m = sum(
+                    math.hypot(waypoints[i + 1]["x"] - waypoints[i]["x"], waypoints[i + 1]["y"] - waypoints[i]["y"])
+                    for i in range(len(waypoints) - 1)
+                ) * M_PER_MAP_PX
+            est_seconds = round(suit.teleport_overhead_s + walk_m / suit.run_speed_mps + est_action_s, 1)
+
+        counts_by_name: dict[str, int] = {}
+        counts_by_kind: dict[str, int] = {}
+        target_names: set[str] = set()
+        for p in all_covered:
+            counts_by_name[p.name] = counts_by_name.get(p.name, 0) + 1
+            counts_by_kind[p.kind] = counts_by_kind.get(p.kind, 0) + 1
+            if target_cids is not None and p.catalog_id in target_cids:
+                target_names.add(p.name)
+
+        eff_per_min = round(target_effective * 60.0 / max(10.0, est_seconds), 2)
+        timeout_s = int(min(900, max(120, round(est_seconds * 2.4 + 45))))
+        sorted_names = sorted(counts_by_name.keys(), key=lambda k: -counts_by_name[k])
+        matched_target_sorted = sorted(target_names, key=lambda k: (-counts_by_name.get(k, 0), k))
+        if primary_material_name and "、" in primary_material_name and matched_target_sorted:
+            main_mat = "、".join(matched_target_sorted[:2])
+        else:
+            main_mat = primary_material_name or (sorted_names[0] if sorted_names else "")
+        route_id = f"{route_id_prefix}_{spire.map_id}_{route_index:02d}"
+        if primary_material_name:
+            title_prefix = primary_material_name
+        elif matched_target_sorted:
+            title_prefix = f"{suit.short_label}·{'、'.join(matched_target_sorted[:2])}"
+        else:
+            title_prefix = suit.short_label
+        yield_tag = f"预计{target_effective}个" + (f"(催熟×{regrow_casts})" if regrow_casts else "")
+        title = f"【{title_prefix}】{spire.region}·{spire.name}（{yield_tag}/{int(round(est_seconds))}秒）"
+
+        route_doc = {
+            "schema_version": 3,
+            "id": route_id,
+            "title": title,
+            "map": spire.map_id,
+            "gather_profile": suit.key,
+            "start_radius": 12,
+            "timeout": timeout_s,
+            "teleport": {
+                "name": spire.name,
+                "province": spire.province,
+                "region": spire.region,
+                "x": round(spire.x, 3),
+                "y": round(spire.y, 3),
+            },
+            "material": main_mat,
+            "count_materials": sorted_names[:16],
+            "capacity": min(500, max(1, effective_yield)),
+            "points": waypoints,
+        }
+        return GeneratedRoutePlan(
+            route_doc=route_doc,
+            checkpoint=spire,
+            covered_points=all_covered,
+            target_count=target_effective,
+            total_count=effective_yield,
+            counts_by_name=counts_by_name,
+            counts_by_kind=counts_by_kind,
+            walk_distance_m=round(walk_m, 1),
+            estimated_seconds=est_seconds,
+            efficiency_per_min=eff_per_min,
+            suit_profile=suit.key,
+            effective_yield=effective_yield,
+            regrow_casts=regrow_casts,
+            harvest_stops=harvest_stops,
+        )
+
+    def generate_for_suit(
+        self,
+        suit_profile: str,
+        *,
+        mode: str = "max-yield",
+        materials: Iterable[str] | None = None,
+        map_ids: Iterable[str] | None = None,
+        regions: Iterable[str] | None = None,
+        top_k: int = 5,
+        quota: int | None = None,
+        radius_override: float | None = None,
+        max_anchors: int = 10,
+        max_route_seconds: float = 175.0,
+        route_id_prefix: str = "aoe_auto",
+        title_label: str = "",
+        exclude_conditional: bool = True,
+    ) -> list[GeneratedRoutePlan]:
+        if suit_profile not in GATHER_SUIT_SPECS:
+            raise ValueError(f"不支持的采集套装方案：{suit_profile}")
+        if suit_profile == "gingerbread":
+            if mode == "target" and materials:
+                return self.generate_for_materials(
+                    materials,
+                    map_ids=map_ids,
+                    regions=regions,
+                    top_k=top_k,
+                    quota=quota,
+                    max_anchors=max_anchors,
+                    max_route_seconds=max_route_seconds,
+                    route_id_prefix=route_id_prefix,
+                )
+            return self.generate_max_yield(
+                map_ids=map_ids,
+                regions=regions,
+                top_k=top_k,
+                max_anchors=max_anchors,
+                max_route_seconds=max_route_seconds,
+                route_id_prefix=route_id_prefix,
+                title_label=title_label,
+                exclude_conditional=exclude_conditional,
+            )
+
+        suit = GATHER_SUIT_SPECS[suit_profile].with_radius(radius_override)
+        active_maps = list(map_ids) if map_ids else list(WORLDS.values())
+        region_set = {r.strip() for r in regions if r.strip()} if regions else None
+
+        target_cids: set[str] | None = None
+        primary_name = title_label
+        if mode == "target":
+            queries = [m.strip() for m in (materials or ()) if m.strip()]
+            if not queries:
+                raise ValueError("指定材料模式需要至少一种目标材料。")
+            resolved_cids, _ = self.catalog.resolve_target_filter(queries)
+            valid_cids = {
+                cid for cid in resolved_cids
+                if cid in self.catalog.catalogs and self.catalog.catalogs[cid]["kind"] in suit.kinds
+            }
+            if not valid_cids:
+                kind_names = "、".join(KIND_LABELS.get(k, k) for k in suit.kinds)
+                raise ValueError(f"「{suit.short_label}」仅支持{kind_names}，所选材料不匹配该套装能力。")
+            target_cids = valid_cids
+            if not primary_name:
+                primary_name = queries[0] if len(queries) == 1 else "、".join(queries[:2])
+
+        candidates: list[GeneratedRoutePlan] = []
+        search_passes = (
+            ((suit.max_spire_dist_px, False), (suit.max_spire_dist_px + 75.0, True))
+            if target_cids is not None
+            else ((suit.max_spire_dist_px, False),)
+        )
+        for search_r, relax in search_passes:
+            for map_id in active_maps:
+                pts = [
+                    p for p in self.catalog.points_by_map.get(map_id, [])
+                    if p.kind in suit.kinds
+                    and (target_cids is not None or not (exclude_conditional and _is_conditional_sweep_excluded(p.catalog_id, p.condition)))
+                ]
+                if not pts:
+                    continue
+                if target_cids is not None and not any(p.catalog_id in target_cids for p in pts):
+                    continue
+                spires = self.catalog.spires_by_map.get(map_id, [])
+                if region_set:
+                    spires = [s for s in spires if s.region in region_set or s.province in region_set]
+                if not spires:
+                    continue
+                scored_spires = []
+                for sp in spires:
+                    near = sum(
+                        1 for p in pts
+                        if (target_cids is None or p.catalog_id in target_cids)
+                        and abs(p.x - sp.x) <= search_r
+                        and abs(p.y - sp.y) <= search_r
+                        and abs(p.z - sp.z) <= 45.0
+                    )
+                    if near >= (1 if target_cids is not None else 3):
+                        scored_spires.append((near, sp))
+                scored_spires.sort(key=lambda x: x[0], reverse=True)
+                for _, spire in scored_spires[: max(top_k * 3, 18)]:
+                    plan = self._plan_aoe_spire_route(
+                        spire=spire,
+                        map_points=pts,
+                        suit=suit,
+                        target_cids=target_cids,
+                        max_anchors=max_anchors,
+                        max_route_seconds=max_route_seconds,
+                        route_id_prefix=route_id_prefix,
+                        route_index=1,
+                        primary_material_name=primary_name,
+                        max_spire_dist_px=search_r,
+                        relaxed_astar=relax,
+                    )
+                    min_cnt = 1 if target_cids is not None else 4
+                    if plan and plan.target_count >= min_cnt:
+                        candidates.append(plan)
+            if candidates:
+                break
+
+        candidates.sort(
+            key=lambda r: (
+                r.efficiency_per_min * min(1.0, 0.72 + 0.02 * r.target_count),
+                r.target_count,
+                r.total_count,
+            ),
+            reverse=True,
+        )
+        selected: list[GeneratedRoutePlan] = []
+        claimed_ids: set[str] = set()
+        accumulated = 0
+        for cand in candidates:
+            new_pts = [p for p in cand.covered_points if p.id not in claimed_ids]
+            if target_cids is not None:
+                new_base = sum(1 for p in new_pts if p.catalog_id in target_cids)
+                orig_base = max(1, sum(1 for p in cand.covered_points if p.catalog_id in target_cids))
+                if new_base < max(1, int(orig_base * 0.6)):
+                    continue
+            else:
+                if len(new_pts) < max(3, int(len(cand.covered_points) * 0.62)):
+                    continue
+            idx = len(selected) + 1
+            cand.route_doc["id"] = f"{route_id_prefix}_{cand.checkpoint.map_id}_{idx:02d}"
+            selected.append(cand)
+            claimed_ids.update(p.id for p in cand.covered_points)
+            accumulated += cand.target_count
+            if len(selected) >= top_k or (quota is not None and accumulated >= quota):
+                break
+        return selected
+
 
 def generate_from_request_dict(root: Path, req: dict) -> dict:
     """Entry point for UI on-demand route generation."""
+    suit_profile = str(req.get("suit_profile") or "gingerbread").strip().lower()
+    if suit_profile not in GATHER_SUIT_SPECS:
+        suit_profile = "gingerbread"
     raw_mode = str(req.get("mode") or "").strip()
-    radius = float(req.get("radius") or 14.0)
+    default_rad = GATHER_SUIT_SPECS[suit_profile].safe_radius_m
+    radius = float(req.get("radius") or default_rad)
     top_k = max(1, min(15, int(req.get("top_k") or 3)))
     quota = int(req["quota"]) if req.get("quota") else None
-    prefix = str(req.get("prefix") or "gb_custom")
+    default_prefix = "gb_custom" if suit_profile == "gingerbread" else f"aoe_{suit_profile}_custom"
+    prefix = str(req.get("prefix") or default_prefix)
     map_ids = [m for m in (req.get("maps") or []) if m] or None
     regions = [r for r in (req.get("regions") or []) if r] or None
     materials = [m for m in (req.get("materials") or []) if m]
     mode = raw_mode if raw_mode in ("target", "max-yield") else ("target" if materials else "max-yield")
 
     spec = GingerbreadSpec(
-        safe_radius_m=radius,
-        pass_radius_m=min(14.5, max(12.0, radius - 0.5)),
+        safe_radius_m=radius if suit_profile == "gingerbread" else 13.8,
+        pass_radius_m=min(14.5, max(12.0, radius - 0.5)) if suit_profile == "gingerbread" else 13.2,
     )
     gen = MaterialRouteGenerator(root, spec=spec)
+    suit_spec = GATHER_SUIT_SPECS[suit_profile]
     extra_notes: list[str] = []
-    if mode == "target" and materials:
+
+    if suit_profile != "gingerbread":
+        plans = gen.generate_for_suit(
+            suit_profile,
+            mode=mode,
+            materials=materials if mode == "target" else None,
+            map_ids=map_ids,
+            regions=regions,
+            top_k=top_k,
+            quota=quota,
+            radius_override=radius,
+            route_id_prefix=prefix,
+            title_label=str(req.get("title_label") or ""),
+        )
+        col_title = (
+            f"【{suit_spec.short_label}·按需】{'/'.join(materials[:2])}（{len(plans)}条）"
+            if mode == "target" and materials
+            else f"【{suit_spec.short_label}·按需】高密采集清单（{len(plans)}条）"
+        )
+    elif mode == "target" and materials:
         for cid, (nm, reason) in NON_GINGERBREAD_INFO.items():
             if any(m.strip() in (cid, nm) for m in materials):
                 note = f"{nm}（cid={cid}）{reason}，小姜饼人能力无法直接拾取。"
@@ -2017,6 +3062,7 @@ def generate_from_request_dict(root: Path, req: dict) -> dict:
         | (gen.catalog.resolve_catalog_ids(materials) if mode == "target" and materials else set())
     )))
     return {
+        "suit_profile": suit_profile,
         "routes": [p.route_doc for p in plans],
         "collection": col_doc,
         "mechanism_notes": all_notes,
@@ -2027,8 +3073,12 @@ def generate_from_request_dict(root: Path, req: dict) -> dict:
                 "map": p.checkpoint.map_id,
                 "region": p.checkpoint.region,
                 "checkpoint": p.checkpoint.name,
+                "suit_profile": p.suit_profile,
                 "target_count": p.target_count,
                 "total_count": p.total_count,
+                "effective_yield": p.effective_yield or p.total_count,
+                "regrow_casts": p.regrow_casts,
+                "harvest_stops": p.harvest_stops,
                 "counts_by_name": p.counts_by_name,
                 "counts_by_kind": p.counts_by_kind,
                 "walk_distance_m": p.walk_distance_m,

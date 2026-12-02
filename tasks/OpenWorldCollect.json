@@ -6,15 +6,24 @@
       "entry": "MaaNikki_OpenWorldCollect",
       "group": ["daily", "periodic"],
       "default_check": false,
-      "description": "使用姜饼人范围拾取能力，按顺序逐条跑完所选的大世界采集路线。驻留等待时实时读取左侧材料提示，长时间无新材料弹出后自动前往下一处，并在运行结束后输出各点位实测耗时与范围推断报告。",
-      "option": ["OpenWorldRoutes", "OpenWorldGingerbreadSummon", "OpenWorldQuietWindow", "OpenWorldLockedTeleport", "TaskRouteOverlay"]
+      "description": "按顺序逐条跑完所选的大世界采集路线，支持小姜饼人全能光环以及森之涟（植物双倍催熟）、仙踪绮遇（动物范围瞬清）、栖骨生花（昆虫立方瞬捕）、花影心期（80米聚虫收网）等范围采集套装，并自动处理对应能力切换与拾取统计。",
+      "option": [
+        "OpenWorldRoutes",
+        "OpenWorldAoeSetup",
+        "OpenWorldFireflyRegrow",
+        "OpenWorldInsectHarvest",
+        "OpenWorldGingerbreadSummon",
+        "OpenWorldQuietWindow",
+        "OpenWorldLockedTeleport",
+        "TaskRouteOverlay"
+      ]
     }
   ],
   "option": {
     "OpenWorldRoutes": {
       "type": "input",
       "label": "选择采集路线（可多选）",
-      "description": "可勾选多条区域全收集、分类与稀有材料综合路线、推荐合集或自建路线，按列表顺序依次跑完。若需指定某种单材料，可在路线编辑器中使用「3D 智能生成」按需生成。",
+      "description": "可勾选姜饼人路线、范围套装专属路线（森之涟/仙踪绮遇/栖骨生花/花影心期）、推荐合集或自建路线，按列表顺序依次跑完。若需指定某种单材料或特定套装，可在路线编辑器中使用「3D 智能生成」按需生成。",
       "inputs": [
         {
           "name": "files",
@@ -30,6 +39,149 @@
           }
         }
       }
+    },
+    "OpenWorldAoeSetup": {
+      "type": "switch",
+      "label": "范围套装路线自动配置并切换能力",
+      "default_case": "Yes",
+      "description": "执行森之涟、仙踪绮遇、栖骨生花或花影心期等范围采集路线前，自动检查轮盘并在缺失时于所选方案的空槽位中配置对应能力（含自动开启栖林沐光）。",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "option": ["OpenWorldAoePlan"],
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "aoe_auto_setup": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（已在轮盘配好对应能力）",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "aoe_auto_setup": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "OpenWorldAoePlan": {
+      "type": "select",
+      "label": "范围采集能力允许使用的方案",
+      "default_case": "Plan3",
+      "description": "优先沿用当前轮盘已有能力，缺少时仅在所选方案的空槽位中装入，不会覆盖已有能力。",
+      "cases": [
+        {
+          "name": "Plan1",
+          "label": "自定义方案一",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "aoe_ability_plan": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan2",
+          "label": "自定义方案二",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "aoe_ability_plan": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan3",
+          "label": "自定义方案三",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "aoe_ability_plan": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "OpenWorldFireflyRegrow": {
+      "type": "switch",
+      "label": "森之涟高密植物点开启二次催熟",
+      "default_case": "Yes",
+      "description": "开启后，在森之涟路线标记的密集植物点位自动触发「能力衍生功能1」催熟并再次采集，实现单日双倍产量；关闭则仅单次瞬采、跑图更快。",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启双倍催熟（推荐）",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "firefly_regrow": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（仅单次快速范围采）",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "firefly_regrow": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "OpenWorldInsectHarvest": {
+      "type": "select",
+      "label": "花影心期聚虫收网方式",
+      "default_case": "Auto",
+      "description": "决定跑完「栖林沐光」聚虫走廊后的收网手法：拥有栖骨生花时可一键全收全部蝶影容器，使用初始捕虫网则连挥数网并在收完后提前结束。",
+      "cases": [
+        {
+          "name": "Auto",
+          "label": "跟随路线默认设置（推荐）",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "insect_harvest_mode": "auto"
+              }
+            }
+          }
+        },
+        {
+          "name": "BoneBloom",
+          "label": "栖骨生花一网全收（单次触发）",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "insect_harvest_mode": "bonebloom"
+              }
+            }
+          }
+        },
+        {
+          "name": "BasicNet",
+          "label": "初始捕虫网连挥收网（免费套适用）",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "insect_harvest_mode": "basic_net"
+              }
+            }
+          }
+        }
+      ]
     },
     "OpenWorldGingerbreadSummon": {
       "type": "switch",

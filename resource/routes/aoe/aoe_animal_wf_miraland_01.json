@@ -1,0 +1,210 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_wf_miraland_01",
+  "title": "【仙踪动物清·心愿原野】小石树田村·村居岔路（预计51个/66秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 202,
+  "teleport": {
+    "name": "村居岔路",
+    "province": "心愿原野",
+    "region": "小石树田村",
+    "x": 9389.052,
+    "y": 10562.456
+  },
+  "material": "仙踪动物清·心愿原野",
+  "count_materials": [
+    "花香羊毛",
+    "画帽羽毛",
+    "绣球羊毛",
+    "蓝珀鸟羽",
+    "礅礅毛团",
+    "背带毛团",
+    "衬衫毛团",
+    "抱抱绒团"
+  ],
+  "capacity": 51,
+  "points": [
+    {
+      "x": 9389.05,
+      "y": 10562.46,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9389.25,
+      "y": 10527.17,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9383.25,
+      "y": 10509.17,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9372.25,
+      "y": 10510.17,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 9
+      }
+    },
+    {
+      "x": 9383.25,
+      "y": 10491.51,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9383.25,
+      "y": 10455.51,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9383.44,
+      "y": 10453.51,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 12
+      }
+    },
+    {
+      "x": 9382.02,
+      "y": 10455.51,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9361.02,
+      "y": 10461.51,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9337.02,
+      "y": 10461.51,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9332.02,
+      "y": 10461.64,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 15
+      }
+    },
+    {
+      "x": 9314.14,
+      "y": 10447.78,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9299.14,
+      "y": 10438.78,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9291.14,
+      "y": 10439.78,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 8
+      }
+    },
+    {
+      "x": 9326.14,
+      "y": 10433.31,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9344.14,
+      "y": 10403.31,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9350.14,
+      "y": 10391.31,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9365.14,
+      "y": 10394.31,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9374.14,
+      "y": 10385.31,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9383.94,
+      "y": 10383.31,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 7
+      }
+    }
+  ]
+}

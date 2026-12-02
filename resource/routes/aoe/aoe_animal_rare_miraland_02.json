@@ -1,0 +1,124 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_rare_miraland_02",
+  "title": "【仙踪动物清·传奇稀有毛羽】微风绿野·河畔山地林间道（预计3个/53秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 172,
+  "teleport": {
+    "name": "河畔山地林间道",
+    "province": "心愿原野",
+    "region": "微风绿野",
+    "x": 10608.939,
+    "y": 11286.416
+  },
+  "material": "仙踪动物清·传奇稀有毛羽",
+  "count_materials": [
+    "骑士马鬃",
+    "贵族卷毛"
+  ],
+  "capacity": 10,
+  "points": [
+    {
+      "x": 10608.94,
+      "y": 11286.42,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10579.47,
+      "y": 11281.61,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10558.47,
+      "y": 11251.61,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10537.47,
+      "y": 11221.61,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10531.47,
+      "y": 11206.61,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10498.47,
+      "y": 11188.61,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10496.47,
+      "y": 11189.61,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    },
+    {
+      "x": 10491.42,
+      "y": 11152.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10489.42,
+      "y": 11135.82,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 2
+      }
+    },
+    {
+      "x": 10469.28,
+      "y": 11107.83,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10473.28,
+      "y": 11081.83,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    }
+  ]
+}

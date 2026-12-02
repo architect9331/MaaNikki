@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, CirclePlay, Footprints, Trash2 } from 'lucid
 import clsx from 'clsx';
 import { secondaryButton } from '@/components/ui/FeaturePage';
 import { SwitchTrack } from '@/components/ui/SwitchTrack';
-import { ACTIONS, MACROS, ROUTE_KEYS, actionMeta, withAction, type Checkpoint, type RouteDocument, type RouteIssue, type RoutePoint } from '@/services/routeDocument';
+import { ACTIONS, AOE_ABILITIES, MACROS, ROUTE_KEYS, actionMeta, withAction, type Checkpoint, type RouteDocument, type RouteIssue, type RoutePoint } from '@/services/routeDocument';
 import { Field, NumberField, field, iconButton } from './routeEditorShared';
 import type { TerrainSample } from './routeTerrain';
 
@@ -143,6 +143,63 @@ export function PointInspector({ point, index, total, known, map, readOnly, grou
       </select></Field></div>
       <NumberField label="按住秒数" value={Number(params.hold ?? 0.1)} min={0} max={10} step={0.1} onChange={(value) => set('hold', value)} />
       <NumberField label="次数" value={Number(params.times ?? 1)} min={1} max={50} onChange={(value) => set('times', Math.round(value))} />
+    </div>}
+    {action === 'aoe_gather' && <div className="space-y-2">
+      <Field label="范围采集能力">
+        <select
+          className={field}
+          value={String(params.ability ?? 'firefly_elf')}
+          onChange={(event) => {
+            const ability = event.target.value;
+            const nextParams: Record<string, unknown> = { ability };
+            if (ability === 'firefly_elf') {
+              nextParams.regrow = Boolean(params.regrow);
+              nextParams.wait_s = 1.35;
+            } else if (ability === 'clean_animal') {
+              nextParams.wait_s = 0.9;
+            } else if (ability === 'catch_insect') {
+              nextParams.wait_s = 1.65;
+            } else if (ability === 'forest_light_harvest') {
+              nextParams.swings = Number(params.swings ?? 6);
+              nextParams.wait_s = 0.9;
+            }
+            onChange({ ...point, params: nextParams });
+          }}
+        >
+          {AOE_ABILITIES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </Field>
+      <div className="grid grid-cols-2 gap-2">
+        {String(params.ability ?? 'firefly_elf') === 'firefly_elf' && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(params.regrow)}
+            onClick={() => set('regrow', !params.regrow)}
+            className="flex items-center justify-between self-end rounded-lg border border-border px-2.5 py-1.5 text-xs"
+          >
+            二次催熟
+            <SwitchTrack checked={Boolean(params.regrow)} compact />
+          </button>
+        )}
+        {String(params.ability ?? '') === 'forest_light_harvest' && (
+          <NumberField
+            label="收网次数"
+            value={Number(params.swings ?? 6)}
+            min={1}
+            max={12}
+            onChange={(value) => set('swings', Math.max(1, Math.min(12, Math.round(value))))}
+          />
+        )}
+        <NumberField
+          label="动作后等待（秒）"
+          value={Number(params.wait_s ?? 1.35)}
+          min={0}
+          max={15}
+          step={0.1}
+          onChange={(value) => set('wait_s', value)}
+        />
+      </div>
     </div>}
     {showAttackHeading && <div className="flex items-end gap-2">
       <div className="flex-1">

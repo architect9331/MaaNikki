@@ -359,6 +359,32 @@
     "method": 3,
     "action": "DoNothing"
   },
+  "MaaNikki_Asset_iconabilityfireflyelf": {
+    "recognition": "TemplateMatch",
+    "template": "game/ui/IconAbilityFireflyElf.png",
+    "roi": [
+      0,
+      0,
+      1280,
+      720
+    ],
+    "threshold": 0.75,
+    "method": 3,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Asset_iconabilitycleananimal": {
+    "recognition": "TemplateMatch",
+    "template": "game/ui/IconAbilityCleanAnimal.png",
+    "roi": [
+      0,
+      0,
+      1280,
+      720
+    ],
+    "threshold": 0.75,
+    "method": 3,
+    "action": "DoNothing"
+  },
   "MaaNikki_Asset_iconclickskip": {
     "recognition": "TemplateMatch",
     "template": "game/ui/IconClickSkip.png",

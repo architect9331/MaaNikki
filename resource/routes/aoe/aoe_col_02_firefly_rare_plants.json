@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "aoe_col_02_firefly_rare_plants",
+  "title": "【森之涟合集】稀有演化植物双倍催熟巡猎（5条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "aoe_plant_rare_miraland_01",
+      "title": "【森之涟双倍·稀有演化植物】埋骨地·纪念地（预计12个(催熟×1)/26秒）"
+    },
+    {
+      "route": "aoe_plant_rare_miraland_02",
+      "title": "【森之涟双倍·稀有演化植物】埋骨地·龙埙遗所（预计61个(催熟×9)/162秒）"
+    },
+    {
+      "route": "aoe_plant_rare_miraland_03",
+      "title": "【森之涟双倍·稀有演化植物】磐城·集市旁停泊处（预计36个(催熟×5)/110秒）"
+    },
+    {
+      "route": "aoe_plant_rare_miraland_04",
+      "title": "【森之涟双倍·稀有演化植物】磐城·启明学庭（预计30个(催熟×5)/97秒）"
+    },
+    {
+      "route": "aoe_plant_rare_miraland_05",
+      "title": "【森之涟双倍·稀有演化植物】埋骨地·疗愈地（预计28个(催熟×2)/91秒）"
+    }
+  ]
+}

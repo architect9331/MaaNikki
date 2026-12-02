@@ -35,7 +35,7 @@ export function RouteLibrary({ routes, maps, activeId, onOpen, onDelete, onNewRo
     <div className="space-y-2 p-2.5">
       <div className="grid grid-cols-2 gap-1.5">
         <button onClick={onNewRoute} className={clsx(primaryButton, 'justify-center')}><Plus className="h-3.5 w-3.5" />新建路线</button>
-        <button onClick={onGenerate} title="按目标素材自动规划姜饼人采集路线" className={clsx(secondaryButton, 'justify-center')}><Sparkles className="h-3.5 w-3.5" />智能生成</button>
+        <button onClick={onGenerate} title="按目标素材或采集套装自动规划 3D 路线" className={clsx(secondaryButton, 'justify-center')}><Sparkles className="h-3.5 w-3.5" />智能生成</button>
         <button onClick={onNewCollection} title="把多条路线打包按顺序运行" className={clsx(secondaryButton, 'justify-center px-2')}><Layers className="h-3.5 w-3.5" />新建清单</button>
         <div className="flex gap-1.5">
           <button onClick={() => fileInput.current?.click()} title="从路线文件导入" className={clsx(secondaryButton, 'flex-1 justify-center px-2')}><FileInput className="h-3.5 w-3.5" /></button>

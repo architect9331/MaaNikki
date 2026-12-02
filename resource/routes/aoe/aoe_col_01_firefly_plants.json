@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "aoe_col_01_firefly_plants",
+  "title": "【森之涟合集】全地图植物 15m 双倍催熟速刷（14条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "aoe_plant_wf_miraland_01",
+      "title": "【森之涟双倍·心愿原野】小石树田村·小石树田村入口（预计164个(催熟×10)/171秒）"
+    },
+    {
+      "route": "aoe_plant_wf_miraland_02",
+      "title": "【森之涟双倍·心愿原野】微风绿野·河畔山地林间道（预计160个(催熟×10)/173秒）"
+    },
+    {
+      "route": "aoe_plant_wf_miraland_03",
+      "title": "【森之涟双倍·心愿原野】小石树田村·斯切尔托老宅（预计150个(催熟×9)/170秒）"
+    },
+    {
+      "route": "aoe_plant_wf_miraland_04",
+      "title": "【森之涟双倍·心愿原野】微风绿野·捕虫小屋（预计110个(催熟×9)/164秒）"
+    },
+    {
+      "route": "aoe_plant_wf_miraland_05",
+      "title": "【森之涟双倍·心愿原野】祈愿树林·巨树居民区（预计64个(催熟×6)/96秒）"
+    },
+    {
+      "route": "aoe_plant_iz_miraland_01",
+      "title": "【森之涟双倍·伊赞之土】巨木之森·巨人墓园（预计122个(催熟×8)/174秒）"
+    },
+    {
+      "route": "aoe_plant_iz_miraland_02",
+      "title": "【森之涟双倍·伊赞之土】埋骨地·龙埙遗所（预计118个(催熟×10)/173秒）"
+    },
+    {
+      "route": "aoe_plant_iz_miraland_03",
+      "title": "【森之涟双倍·伊赞之土】巨木之森·古木荫地附近遗迹（预计104个(催熟×7)/160秒）"
+    },
+    {
+      "route": "aoe_plant_iz_miraland_04",
+      "title": "【森之涟双倍·伊赞之土】埋骨地·古息坡道（预计98个(催熟×8)/169秒）"
+    },
+    {
+      "route": "aoe_plant_iz_miraland_05",
+      "title": "【森之涟双倍·伊赞之土】巨木之森·蜗牛诊所（预计90个(催熟×8)/161秒）"
+    },
+    {
+      "route": "aoe_plant_is_serenity_01",
+      "title": "【森之涟双倍·群岛秘境】无忧岛·守望之地（预计24个(催熟×1)/29秒）"
+    },
+    {
+      "route": "aoe_plant_is_firework_02",
+      "title": "【森之涟双倍·群岛秘境】花焰群岛·聆风高地山麓（预计114个(催熟×9)/166秒）"
+    },
+    {
+      "route": "aoe_plant_is_firework_03",
+      "title": "【森之涟双倍·群岛秘境】花焰群岛·月角浅滩（预计102个(催熟×10)/162秒）"
+    },
+    {
+      "route": "aoe_plant_is_serenity_04",
+      "title": "【森之涟双倍·群岛秘境】无忧岛·布露村村口（预计102个(催熟×10)/164秒）"
+    }
+  ]
+}

@@ -80,6 +80,11 @@ def preflight(resource, route, executor):
             if (params.get("key") not in ROUTE_KEYS or type(hold) not in (int, float) or not 0 <= hold <= 10
                     or type(times) is not int or not 1 <= times <= 50):
                 raise NavigationError("按键动作的按键、时长或次数无效。")
+        if point.action == "aoe_gather":
+            from .aoe_gather import validate_aoe_params
+            err = validate_aoe_params(point.params)
+            if err:
+                raise NavigationError(err)
 
 
 class RouteActions:
@@ -115,6 +120,7 @@ class RouteActions:
         self.gb_pending_approach_pickups = []
         self.gb_empty_stop_streak = 0
         self.gingerbread_proximity = False
+        self.aoe_gather = None
         if self.executor == "navigation" and route.map_id not in {"starsea", "home"}:
             from .gingerbread_pickup import GingerbreadRouteAnalyzer, LeftMaterialToastReader
             root_dir = self.resource.parent
@@ -641,6 +647,11 @@ class RouteActions:
         title = str(self.route.document.get("title") or self.route.id)
         return self.gb_analyzer.build_route_summary(self.route.id, title)
 
+    def aoe_summary(self) -> dict | None:
+        if self.aoe_gather is None:
+            return None
+        return self.aoe_gather.summary()
+
     def __call__(self, point):
         self.inputs.check()
         kind = point.action
@@ -716,6 +727,15 @@ class RouteActions:
                 ok = self.insect.catch(count)
             if not ok:
                 self.event({"type": "resource_unconfirmed", "action": kind, "x": point.x, "y": point.y})
+        elif kind == "aoe_gather":
+            if self.aoe_gather is None:
+                from .aoe_gather import AoeGatherController
+                self.aoe_gather = AoeGatherController(self.rt, self.inputs, self.event)
+                self.aoe_gather.gather_profile = str(self.route.document.get("gather_profile") or "aoe")
+            uses_mouse = self.rt.game_keys.get("ability_use").kind == "mouse"
+            scope = self.rt.foreground_task("执行范围采集能力") if uses_mouse else nullcontext()
+            with scope:
+                ok = self.aoe_gather.execute_point(point, self)
         elif kind == "macro":
             macro_id = point.params["id"]
             macro_data = load_macro(self.resource, macro_id)
@@ -818,7 +838,7 @@ class RouteActions:
                     **({"count": self.count} if self.executor != "crystal" else {})})
         if ok and kind != "wait":
             self.successes += 1
-        if kind not in {"wait", "collect", "insect", "bottle", "fishing_star", "fishing"} and not ok:
+        if kind not in {"wait", "collect", "insect", "bottle", "fishing_star", "fishing", "aoe_gather"} and not ok:
             raise NavigationError("点位动作未确认成功，已停止本项。")
         if not main_ok:
             raise NavigationError("动作后未能回到可移动主界面。")

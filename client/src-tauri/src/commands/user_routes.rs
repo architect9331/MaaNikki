@@ -30,7 +30,8 @@ fn route_path(id: &str) -> Result<PathBuf, String> {
 fn is_user_runnable_point(point: &Value) -> bool {
     let action = point["action"].as_str().unwrap_or("");
     match action {
-        "" | "teleport" | "wait" | "collect" | "insect" | "fishing" | "bottle" | "key" => true,
+        "" | "teleport" | "wait" | "collect" | "insect" | "fishing" | "bottle" | "key"
+        | "aoe_gather" => true,
         "macro" => matches!(
             point["params"]["id"].as_str(),
             Some("starsea_fall" | "zhaoxi_attack")
@@ -71,9 +72,12 @@ fn summaries(directory: PathBuf, builtin: bool) -> Vec<Value> {
         routes.sort_by(|a, b| {
             let a_col = a["kind"].as_str() == Some("route_collection");
             let b_col = b["kind"].as_str() == Some("route_collection");
-            b_col
-                .cmp(&a_col)
-                .then_with(|| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")))
+            b_col.cmp(&a_col).then_with(|| {
+                a["id"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b["id"].as_str().unwrap_or(""))
+            })
         });
     } else {
         routes.sort_by_key(|route| std::cmp::Reverse(route["modified"].as_u64().unwrap_or(0)));
@@ -84,7 +88,8 @@ fn summaries(directory: PathBuf, builtin: bool) -> Vec<Value> {
 #[tauri::command]
 pub fn list_routes() -> Result<Value, String> {
     let exe_dir = get_exe_directory()?;
-    let mut builtin = summaries(exe_dir.join("resource/routes/gingerbread"), true);
+    let mut builtin = summaries(exe_dir.join("resource/routes/aoe"), true);
+    builtin.extend(summaries(exe_dir.join("resource/routes/gingerbread"), true));
     builtin.extend(summaries(exe_dir.join("resource/routes/daily"), true));
     Ok(json!({ "user": summaries(routes_dir()?, false), "builtin": builtin }))
 }

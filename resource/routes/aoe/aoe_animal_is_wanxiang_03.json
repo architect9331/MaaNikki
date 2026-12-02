@@ -1,0 +1,136 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_is_wanxiang_03",
+  "title": "【仙踪动物清·群岛秘境】万相境·彩靥城近郊（预计8个/33秒）",
+  "map": "wanxiang",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 123,
+  "teleport": {
+    "name": "彩靥城近郊",
+    "province": "伊赞之土",
+    "region": "万相境",
+    "x": 1598.932,
+    "y": 983.366
+  },
+  "material": "仙踪动物清·群岛秘境",
+  "count_materials": [
+    "蓝珀鸟羽",
+    "画眉毛团"
+  ],
+  "capacity": 8,
+  "points": [
+    {
+      "x": 1598.93,
+      "y": 983.37,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1603.93,
+      "y": 979.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1606.93,
+      "y": 982.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1609.93,
+      "y": 985.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1618.54,
+      "y": 993.37,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    },
+    {
+      "x": 1605.54,
+      "y": 983.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1602.54,
+      "y": 980.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1605.54,
+      "y": 974.37,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1611.54,
+      "y": 968.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1614.54,
+      "y": 947.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1617.54,
+      "y": 926.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1638.54,
+      "y": 917.37,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 1650.37,
+      "y": 918.37,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    }
+  ]
+}

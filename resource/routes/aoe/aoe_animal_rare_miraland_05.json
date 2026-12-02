@@ -1,0 +1,68 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_rare_miraland_05",
+  "title": "【仙踪动物清·传奇稀有毛羽】祈愿树林·巨树浅滩（预计1个/23秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "巨树浅滩",
+    "province": "心愿原野",
+    "region": "祈愿树林",
+    "x": 11850.974,
+    "y": 9024.453
+  },
+  "material": "仙踪动物清·传奇稀有毛羽",
+  "count_materials": [
+    "花环毛团",
+    "鹿冠毛团"
+  ],
+  "capacity": 4,
+  "points": [
+    {
+      "x": 11850.97,
+      "y": 9024.45,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11841.17,
+      "y": 9026.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11808.17,
+      "y": 9008.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11790.17,
+      "y": 9017.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11785.17,
+      "y": 9028.6,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    }
+  ]
+}

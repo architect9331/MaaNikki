@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "aoe_col_04_godmother_rare_animals",
+  "title": "【仙踪绮遇合集】传奇稀有动物 26.5m 巡猎（5条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "aoe_animal_rare_miraland_01",
+      "title": "【仙踪动物清·传奇稀有毛羽】埋骨地·蓝池北侧疗愈地渡口（预计3个/34秒）"
+    },
+    {
+      "route": "aoe_animal_rare_miraland_02",
+      "title": "【仙踪动物清·传奇稀有毛羽】微风绿野·河畔山地林间道（预计3个/53秒）"
+    },
+    {
+      "route": "aoe_animal_rare_miraland_03",
+      "title": "【仙踪动物清·传奇稀有毛羽】微风绿野·捕虫小屋（预计2个/40秒）"
+    },
+    {
+      "route": "aoe_animal_rare_miraland_04",
+      "title": "【仙踪动物清·传奇稀有毛羽】微风绿野·绿野货运码头（预计2个/46秒）"
+    },
+    {
+      "route": "aoe_animal_rare_miraland_05",
+      "title": "【仙踪动物清·传奇稀有毛羽】祈愿树林·巨树浅滩（预计1个/23秒）"
+    }
+  ]
+}

@@ -1,0 +1,162 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_iz_miraland_01",
+  "title": "【仙踪动物清·伊赞之土】埋骨地·蓝池东侧修习所渡口（预计38个/54秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 175,
+  "teleport": {
+    "name": "蓝池东侧修习所渡口",
+    "province": "伊赞之土",
+    "region": "埋骨地",
+    "x": 7649.962,
+    "y": 4981.8
+  },
+  "material": "仙踪动物清·伊赞之土",
+  "count_materials": [
+    "羽巾绒",
+    "金灵毛球",
+    "大叶鹿绒",
+    "茸芽鹿绒"
+  ],
+  "capacity": 38,
+  "points": [
+    {
+      "x": 7649.96,
+      "y": 4981.8,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7663.96,
+      "y": 4965.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7669.96,
+      "y": 4947.07,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7681.96,
+      "y": 4929.07,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7687.96,
+      "y": 4908.07,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7684.96,
+      "y": 4887.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7669.96,
+      "y": 4881.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7663.23,
+      "y": 4885.07,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 33
+      }
+    },
+    {
+      "x": 7674.2,
+      "y": 4878.07,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7686.2,
+      "y": 4893.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7689.2,
+      "y": 4911.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7680.2,
+      "y": 4929.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7662.2,
+      "y": 4962.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7659.2,
+      "y": 4977.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7641.2,
+      "y": 4977.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7630.2,
+      "y": 4962.28,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 5
+      }
+    }
+  ]
+}

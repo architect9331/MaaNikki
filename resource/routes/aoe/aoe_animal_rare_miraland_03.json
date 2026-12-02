@@ -1,0 +1,100 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_rare_miraland_03",
+  "title": "【仙踪动物清·传奇稀有毛羽】微风绿野·捕虫小屋（预计2个/40秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 141,
+  "teleport": {
+    "name": "捕虫小屋",
+    "province": "心愿原野",
+    "region": "微风绿野",
+    "x": 10143.896,
+    "y": 10474.933
+  },
+  "material": "仙踪动物清·传奇稀有毛羽",
+  "count_materials": [
+    "骑士马鬃",
+    "贵族卷毛"
+  ],
+  "capacity": 5,
+  "points": [
+    {
+      "x": 10143.9,
+      "y": 10474.93,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10144.9,
+      "y": 10479.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10176.9,
+      "y": 10499.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10204.9,
+      "y": 10519.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10212.9,
+      "y": 10539.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10212.9,
+      "y": 10575.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10220.9,
+      "y": 10595.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10256.9,
+      "y": 10607.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10259.77,
+      "y": 10605.97,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 5
+      }
+    }
+  ]
+}

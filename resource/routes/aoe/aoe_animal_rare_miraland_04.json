@@ -1,0 +1,117 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_rare_miraland_04",
+  "title": "【仙踪动物清·传奇稀有毛羽】微风绿野·绿野货运码头（预计2个/46秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 155,
+  "teleport": {
+    "name": "绿野货运码头",
+    "province": "心愿原野",
+    "region": "微风绿野",
+    "x": 10430.453,
+    "y": 10861.881
+  },
+  "material": "仙踪动物清·传奇稀有毛羽",
+  "count_materials": [
+    "骑士马鬃",
+    "贵族卷毛",
+    "兔尾绒团"
+  ],
+  "capacity": 7,
+  "points": [
+    {
+      "x": 10430.45,
+      "y": 10861.88,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10393.74,
+      "y": 10854.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10357.74,
+      "y": 10850.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10329.74,
+      "y": 10858.88,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10305.74,
+      "y": 10870.88,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10297.74,
+      "y": 10886.88,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10281.74,
+      "y": 10890.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10277.74,
+      "y": 10894.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10269.74,
+      "y": 10898.88,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10237.74,
+      "y": 10878.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10220.74,
+      "y": 10866.8,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 7
+      }
+    }
+  ]
+}

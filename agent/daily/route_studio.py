@@ -495,7 +495,7 @@ class UserRouteRun(RouteTest):
 
 
 class OpenWorldCollectRun(UserRouteRun):
-    """Sequential open-world material farming with Gingerbread left-side toast telemetry."""
+    """Sequential open-world material farming for Gingerbread Man & Tier 1 range-gathering suits."""
     dev_only = False
     label = "大世界材料采集"
     default_mode = "full"
@@ -504,12 +504,12 @@ class OpenWorldCollectRun(UserRouteRun):
         return "open_world" if mode == "full" else f"open_world_{mode}"
 
     def prepare_route(self, settings, actions, inputs):
-        # Checked after every route's start teleport: when the companion is
-        # already out this only reads the HUD, and it re-summons if a teleport
-        # or a failed route left it dismissed.
-        if not settings.get("gingerbread_summon", True):
-            return
-        from navigation.gingerbread_companion import ensure_companion
-        self.phase("gingerbread_companion", "正在确认小姜饼人随行。")
-        ensure_companion(self, inputs, self.event, settings.get("gingerbread_ability_plan", 3),
-                         actions=actions)
+        # Checked after every route's start teleport: dispatches either to
+        # Gingerbread companion setup (for legacy/all-in-one routes) or to the
+        # Tier 1 range-gathering wheel & persistent-ability controller.
+        from navigation.aoe_gather import AoeGatherController
+        route_doc = getattr(getattr(actions, "route", None), "document", None) or {}
+        ctrl = AoeGatherController(self, inputs, self.event, settings=settings)
+        if actions is not None:
+            actions.aoe_gather = ctrl
+        ctrl.prepare(route_doc, actions=actions)

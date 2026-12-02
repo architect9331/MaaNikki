@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "aoe_col_05_bonebloom_insects",
+  "title": "【栖骨生花合集】全地图昆虫 40m 立方瞬捕（12条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "aoe_insect_wf_miraland_01",
+      "title": "【栖骨捕虫·心愿原野】微风绿野·捕虫小屋（预计113个/104秒）"
+    },
+    {
+      "route": "aoe_insect_wf_miraland_02",
+      "title": "【栖骨捕虫·心愿原野】祈愿树林·巨树浅滩（预计111个/129秒）"
+    },
+    {
+      "route": "aoe_insect_wf_miraland_03",
+      "title": "【栖骨捕虫·心愿原野】小石树田村·村居岔路（预计110个/137秒）"
+    },
+    {
+      "route": "aoe_insect_wf_miraland_04",
+      "title": "【栖骨捕虫·心愿原野】微风绿野·绿野活动支援中心（预计100个/161秒）"
+    },
+    {
+      "route": "aoe_insect_wf_miraland_05",
+      "title": "【栖骨捕虫·心愿原野】花愿镇·镇长宅邸前（预计82个/136秒）"
+    },
+    {
+      "route": "aoe_insect_iz_miraland_01",
+      "title": "【栖骨捕虫·伊赞之土】埋骨地·疗愈地（预计319个/147秒）"
+    },
+    {
+      "route": "aoe_insect_iz_miraland_02",
+      "title": "【栖骨捕虫·伊赞之土】埋骨地·蓝池北侧疗愈地渡口（预计291个/162秒）"
+    },
+    {
+      "route": "aoe_insect_iz_miraland_03",
+      "title": "【栖骨捕虫·伊赞之土】埋骨地·古息坡道（预计215个/132秒）"
+    },
+    {
+      "route": "aoe_insect_iz_miraland_04",
+      "title": "【栖骨捕虫·伊赞之土】埋骨地·纪念地（预计29个/22秒）"
+    },
+    {
+      "route": "aoe_insect_is_serenity_01",
+      "title": "【栖骨捕虫·群岛秘境】无忧岛·酿露工坊（预计17个/13秒）"
+    },
+    {
+      "route": "aoe_insect_is_danqing_02",
+      "title": "【栖骨捕虫·群岛秘境】丹青屿·奉龙塔（预计69个/100秒）"
+    },
+    {
+      "route": "aoe_insect_is_firework_03",
+      "title": "【栖骨捕虫·群岛秘境】花焰群岛·幽暗洞窟前（预计19个/38秒）"
+    }
+  ]
+}
