@@ -1655,75 +1655,174 @@ class Executors(Runtime):
             return open_wheel() and self.ui.enter_page(lambda: self.click_template(
                 "MaaNikki_Daily_ItemSetting", attempts=1, wait_seconds=0), "MaaNikki_Daily_ItemFinish",
                 source="MaaNikki_Daily_ItemSetting", recover=open_wheel)
+        first_roi = list(self.ui.roi("AreaItemFirstItem"))
         if not (open_settings() and self.ui.enter_page(lambda: self.click_template(
                     "MaaNikki_Daily_ItemFinish", attempts=1, wait_seconds=0), item_browser_ready,
                     source="MaaNikki_Daily_ItemFinish", recover=open_settings)
                 and self.click_template("MaaNikki_Daily_ItemCategory")
-                and self.pause(.5) and self.action("Click", target=self.ui.roi("AreaItemFirstItem"))
+                and self.pause(.5) and self.action("Click", target=first_roi)
                 and self.pause(.5)):
             return False
-        # Large 3D ornaments can take over a second to load their preview and
-        # close the item browser. Because MouseLeft is also the default Place
-        # binding in placement mode, wait for that transition before concluding
-        # that the first click merely recalled an already deployed ornament.
-        deadline = time.monotonic()+2.5
-        recalled = False
-        while not self.stopped and time.monotonic() < deadline:
-            with self.observe(fresh=True):
-                if (self.placement_ready()
-                        or self.hit("MaaNikki_Daily_LanternConfirm")
-                        or not item_browser_ready()
-                        or not self.hit("MaaNikki_Daily_ItemSetting")):
-                    recalled = False
-                    break
-                recalled = True
-            if not self.pause(.25):
+
+        def wait_placement_opened(seconds):
+            # Large 3D ornaments can take over a second to load their preview and
+            # close the item browser. Because MouseLeft is also the default Place
+            # binding in placement mode, wait for that transition before concluding
+            # that the click left the browser open.
+            deadline = time.monotonic() + seconds
+            still_open = False
+            while not self.stopped and time.monotonic() < deadline:
+                with self.observe(fresh=True):
+                    if (self.placement_ready()
+                            or self.hit("MaaNikki_Daily_LanternConfirm")
+                            or not item_browser_ready()
+                            or not self.hit("MaaNikki_Daily_ItemSetting")):
+                        return True
+                    still_open = True
+                if not self.pause(.25):
+                    return False
+            return not still_open
+
+        if wait_placement_opened(2.5):
+            return True
+        if self.stopped:
+            return False
+        # Clicking an already-deployed ornament recalls it and keeps the drawer open;
+        # retry slot 1 once before stepping past unplaceable items (e.g. fireworks).
+        self.log("摆饰选择面板仍打开，可能已收回原有摆饰，再选择一次进入放置。")
+        if not (self.action("Click", target=first_roi) and self.pause(.5)):
+            return False
+        if wait_placement_opened(1.5):
+            return True
+        if self.stopped:
+            return False
+        # Verified 720p 2-column x 6-row visible grid in the 摆饰 drawer:
+        # col step = +82 px, row step = +87 px relative to AreaItemFirstItem.
+        fx, fy, fw, fh = first_roi
+        fallback_slots = [
+            [fx + col * 82, fy + row * 87, fw, fh]
+            for row in range(6)
+            for col in range(2)
+            if not (row == 0 and col == 0)
+        ]
+        self.log("首个摆饰点击后未进入放置模式，依次尝试后续摆饰格位。", detail=True)
+        for slot_roi in fallback_slots:
+            if self.stopped:
                 return False
-        if recalled:
-            self.log("摆饰选择面板仍打开，可能已收回原有摆饰，再选择一次进入放置。")
-            return self.action("Click", target=self.ui.roi("AreaItemFirstItem")) and self.pause(.5)
+            if not (self.action("Click", target=slot_roi) and self.pause(.4)):
+                return False
+            if wait_placement_opened(1.2):
+                return True
         return True
+
+    def _placement_controls(self, pattern, *, image=None):
+        # Check both the full bottom hint bar (y=500..720) and the right-middle
+        # placement action column (✓ 放置 / ✕ 取消, x=1100..1280, y=300..480) so
+        # bright beach/water reflections behind the bottom bar cannot hide 放置.
+        bottom = self.text([0, 500, 1280, 220], pattern, image=image)
+        if bottom:
+            return bottom
+        return self.text([1100, 300, 180, 180], pattern, image=image)
+
+    def _placement_load(self, *, image=None):
+        raw = self.text([1020, 60, 260, 60], r"\d+\s*[/／]\s*\d+", image=image)
+        match = re.search(r"(\d+)\s*[/／]\s*(\d+)", raw or "")
+        if not match:
+            return None
+        used, cap = int(match.group(1)), int(match.group(2))
+        return (used, cap) if cap > 0 and 0 <= used <= cap else None
+
+    def _placement_confirm_button(self, *, image=None):
+        result = self.recognize(
+            "MaaNikki_Daily_OCR",
+            {"roi": [1100, 300, 180, 180], "expected": "放置"},
+            image=image,
+        )
+        if not result or not result.hit or not result.box:
+            return None
+        bx, by, bw, _bh = result.box
+        # Green ✓ circle sits centred 23 px above the 放置 label on 720p captures.
+        return [int(bx + bw / 2), max(300, int(by - 23))]
 
     def placement_ready(self):
         # The category tab and minimap can remain visible in placement mode.
         # Require the actual placement control instead of their disappearance.
-        return bool(self.text([0, 500, 1210, 200], r"放置|摆放"))
+        return bool(self._placement_controls(r"放置|摆放"))
 
     def _try_place_angles(self):
         from navigation.controller import relative_camera
 
         if not relative_camera(self.controller, 0, -133) or not self.pause(.3):
             return "error"
-        recover_before = bool(self.text([0, 500, 1210, 200], r"收回|回收"))
+        init_frame = self.capture()
+        recover_before = bool(self._placement_controls(r"收回|回收", image=init_frame))
+        load_before = self._placement_load(image=init_frame)
+        button_fallback_used = False
         for _ in range(8):
             if not self.key("place", .3):
                 return "error"
-            deadline = time.monotonic() + 4
-            confirmations = 0
-            rejected = False
-            while not self.stopped and time.monotonic() < deadline:
-                frame = self.capture()
-                if frame is None:
-                    return "error"
-                if self.hit("MaaNikki_Daily_CantPlace", image=frame):
-                    rejected = True
-                    break
-                toast = self.text([250, 100, 780, 420], r"放置成功|已放置|不可放置|无法放置", image=frame)
-                if re.search(r"不可放置|无法放置", toast):
-                    rejected = True
-                    break
-                success = bool(re.search(r"放置成功|已放置", toast))
-                controls = "" if success else self.text([0, 500, 1210, 200], r"放置|摆放|收回|回收", image=frame)
-                preview = bool(re.search(r"放置|摆放", controls))
-                recover_ready = bool(re.search(r"收回|回收", controls))
-                returned = self.hit("MaaNikki_MainDetected", image=frame)
-                confirmed = success or returned and not preview or recover_ready and not recover_before
-                confirmations = confirmations + 1 if confirmed else 0
-                if confirmations >= 2:
-                    self.log("已确认摆饰放置完成，稍后核实任务积分。", detail=True)
-                    return "placed" if self.main() else "error"
-                if not self.pause(.3):
-                    return "error"
+            while True:
+                deadline = time.monotonic() + 4
+                confirmations = 0
+                rejected = False
+                last_frame = None
+                while not self.stopped and time.monotonic() < deadline:
+                    frame = self.capture()
+                    if frame is None:
+                        return "error"
+                    last_frame = frame
+                    if self.hit("MaaNikki_Daily_CantPlace", image=frame):
+                        rejected = True
+                        break
+                    toast = self.text([250, 100, 780, 420], r"放置成功|已放置|不可放置|无法放置", image=frame)
+                    if re.search(r"不可放置|无法放置", toast):
+                        rejected = True
+                        break
+                    success = bool(re.search(r"放置成功|已放置", toast))
+                    load_now = None if success or load_before is None else self._placement_load(image=frame)
+                    load_increased = (
+                        load_before is not None
+                        and load_now is not None
+                        and load_now[0] > load_before[0]
+                    )
+                    controls = "" if (success or load_increased) else self._placement_controls(r"放置|摆放|收回|回收", image=frame)
+                    preview = bool(re.search(r"放置|摆放", controls))
+                    recover_ready = bool(re.search(r"收回|回收", controls))
+                    returned = self.hit("MaaNikki_MainDetected", image=frame)
+                    confirmed = (
+                        success
+                        or load_increased
+                        or (returned and not preview)
+                        or (recover_ready and not recover_before)
+                    )
+                    confirmations = confirmations + 1 if confirmed else 0
+                    if confirmations >= 2:
+                        self.log("已确认摆饰放置完成，稍后核实任务积分。", detail=True)
+                        return "placed" if self.main() else "error"
+                    if not self.pause(.3):
+                        return "error"
+                # If raw MouseLeft had zero effect (load positively unchanged and
+                # placement preview + on-screen ✓ 放置 button still present), click
+                # the on-screen ✓ 放置 button once without risking duplicate placement.
+                if (
+                    not rejected
+                    and not button_fallback_used
+                    and last_frame is not None
+                    and load_before is not None
+                ):
+                    load_after = self._placement_load(image=last_frame)
+                    confirm_pt = self._placement_confirm_button(image=last_frame)
+                    if (
+                        load_after is not None
+                        and load_after[0] == load_before[0]
+                        and confirm_pt is not None
+                    ):
+                        button_fallback_used = True
+                        self.log("鼠标左键未触发摆饰放置，改点界面放置确认按钮一次。", detail=True)
+                        if not (self.action("Click", target=confirm_pt) and self.pause(.3)):
+                            return "error"
+                        continue
+                break
             # Retry only after an explicit cannot-place response. An ambiguous
             # submitted placement must not create another object.
             if not rejected:
