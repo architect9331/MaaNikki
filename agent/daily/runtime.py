@@ -1772,92 +1772,130 @@ class Executors(Runtime):
     def _try_place_angles(self):
         from navigation.controller import relative_camera
 
+        def pitch_camera(total_dy, *, step=240):
+            remaining = int(total_dy)
+            while remaining:
+                delta = max(-step, min(step, remaining))
+                if not relative_camera(self.controller, 0, delta):
+                    return False
+                remaining -= delta
+                if remaining and not self.pause(.08):
+                    return False
+            return self.pause(.3)
+
+        def restore_sky_pitch():
+            if not self.stopped:
+                pitch_camera(480)
+
         if not relative_camera(self.controller, 0, -133) or not self.pause(.3):
             return "error"
         init_frame = self.capture()
         recover_before = bool(self._placement_controls(r"收回|回收", image=init_frame))
         load_before = self._placement_load(image=init_frame)
         button_fallback_used = False
-        for _ in range(8):
-            if not self.key("place", .3):
-                return "error"
-            while True:
-                deadline = time.monotonic() + 4
-                confirmations = 0
-                rejected = False
-                last_frame = None
-                while not self.stopped and time.monotonic() < deadline:
-                    frame = self.capture()
-                    if frame is None:
-                        return "error"
-                    last_frame = frame
-                    if self.hit("MaaNikki_Daily_CantPlace", image=frame):
-                        rejected = True
-                        break
-                    toast = self.text([250, 100, 780, 420], r"放置成功|已放置|不可放置|无法放置", image=frame)
-                    if re.search(r"不可放置|无法放置", toast):
-                        rejected = True
-                        break
-                    success = bool(re.search(r"放置成功|已放置", toast))
-                    load_now = None if success or load_before is None else self._placement_load(image=frame)
-                    load_increased = (
-                        load_before is not None
-                        and load_now is not None
-                        and load_now[0] > load_before[0]
-                    )
-                    controls = "" if (success or load_increased) else self._placement_controls(r"放置|摆放|收回|回收", image=frame)
-                    preview = bool(re.search(r"放置|摆放", controls))
-                    recover_ready = bool(re.search(r"收回|回收", controls))
-                    returned = self.hit("MaaNikki_MainDetected", image=frame)
-                    confirmed = (
-                        success
-                        or load_increased
-                        or (returned and not preview)
-                        or (recover_ready and not recover_before)
-                    )
-                    confirmations = confirmations + 1 if confirmed else 0
-                    if confirmations >= 2:
-                        self.log("已确认摆饰放置完成，稍后核实任务积分。", detail=True)
-                        return "placed" if self.main() else "error"
-                    if not self.pause(.3):
-                        return "error"
-                # If raw MouseLeft had zero effect (load positively unchanged and
-                # placement preview + on-screen ✓ 放置 button still present), click
-                # the on-screen ✓ 放置 button once without risking duplicate placement.
-                if (
-                    not rejected
-                    and not button_fallback_used
-                    and last_frame is not None
-                    and load_before is not None
-                ):
-                    load_after = self._placement_load(image=last_frame)
-                    confirm_pt = self._placement_confirm_button(image=last_frame)
-                    if (
-                        load_after is not None
-                        and load_after[0] == load_before[0]
-                        and confirm_pt is not None
-                    ):
-                        button_fallback_used = True
-                        self.log("鼠标左键未触发摆饰放置，改点界面放置确认按钮一次。", detail=True)
-                        if not (self.action("Click", target=confirm_pt) and self.pause(.3)):
-                            return "error"
-                        continue
-                break
-            # Retry only after an explicit cannot-place response. An ambiguous
-            # submitted placement must not create another object.
-            if not rejected:
-                self.log("摆饰停止：点击后未能确认放置结果。")
-                self.save_placement_failure("placement_unconfirmed")
-                self.main()
-                return "error"
-            if not relative_camera(self.controller, -133, 0) or not self.pause(.3):
-                return "error"
-            deadline = time.monotonic() + 3
-            while not self.stopped and self.hit("MaaNikki_Daily_CantPlace"):
-                if time.monotonic() >= deadline or not self.pause(.3):
-                    self.log("无法放置提示未消失，本项停止，避免重复提交。")
-                    self.main()
+        sky_pitched = False
+        # Phase 1: normal pitch across 8 narrow headings (existing behavior).
+        # Phase 2: if every normal-view heading is blocked (common for giant
+        # ornaments whose footprint overlaps Nikki or nearby slopes), pitch up
+        # toward the sky to project the placement point farther out and sweep
+        # wider headings around Nikki.
+        phases = ((8, -133, False), (8, -360, True))
+        for attempts, yaw_step, high_pitch in phases:
+            if high_pitch:
+                self.log("常规视角各朝向均无法放置摆饰，尝试拉高视角后重试。", detail=True)
+                if not pitch_camera(-960):
                     return "error"
+                sky_pitched = True
+            for _ in range(attempts):
+                if not self.key("place", .3):
+                    return "error"
+                while True:
+                    deadline = time.monotonic() + 4
+                    confirmations = 0
+                    rejected = False
+                    last_frame = None
+                    while not self.stopped and time.monotonic() < deadline:
+                        frame = self.capture()
+                        if frame is None:
+                            return "error"
+                        last_frame = frame
+                        if self.hit("MaaNikki_Daily_CantPlace", image=frame):
+                            rejected = True
+                            break
+                        toast = self.text([250, 100, 780, 420], r"放置成功|已放置|不可放置|无法放置", image=frame)
+                        if re.search(r"不可放置|无法放置", toast):
+                            rejected = True
+                            break
+                        success = bool(re.search(r"放置成功|已放置", toast))
+                        load_now = None if success or load_before is None else self._placement_load(image=frame)
+                        load_increased = (
+                            load_before is not None
+                            and load_now is not None
+                            and load_now[0] > load_before[0]
+                        )
+                        controls = "" if (success or load_increased) else self._placement_controls(r"放置|摆放|收回|回收", image=frame)
+                        preview = bool(re.search(r"放置|摆放", controls))
+                        recover_ready = bool(re.search(r"收回|回收", controls))
+                        returned = self.hit("MaaNikki_MainDetected", image=frame)
+                        confirmed = (
+                            success
+                            or load_increased
+                            or (returned and not preview)
+                            or (recover_ready and not recover_before)
+                        )
+                        confirmations = confirmations + 1 if confirmed else 0
+                        if confirmations >= 2:
+                            self.log("已确认摆饰放置完成，稍后核实任务积分。", detail=True)
+                            if not self.main():
+                                return "error"
+                            if sky_pitched:
+                                restore_sky_pitch()
+                            return "placed"
+                        if not self.pause(.3):
+                            return "error"
+                    # If raw MouseLeft had zero effect (load positively unchanged and
+                    # placement preview + on-screen ✓ 放置 button still present), click
+                    # the on-screen ✓ 放置 button once without risking duplicate placement.
+                    if (
+                        not rejected
+                        and not button_fallback_used
+                        and last_frame is not None
+                        and load_before is not None
+                    ):
+                        load_after = self._placement_load(image=last_frame)
+                        confirm_pt = self._placement_confirm_button(image=last_frame)
+                        if (
+                            load_after is not None
+                            and load_after[0] == load_before[0]
+                            and confirm_pt is not None
+                        ):
+                            button_fallback_used = True
+                            self.log("鼠标左键未触发摆饰放置，改点界面放置确认按钮一次。", detail=True)
+                            if not (self.action("Click", target=confirm_pt) and self.pause(.3)):
+                                return "error"
+                            continue
+                    break
+                # Retry only after an explicit cannot-place response. An ambiguous
+                # submitted placement must not create another object.
+                if not rejected:
+                    self.log("摆饰停止：点击后未能确认放置结果。")
+                    self.save_placement_failure("placement_unconfirmed")
+                    self.main()
+                    if sky_pitched:
+                        restore_sky_pitch()
+                    return "error"
+                if not relative_camera(self.controller, yaw_step, 0) or not self.pause(.3):
+                    return "error"
+                deadline = time.monotonic() + 3
+                while not self.stopped and self.hit("MaaNikki_Daily_CantPlace"):
+                    if time.monotonic() >= deadline or not self.pause(.3):
+                        self.log("无法放置提示未消失，本项停止，避免重复提交。")
+                        self.main()
+                        if sky_pitched:
+                            restore_sky_pitch()
+                        return "error"
+        if sky_pitched:
+            restore_sky_pitch()
         return "cannot_place"
 
     def place(self):
