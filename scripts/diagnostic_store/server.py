@@ -60,37 +60,96 @@ class Store:
         self.reserve = int(config["min_free_bytes"])
         self.daily_cap = int(config["daily_max_bytes"])
         self.max_files = int(config["max_files"])
+        self.evict_oldest = bool(config.get("evict_oldest", True))
         if min(self.ttl, self.cap, self.reserve, self.daily_cap, self.max_files) <= 0:
             raise ValueError("storage limits must be positive")
         self.lock = threading.Lock()
 
     def inventory(self, now):
-        files = []
+        entries = []
+        expired_count = 0
+        expired_bytes = 0
         for path in self.root.glob("*.zip"):
-            info = path.stat()
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
             if now - info.st_mtime >= self.ttl:
-                path.unlink()
+                path.unlink(missing_ok=True)
+                expired_count += 1
+                expired_bytes += info.st_size
             else:
-                files.append(info)
-        return files
+                entries.append((path, info))
+        if expired_count:
+            logging.info("Expired %d screenshot bundle(s) (%d bytes)",
+                         expired_count, expired_bytes)
+        return entries
+
+    def evict(self, entries, incoming_size=0, protect_day=None):
+        if not self.evict_oldest or not entries:
+            return entries
+        incoming_count = 1 if incoming_size > 0 else 0
+        total_bytes = sum(info.st_size for _, info in entries)
+        file_count = len(entries)
+        disk_free = shutil.disk_usage(self.root).free
+
+        def over_budget():
+            return (file_count + incoming_count > self.max_files
+                    or total_bytes + incoming_size > self.cap
+                    or disk_free - incoming_size < self.reserve)
+
+        if not over_budget():
+            return entries
+
+        entries.sort(key=lambda item: (item[1].st_mtime, item[0].name))
+        kept = []
+        evicted_count = 0
+        evicted_bytes = 0
+        for index, (path, info) in enumerate(entries):
+            if not over_budget():
+                kept.extend(entries[index:])
+                break
+            if protect_day is not None and int(info.st_mtime // 86400) == protect_day:
+                kept.extend(entries[index:])
+                break
+            path.unlink(missing_ok=True)
+            file_count -= 1
+            total_bytes -= info.st_size
+            disk_free += info.st_size
+            evicted_count += 1
+            evicted_bytes += info.st_size
+
+        if evicted_count:
+            logging.info("Evicted %d oldest screenshot bundle(s) (%d bytes) to enforce quota",
+                         evicted_count, evicted_bytes)
+        return kept
 
     def clean(self):
         with self.lock:
-            self.inventory(time.time())
+            entries = self.inventory(time.time())
+            self.evict(entries)
             # An interrupted atomic write must not consume capacity indefinitely.
             for path in self.root.glob("*.part"):
-                path.unlink()
+                path.unlink(missing_ok=True)
 
     def save(self, data):
         with self.lock:
             now = time.time()
-            files = self.inventory(now)
+            entries = self.inventory(now)
             size = len(data)
             today = int(now // 86400)
-            daily = sum(f.st_size for f in files if int(f.st_mtime // 86400) == today)
-            if (len(files) >= self.max_files or sum(f.st_size for f in files) + size > self.cap
-                    or daily + size > self.daily_cap
+            daily = sum(info.st_size for _, info in entries
+                        if int(info.st_mtime // 86400) == today)
+            # Check daily intake budget before evicting so a flood cannot wipe prior days.
+            if daily + size > self.daily_cap:
+                logging.warning("Rejected upload (%d bytes): daily intake budget reached (%d/%d)",
+                                size, daily, self.daily_cap)
+                return None
+            entries = self.evict(entries, incoming_size=size, protect_day=today)
+            if (len(entries) >= self.max_files
+                    or sum(info.st_size for _, info in entries) + size > self.cap
                     or shutil.disk_usage(self.root).free - size < self.reserve):
+                logging.warning("Rejected upload (%d bytes): storage budget reached", size)
                 return None
             identifier = secrets.token_hex(32)
             temporary = self.root / (identifier + ".part")
@@ -144,12 +203,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, status, payload):
         data = json.dumps(payload, separators=(",", ":")).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_GET(self):
         self.reply(200 if self.path == "/healthz" else 404,
@@ -200,12 +262,15 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    cleanup_interval = int(config.get("cleanup_interval_seconds", 600))
+    if cleanup_interval <= 0:
+        raise ValueError("cleanup_interval_seconds must be positive")
     store = Store(config)
     store.clean()
 
     def housekeeping():
         while True:
-            time.sleep(600)
+            time.sleep(cleanup_interval)
             try:
                 store.clean()
             except OSError:

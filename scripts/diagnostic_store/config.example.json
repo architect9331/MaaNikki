@@ -1,9 +1,11 @@
 {
   "port": 9340,
   "directory": "/srv/maanikki-diagnostics",
-  "retention_days": 30,
-  "max_bytes": 5000000000,
-  "min_free_bytes": 2147483648,
-  "daily_max_bytes": 536870912,
-  "max_files": 10000
+  "retention_days": 14,
+  "max_bytes": 3500000000,
+  "min_free_bytes": 3221225472,
+  "daily_max_bytes": 1073741824,
+  "max_files": 2000,
+  "evict_oldest": true,
+  "cleanup_interval_seconds": 600
 }

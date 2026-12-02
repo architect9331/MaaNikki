@@ -32,18 +32,22 @@ setting retain the generic client's existing Sentry attachment transport.
 MaaNikki uses `https://diagnostics.maanikki.cn/maanikki-diagnostics/upload`.
 Its screenshot locations are included only in this dedicated hostname's site.
 
-Default limits: 5,000,000,000 stored bytes, 30-day retention, at least 2 GiB disk
-free, 512 MiB daily intake (UTC), 10,000 files, 5 MiB per upload, 128 images per
-ZIP and eight concurrent service connections. nginx additionally limits upload
-rate and connections. Keep request buffering disabled so incoming bodies do not
-consume nginx's disk spool. Requests require a bounded Content-Length.
+Default limits: 3,500,000,000 stored bytes (~3.26 GiB), 14-day retention, at least
+3 GiB disk free, 1 GiB daily intake (UTC), 2,000 files, 5 MiB per upload, 128
+images per ZIP and eight concurrent service connections. nginx additionally limits
+upload rate and connections. Keep request buffering disabled so incoming bodies do
+not consume nginx's disk spool. Requests require a bounded Content-Length.
 
-Cleanup runs at startup, before storing each upload and every ten minutes. It
-removes expired bundles and interrupted temporary writes. A full budget rejects
-new uploads; it never evicts unexpired evidence to accommodate incoming traffic.
-The data cap excludes filesystem metadata, so the disk reserve is independent.
-The service does not extract ZIPs or serve files. nginx serves downloads only
-after operator authentication, with caching disabled and directory browsing off.
+Cleanup runs at startup, before storing each upload and every ten minutes
+(`cleanup_interval_seconds`). It removes expired bundles (`retention_days`),
+interrupted temporary writes, and — when `evict_oldest` is enabled — the oldest
+stored bundles whenever total bytes, file count, or host free space would exceed
+quota. The daily intake budget (`daily_max_bytes`) is checked before eviction and
+same-day bundles are never evicted to make room for new uploads, so a burst cannot
+wipe earlier days' evidence. The data cap excludes filesystem metadata, so the disk
+reserve is independent. The service does not extract ZIPs or serve files. nginx
+serves downloads only after operator authentication, with caching disabled and
+directory browsing off.
 
 Uploads are anonymous because credentials embedded in a public desktop client
 cannot authenticate a trustworthy sender. Random 256-bit IDs prevent enumeration,
