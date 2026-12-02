@@ -15,6 +15,7 @@ import {
 import clsx from 'clsx';
 import {
   getPearpalLoginState,
+  keepalivePearpal,
   logoutPearpal,
   openPearpalLogin,
   pearpalStatusLabel,
@@ -50,6 +51,19 @@ export function PearPalIcon({ className }: { className?: string }) {
       <path d="M11.6 15.6h.8" />
     </svg>
   );
+}
+
+function formatKeepaliveTime(timestamp: number | undefined): string | null {
+  if (!timestamp || !Number.isFinite(timestamp)) return null;
+  const date = new Date(timestamp * 1000);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 }
 
 function collectedSummary(status: PearpalStatus): string | null {
@@ -99,7 +113,7 @@ export function PearpalStatusPill({ className }: { className?: string }) {
 
   const handleClick = () => {
     if (state === 'logged_in') openModal();
-    else void openPearpalLogin({ switchAccount: state === 'expired' });
+    else void openPearpalLogin({ switchAccount: false });
   };
 
   return (
@@ -277,6 +291,7 @@ export function PearpalAccountModal() {
   const status = usePearpalStore((s) => s.status);
   const busy = usePearpalStore((s) => s.busy);
   const refreshing = usePearpalStore((s) => s.refreshing);
+  const keepaliveBusy = usePearpalStore((s) => s.keepaliveBusy);
   const loginError = usePearpalStore((s) => s.loginError);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -286,6 +301,8 @@ export function PearpalAccountModal() {
 
   const state = getPearpalLoginState(status);
   const progress = collectedSummary(status);
+  const keepaliveTime = formatKeepaliveTime(status.last_keepalive_at);
+  const keepaliveRunning = keepaliveBusy || Boolean(status.keepalive_active);
   const errorText = loginError || (status.has_login ? status.error : '') || '';
 
   const jumpTo = (action: () => void) => {
@@ -364,6 +381,16 @@ export function PearpalAccountModal() {
                       <span className="tabular-nums text-text-primary">{progress}</span>
                     </div>
                   )}
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-text-secondary">会话保活</span>
+                    <span className="tabular-nums text-text-primary">
+                      {keepaliveRunning
+                        ? '正在后台保活…'
+                        : keepaliveTime
+                          ? `已开启 · 最近 ${keepaliveTime}`
+                          : '已开启（每 3 小时自动保活）'}
+                    </span>
+                  </div>
                 </>
               ) : (
                 <p className="leading-5 text-text-secondary">
@@ -440,16 +467,29 @@ export function PearpalAccountModal() {
           </div>
 
           <div className="flex items-center gap-2 border-t border-border px-5 py-3.5">
-            <button
-              type="button"
-              onClick={() => void refreshPearpalStatus()}
-              disabled={refreshing || busy}
-              title="刷新美鸭梨登录状态"
-              aria-label="刷新美鸭梨登录状态"
-              className="mr-auto rounded-lg p-2 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
-            >
-              <RefreshCw className={clsx('h-4 w-4', refreshing && 'animate-spin')} />
-            </button>
+            {status.has_login ? (
+              <button
+                type="button"
+                onClick={() => void keepalivePearpal()}
+                disabled={keepaliveRunning || busy}
+                title="后台静默刷新美鸭梨浏览器会话并校验登录状态"
+                className={clsx(secondaryButton, 'mr-auto')}
+              >
+                <RefreshCw className={clsx('h-3.5 w-3.5', keepaliveRunning && 'animate-spin')} />
+                {keepaliveRunning ? '保活中…' : '立即保活'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void refreshPearpalStatus()}
+                disabled={refreshing || busy}
+                title="刷新美鸭梨登录状态"
+                aria-label="刷新美鸭梨登录状态"
+                className="mr-auto rounded-lg p-2 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
+              >
+                <RefreshCw className={clsx('h-4 w-4', refreshing && 'animate-spin')} />
+              </button>
+            )}
             {status.has_login && (
               <button
                 type="button"
@@ -464,7 +504,7 @@ export function PearpalAccountModal() {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void openPearpalLogin({ switchAccount: status.has_login })}
+              onClick={() => void openPearpalLogin({ switchAccount: state === 'logged_in' })}
               className={primaryButton}
             >
               {busy ? (
@@ -488,12 +528,15 @@ export function PearpalAccountModal() {
 export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature' | 'settings' }) {
   const status = usePearpalStore((s) => s.status);
   const busy = usePearpalStore((s) => s.busy);
+  const keepaliveBusy = usePearpalStore((s) => s.keepaliveBusy);
   const loginError = usePearpalStore((s) => s.loginError);
 
   if (!isTauri()) return null;
 
   const state = getPearpalLoginState(status);
   const progress = collectedSummary(status);
+  const keepaliveTime = formatKeepaliveTime(status.last_keepalive_at);
+  const keepaliveRunning = keepaliveBusy || Boolean(status.keepalive_active);
   const errorText = loginError || (status.has_login ? status.error : '') || '';
 
   return (
@@ -534,7 +577,10 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
             : '登录正在游玩的国服账号后可使用地图标记：打开大地图自动校准并点击标点查看教程，返回场景后跟随小地图（支持奇迹大陆、万相境和 16:9 游戏窗口），同时用于共鸣记录与手账图鉴核对。'}
         </p>
         {state === 'logged_in' && progress && (
-          <p className="text-xs tabular-nums text-text-secondary">已收集 {progress}</p>
+          <p className="text-xs tabular-nums text-text-secondary">
+            已收集 {progress}
+            {keepaliveTime ? ` · 最近保活 ${keepaliveTime}` : ''}
+          </p>
         )}
         {errorText && (
           <p role="status" className="text-xs text-warning">
@@ -546,10 +592,21 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
             type="button"
             className={state === 'logged_in' ? secondaryButton : primaryButton}
             disabled={busy}
-            onClick={() => void openPearpalLogin({ switchAccount: status.has_login })}
+            onClick={() => void openPearpalLogin({ switchAccount: state === 'logged_in' })}
           >
             {state === 'logged_in' ? '切换账号' : state === 'expired' ? '重新登录' : '登录美鸭梨'}
           </button>
+          {status.has_login && (
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={busy || keepaliveRunning}
+              onClick={() => void keepalivePearpal()}
+            >
+              <RefreshCw className={clsx('h-3.5 w-3.5', keepaliveRunning && 'animate-spin')} />
+              {keepaliveRunning ? '保活中…' : '立即保活'}
+            </button>
+          )}
           {state === 'logged_in' && (
             <button
               type="button"

@@ -612,58 +612,75 @@ fn estimate_milestone(
     )
 }
 
-pub async fn get_map_resources_impl(force_refresh: bool) -> Result<Value, String> {
-    let credentials = match super::pearpal::credentials() {
-        Ok(creds) => creds,
-        Err(msg) => {
-            return Ok(json!({
-                "authenticated": false,
-                "has_login": false,
-                "error": msg,
-            }));
-        }
-    };
-    let (Some(token), Some(openid)) = (
-        credentials["token"].as_str(),
-        credentials["openid"].as_str(),
-    ) else {
-        return Ok(json!({
-            "authenticated": false,
-            "has_login": false,
-            "error": "美鸭梨登录信息无效，请重新登录。",
-        }));
-    };
-
+pub async fn get_map_resources_impl(
+    app: Option<&tauri::AppHandle>,
+    force_refresh: bool,
+) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|_| "无法初始化网络客户端。".to_string())?;
 
-    let user_res = client
-        .post(format!("{API}/v1/strategy/map/user/info"))
-        .header("User-Agent", "MaaNikki-Map/1.0")
-        .json(&json!({ "client_id": CLIENT_ID, "token": token, "openid": openid }))
-        .send()
-        .await
-        .map_err(|_| "美鸭梨连接失败，请稍后重试。".to_string())?
-        .error_for_status()
-        .map_err(|_| "美鸭梨服务暂不可用。".to_string())?
-        .json::<Value>()
-        .await
-        .map_err(|_| "美鸭梨用户数据格式无效。".to_string())?;
+    let mut user_res = Value::Null;
+    for attempt in 0..2 {
+        let credentials = match super::pearpal::credentials() {
+            Ok(creds) => creds,
+            Err(msg) => {
+                return Ok(json!({
+                    "authenticated": false,
+                    "has_login": false,
+                    "error": msg,
+                }));
+            }
+        };
+        let (Some(token), Some(openid)) = (
+            credentials["token"].as_str(),
+            credentials["openid"].as_str(),
+        ) else {
+            return Ok(json!({
+                "authenticated": false,
+                "has_login": false,
+                "error": "美鸭梨登录信息无效，请重新登录。",
+            }));
+        };
 
-    if user_res["code"] != 0 || !user_res["data"]["star"].is_array() {
-        super::pearpal::merge_status(json!({
-            "authenticated": false,
-            "error": "美鸭梨登录已过期，请重新登录。",
-            "updated_at": Utc::now().timestamp(),
-        }));
-        return Ok(json!({
-            "authenticated": false,
-            "has_login": true,
-            "error": "美鸭梨登录已过期，请重新登录。",
-        }));
+        user_res = client
+            .post(format!("{API}/v1/strategy/map/user/info"))
+            .header("User-Agent", "MaaNikki-Map/1.0")
+            .json(&json!({ "client_id": CLIENT_ID, "token": token, "openid": openid }))
+            .send()
+            .await
+            .map_err(|_| "美鸭梨连接失败，请稍后重试。".to_string())?
+            .error_for_status()
+            .map_err(|_| "美鸭梨服务暂不可用。".to_string())?
+            .json::<Value>()
+            .await
+            .map_err(|_| "美鸭梨用户数据格式无效。".to_string())?;
+
+        if user_res["code"] == 0 && user_res["data"]["star"].is_array() {
+            break;
+        }
+        if super::pearpal::is_auth_failure(&user_res) {
+            if attempt == 0 {
+                if let Some(app_handle) = app {
+                    if super::pearpal::try_silent_keepalive(app_handle).await {
+                        continue;
+                    }
+                }
+            }
+            super::pearpal::merge_status(json!({
+                "authenticated": false,
+                "error": "美鸭梨登录已过期，请重新登录。",
+                "updated_at": Utc::now().timestamp(),
+            }));
+            return Ok(json!({
+                "authenticated": false,
+                "has_login": true,
+                "error": "美鸭梨登录已过期，请重新登录。",
+            }));
+        }
+        return Err("美鸭梨接口暂不可用，请稍后重试。".to_string());
     }
 
     let user_data = &user_res["data"];
@@ -843,7 +860,7 @@ pub async fn pearpal_map_resources(
     app: tauri::AppHandle,
     force_refresh: Option<bool>,
 ) -> Result<Value, String> {
-    let result = get_map_resources_impl(force_refresh.unwrap_or(false)).await?;
+    let result = get_map_resources_impl(Some(&app), force_refresh.unwrap_or(false)).await?;
     if result["has_login"].as_bool() == Some(true)
         && result["authenticated"].as_bool() == Some(false)
     {

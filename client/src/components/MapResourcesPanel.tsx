@@ -150,13 +150,25 @@ export function MapResourcesPanel({ onLogin }: { onLogin?: () => void }) {
   useEffect(() => {
     void load(false);
     if (!isTauri()) return;
-    let dispose: (() => void) | undefined;
-    void listen('pearpal-login-changed', () => {
-      void load(false);
-    }).then((fn) => {
-      dispose = fn;
-    });
-    return () => dispose?.();
+    let disposed = false;
+    const unlisteners: (() => void)[] = [];
+    for (const sub of [
+      listen('pearpal-login-changed', () => {
+        if (!disposed) void load(false);
+      }),
+      listen<boolean>('pearpal-status-updated', ({ payload }) => {
+        if (!disposed && payload) void load(false);
+      }),
+    ]) {
+      void sub.then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      });
+    }
+    return () => {
+      disposed = true;
+      unlisteners.forEach((fn) => fn());
+    };
   }, [load]);
 
   if (loading && !data) {
@@ -185,7 +197,7 @@ export function MapResourcesPanel({ onLogin }: { onLogin?: () => void }) {
     const loginHandler =
       onLogin ??
       (isTauri()
-        ? () => void openPearpalLogin({ switchAccount: Boolean(data?.has_login) })
+        ? () => void openPearpalLogin({ switchAccount: false })
         : undefined);
     return (
       <Card icon={Compass} title="大地图剩余可挖抽卡资源">

@@ -240,7 +240,7 @@ export function ResonancePage({ onClose }: { onClose: () => void }) {
           <ResonanceControl />
           <button
             disabled={!isTauri() || action || pearpalBusy}
-            onClick={() => void openPearpalLogin({ switchAccount: pearpalState !== 'logged_out' })}
+            onClick={() => void openPearpalLogin({ switchAccount: pearpalState === 'logged_in' })}
             className={
               pearpalState === 'logged_out'
                 ? primaryButton
@@ -553,7 +553,7 @@ export function ResonancePage({ onClose }: { onClose: () => void }) {
             </div>
           )}
           {view === 'map_resources'
-            ? <MapResourcesPanel onLogin={isTauri() ? () => void openPearpalLogin({ switchAccount: pearpalState !== 'logged_out' }) : undefined} />
+            ? <MapResourcesPanel onLogin={isTauri() ? () => void openPearpalLogin({ switchAccount: pearpalState === 'logged_in' }) : undefined} />
             : <>
               {possibleGap && view === 'records' && <p className="rounded-lg bg-warning/5 px-3 py-2 text-xs text-warning">部分卡池的历史记录可能存在间隔。</p>}
               {loading && !current ? <div className="flex items-center justify-center gap-2 p-16 text-sm text-text-muted"><Loader2 className="h-4 w-4 animate-spin" />正在读取记录</div>
@@ -583,7 +583,7 @@ export function ResonancePage({ onClose }: { onClose: () => void }) {
                     <button
                       type="button"
                       disabled={pearpalBusy}
-                      onClick={() => void openPearpalLogin({ switchAccount: pearpalState === 'expired' })}
+                      onClick={() => void openPearpalLogin({ switchAccount: false })}
                       className={primaryButton}
                     >
                       {pearpalState === 'expired' ? '重新登录美鸭梨' : '登录美鸭梨'}

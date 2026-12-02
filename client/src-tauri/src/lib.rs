@@ -20,8 +20,10 @@ where
 {
     move |invoke| {
         // Remote login content has access to one purpose-specific command.
-        if invoke.message.webview_ref().label() == "pearpal-login"
-            && invoke.message.command() != "pearpal_complete_login"
+        if matches!(
+            invoke.message.webview_ref().label(),
+            "pearpal-login" | "pearpal-keepalive"
+        ) && invoke.message.command() != "pearpal_complete_login"
         {
             invoke.resolver.reject("登录窗口仅可提交美鸭梨登录信息。");
             return true;
@@ -137,6 +139,7 @@ pub fn run() {
             app.manage(ws_broadcast.clone());
             app.manage(app_config.clone());
             commands::resonance::start(app.handle());
+            commands::pearpal::start_keepalive_worker(app.handle().clone());
             commands::data_update::start(
                 app.handle().clone(),
                 app_config.clone(),
@@ -246,6 +249,7 @@ pub fn run() {
             commands::pearpal::pearpal_status,
             commands::pearpal::pearpal_open_login,
             commands::pearpal::pearpal_complete_login,
+            commands::pearpal::pearpal_keepalive,
             commands::pearpal::pearpal_logout,
             commands::pearpal_map_resources::pearpal_map_resources,
             commands::resonance::resonance_status,

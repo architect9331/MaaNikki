@@ -15,7 +15,16 @@ export interface PearpalStatus {
   box_collected?: number;
   remaining?: number;
   updated_at?: number;
+  last_keepalive_at?: number;
+  keepalive_active?: boolean;
   error?: string;
+}
+
+export interface PearpalKeepaliveResult {
+  ok: boolean;
+  refreshed: boolean;
+  authenticated: boolean;
+  message: string;
 }
 
 export type PearpalLoginState = 'logged_in' | 'expired' | 'logged_out';
@@ -38,6 +47,7 @@ export const usePearpalStore = create<{
   ready: boolean;
   busy: boolean;
   refreshing: boolean;
+  keepaliveBusy: boolean;
   loginError: string;
   modalOpen: boolean;
   openModal: () => void;
@@ -48,6 +58,7 @@ export const usePearpalStore = create<{
   ready: false,
   busy: false,
   refreshing: false,
+  keepaliveBusy: false,
   loginError: '',
   modalOpen: false,
   openModal: () => set({ modalOpen: true }),
@@ -113,6 +124,35 @@ export async function openPearpalLogin(options?: { switchAccount?: boolean }): P
   }
 }
 
+export async function keepalivePearpal(): Promise<PearpalKeepaliveResult | null> {
+  if (!isTauri() || usePearpalStore.getState().busy || usePearpalStore.getState().keepaliveBusy) {
+    return null;
+  }
+  usePearpalStore.setState({ keepaliveBusy: true, loginError: '' });
+  try {
+    const result = await invoke<PearpalKeepaliveResult>('pearpal_keepalive');
+    await refreshPearpalStatus({ silent: true });
+    if (result.ok) {
+      await Promise.all([
+        refreshResonance(),
+        useAccountStateStore.getState().refresh({ silent: true }).catch(() => {}),
+      ]);
+      toast.success(result.message || '美鸭梨浏览器会话保活成功', { id: 'pearpal-keepalive' });
+    } else {
+      toast.warning(result.message || '浏览器会话未能自动续期，请重新登录美鸭梨。', {
+        id: 'pearpal-keepalive',
+      });
+    }
+    return result;
+  } catch (error) {
+    const message = String(error);
+    toast.error(message, { id: 'pearpal-keepalive' });
+    return null;
+  } finally {
+    usePearpalStore.setState({ keepaliveBusy: false });
+  }
+}
+
 export async function logoutPearpal(): Promise<void> {
   if (!isTauri() || usePearpalStore.getState().busy) return;
   usePearpalStore.setState({ busy: true, loginError: '' });
@@ -153,6 +193,15 @@ export function monitorPearpal(): () => void {
     for (const subscription of [
       listen<boolean>('pearpal-login-changed', ({ payload }) => {
         syncAfterChange(Boolean(payload));
+      }),
+      listen<boolean>('pearpal-status-updated', ({ payload }) => {
+        if (disposed) return;
+        void refreshPearpalStatus({ silent: true });
+        if (payload) {
+          usePearpalStore.setState({ loginError: '' });
+          void refreshResonance();
+          void useAccountStateStore.getState().refresh({ silent: true }).catch(() => {});
+        }
       }),
       listen<string>('pearpal-login-error', ({ payload }) => {
         if (!disposed) {

@@ -1345,6 +1345,7 @@ async fn handle_get_pearpal_map_resources(
     Query(query): Query<MapResourcesQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     crate::commands::pearpal_map_resources::get_map_resources_impl(
+        None,
         query.force_refresh.unwrap_or(false),
     )
     .await

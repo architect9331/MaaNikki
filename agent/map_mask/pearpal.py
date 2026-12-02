@@ -70,6 +70,35 @@ class DataError(ValueError):
     pass
 
 
+class AuthError(DataError):
+    """Explicit authentication/session expiry returned by PearPal or unreadable credentials."""
+    pass
+
+
+def _is_auth_failure(value: dict) -> bool:
+    code = value.get("code")
+    if code in (None, 0):
+        return False
+    if code == 401:
+        return True
+    text = str(value.get("info") or value.get("msg") or value.get("message") or "").lower()
+    if not text:
+        return False
+    has_auth = any(word in text for word in ("token", "登录", "登陆", "身份", "鉴权", "认证", "auth", "openid"))
+    has_invalid = any(
+        word in text
+        for word in ("过期", "无效", "失效", "失败", "错误", "invalid", "expired", "unauthorized", "fail")
+    )
+    return (
+        (has_auth and has_invalid)
+        or "未登录" in text
+        or "请先登录" in text
+        or "请重新登录" in text
+        or "not logged" in text
+        or "login required" in text
+    )
+
+
 class Blob(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
 
@@ -86,11 +115,11 @@ def credentials(path):
     free = ctypes.windll.kernel32.LocalFree
     free.argtypes, free.restype = [ctypes.c_void_p], ctypes.c_void_p
     if not decrypt(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(target)):
-        raise DataError("美鸭梨登录信息无法读取，请重新登录。")
+        raise AuthError("美鸭梨登录信息无法读取，请重新登录。")
     try:
         value = json.loads(ctypes.string_at(target.data, target.size))
         if not all(isinstance(value.get(key), str) and value[key] for key in ("token", "openid")):
-            raise DataError("美鸭梨登录信息无效，请重新登录。")
+            raise AuthError("美鸭梨登录信息无效，请重新登录。")
         return value
     finally:
         ctypes.memset(target.data, 0, target.size)
@@ -173,8 +202,12 @@ def decode(raw):
         if len(output) != length:
             raise DataError("地图解压长度无效。")
         value = json.loads(output)
-    if not isinstance(value, dict) or value.get("code") not in (None, 0):
-        raise DataError("美鸭梨接口未返回有效数据，请重新登录或稍后重试。")
+    if not isinstance(value, dict):
+        raise DataError("美鸭梨接口返回格式无效，稍后重试。")
+    if value.get("code") not in (None, 0):
+        if _is_auth_failure(value):
+            raise AuthError("美鸭梨登录已过期，请重新登录。")
+        raise DataError("美鸭梨接口暂不可用，稍后自动重试。")
     return value
 
 
@@ -479,23 +512,31 @@ class PearPal:
         if not self.login.is_file():
             return
         status_path = self.directory / "status.json"
-        if "uid" not in payload and status_path.is_file():
+        merged = {}
+        if status_path.is_file():
             try:
                 existing = json.loads(status_path.read_text(encoding="utf-8"))
-                if isinstance(existing, dict) and isinstance(existing.get("uid"), str) and existing["uid"]:
-                    payload = {**payload, "uid": existing["uid"]}
+                if isinstance(existing, dict):
+                    merged.update(existing)
             except (OSError, json.JSONDecodeError):
                 pass
-        write_json(status_path, payload)
+        for key, value in payload.items():
+            if key == "uid" and not value and merged.get("uid"):
+                continue
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        write_json(status_path, merged)
 
     def _run(self):
-        public, revision, failures = None, None, 0
+        public, revision, failures, auth_failures = None, None, 0, 0
         while not self.stop.is_set():
             try:
                 if not self.login.is_file():
                     with self.lock:
                         self.points, self.ready, self.message = {}, False, "请在设置中登录美鸭梨"
-                    public, revision = None, None
+                    public, revision, auth_failures = None, None, 0
                     self.stop.wait(1)
                     continue
                 current = self.login.read_bytes()
@@ -503,11 +544,12 @@ class PearPal:
                     with self.lock:
                         self.points, self.ready = {}, False
                     revision = current
+                    auth_failures = 0
                 account = credentials(self.login)
                 response = decode(request(API + "/v1/strategy/map/user/info",
                                           {"client_id": self.client_id, **account})).get("data")
                 if not isinstance(response, dict):
-                    raise DataError("美鸭梨收集进度无效，请重新登录。")
+                    raise DataError("美鸭梨收集进度格式异常，稍后自动重试。")
                 box_awarded = id_set(response.get("box") or response.get("chest") or [])
                 awarded = {
                     "star": id_set(response.get("star")),
@@ -531,12 +573,42 @@ class PearPal:
                     self.points, self.ready, self.message = index, True, ""
                 self._write_status({
                     "updated_at": now, "authenticated": True,
+                    "needs_keepalive": None,
                     "star_collected": len(awarded["star"]), "dewdrop_collected": len(awarded["dewdrop"]),
                     "box_collected": len(box_awarded),
                     "remaining": len(remaining), "error": "",
                 })
                 failures = 0
+                auth_failures = 0
                 delay = 15
+            except AuthError as error:
+                if self.stop.is_set():
+                    return
+                failures += 1
+                auth_failures += 1
+                message = str(error)
+                with self.lock:
+                    self.ready, self.message = False, message
+                if auth_failures == 1:
+                    # Request silent browser session keep-alive from the desktop client first.
+                    try:
+                        self._write_status({"needs_keepalive": True, "updated_at": time.time()})
+                    except OSError:
+                        pass
+                    delay = 35
+                else:
+                    if auth_failures == 2:
+                        write_message("地图标记：" + message, None)
+                    try:
+                        self._write_status({
+                            "authenticated": False,
+                            "needs_keepalive": None,
+                            "error": message,
+                            "updated_at": time.time(),
+                        })
+                    except OSError:
+                        pass
+                    delay = min(60, 5 * 2 ** min(failures, 4))
             except Exception as error:
                 if self.stop.is_set():
                     return
@@ -546,11 +618,7 @@ class PearPal:
                     self.ready, self.message = False, message
                 if failures == 1:
                     write_message("地图标记：" + message, None)
-                try:
-                    self._write_status({
-                        "authenticated": False, "error": message, "updated_at": time.time()})
-                except OSError:
-                    pass
+                # Keep authenticated state intact on transient network/server failures.
                 delay = min(60, 5 * 2 ** min(failures, 4))
             # Observe logout/login quickly even while waiting for the next refresh.
             deadline = time.monotonic() + delay

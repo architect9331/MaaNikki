@@ -208,7 +208,7 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
         toast.error(msg, {
           action: {
             label: '去登录',
-            onClick: () => void openPearpalLogin({ switchAccount: pearpalStatus.has_login }),
+            onClick: () => void openPearpalLogin({ switchAccount: false }),
           },
         });
       } else {
@@ -319,7 +319,7 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
           {isTauri() && pearpalState !== 'logged_in' && (
             <button
               type="button"
-              onClick={() => void openPearpalLogin({ switchAccount: pearpalState === 'expired' })}
+              onClick={() => void openPearpalLogin({ switchAccount: false })}
               className="ml-1 inline-flex items-center font-medium text-accent underline-offset-2 hover:underline"
             >
               {pearpalState === 'expired' ? '重新登录美鸭梨' : '立即登录美鸭梨'}
@@ -439,7 +439,7 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
               ) : (
                 <button
                   type="button"
-                  onClick={() => void openPearpalLogin({ switchAccount: pearpalState === 'expired' })}
+                  onClick={() => void openPearpalLogin({ switchAccount: false })}
                   disabled={pearpalBusy}
                   className={
                     pearpalState === 'expired'

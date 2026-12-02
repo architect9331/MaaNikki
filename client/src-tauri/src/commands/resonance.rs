@@ -645,37 +645,69 @@ pub async fn pearpal_sync_notebook(
     state: tauri::State<'_, Arc<ResonanceState>>,
 ) -> Result<Value, String> {
     desktop(&window)?;
-    let credentials = super::pearpal::credentials()?;
-    let token = credentials["token"]
-        .as_str()
-        .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
-    let openid = credentials["openid"]
-        .as_str()
-        .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|_| "无法创建美鸭梨连接。".to_string())?;
-    let info = response_json(
-        client
-            .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
-            .json(&json!({"client_id": 1106, "token": token, "openid": openid})),
-    )
-    .await
-    .map_err(|e| map_sync_error(&app, e))?;
-    require_success(&info, "美鸭梨账号获取").map_err(|e| map_sync_error(&app, e))?;
-    let uid = match &info["data"]["role"]["uid"] {
-        Value::String(uid) => uid.clone(),
-        Value::Number(uid) => uid.to_string(),
-        _ => return Err("美鸭梨尚未绑定游戏角色，请在美鸭梨完成绑定。".into()),
+
+    let mut attempt = 0;
+    let (uid, notebook_response) = loop {
+        let credentials = super::pearpal::credentials()?;
+        let token = credentials["token"]
+            .as_str()
+            .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
+        let openid = credentials["openid"]
+            .as_str()
+            .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
+
+        let info_result = async {
+            let info = response_json(
+                client
+                    .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
+                    .json(&json!({"client_id": 1106, "token": token, "openid": openid})),
+            )
+            .await?;
+            require_success(&info, "美鸭梨账号获取")?;
+            Ok::<Value, SyncError>(info)
+        }
+        .await;
+
+        let info = match info_result {
+            Ok(info) => info,
+            Err(err) => {
+                if err.auth && attempt == 0 && super::pearpal::try_silent_keepalive(&app).await {
+                    attempt += 1;
+                    continue;
+                }
+                return Err(map_sync_error(&app, err));
+            }
+        };
+
+        let uid = match &info["data"]["role"]["uid"] {
+            Value::String(uid) => uid.clone(),
+            Value::Number(uid) => uid.to_string(),
+            _ => return Err("美鸭梨尚未绑定游戏角色，请在美鸭梨完成绑定。".into()),
+        };
+        if uid.is_empty()
+            || !uid.bytes().all(|c| c.is_ascii_digit())
+            || info["data"]["role"]["zone_id"].as_u64() != Some(1)
+        {
+            return Err("请登录美鸭梨国服角色。".into());
+        }
+
+        match fetch_notebook_response(&client, token, openid).await {
+            Ok(response) => break (uid, response),
+            Err(err) => {
+                if err.auth && attempt == 0 && super::pearpal::try_silent_keepalive(&app).await {
+                    attempt += 1;
+                    continue;
+                }
+                return Err(map_sync_error(&app, err));
+            }
+        }
     };
-    if uid.is_empty()
-        || !uid.bytes().all(|c| c.is_ascii_digit())
-        || info["data"]["role"]["zone_id"].as_u64() != Some(1)
-    {
-        return Err("请登录美鸭梨国服角色。".into());
-    }
+
     super::pearpal::merge_status(json!({
         "uid": uid,
         "authenticated": true,
@@ -696,18 +728,10 @@ pub async fn pearpal_sync_notebook(
             notebook: Notebook::default(),
         }
     };
-    let rows = match fetch_notebook_response(&client, token, openid)
+    save_pearpal_notebook_observations(&client, &account_key, &notebook_response, Some(&app), true)
         .await
-        .map_err(|e| map_sync_error(&app, e))
-    {
-        Ok(response) => {
-            save_pearpal_notebook_observations(&client, &account_key, &response, Some(&app), true)
-                .await
-                .map_err(|e| map_sync_error(&app, e))?;
-            parse_notebook_pulls(&response).ok()
-        }
-        Err(err) => return Err(err),
-    };
+        .map_err(|e| map_sync_error(&app, e))?;
+    let rows = parse_notebook_pulls(&notebook_response).ok();
     if let Some(rows) = rows {
         if merge_notebook(&mut history.notebook, rows).is_ok() {
             let _ = save_history(&history);
@@ -1330,9 +1354,9 @@ async fn worker(app: tauri::AppHandle, state: Arc<ResonanceState>) {
                 None
             }
         };
-        if let Some(generation) = generation {
+        if let Some(mut generation) = generation {
             state.publish(&app);
-            let outcome = tokio::select! {
+            let mut outcome = tokio::select! {
                 result = synchronize(&app, &state, generation) => Some(result),
                 _ = async {
                     loop {
@@ -1342,6 +1366,24 @@ async fn worker(app: tauri::AppHandle, state: Arc<ResonanceState>) {
                     }
                 } => None,
             };
+            if matches!(outcome, Some(Err(ref error)) if error.auth)
+                && state.inner.lock().unwrap().generation == generation
+                && super::pearpal::try_silent_keepalive(&app).await
+            {
+                let retry_generation = state.inner.lock().unwrap().generation;
+                generation = retry_generation;
+                changes.borrow_and_update();
+                outcome = tokio::select! {
+                    result = synchronize(&app, &state, generation) => Some(result),
+                    _ = async {
+                        loop {
+                            let changed = state.inner.lock().unwrap().generation != generation;
+                            if changed { break; }
+                            if changes.changed().await.is_err() { break; }
+                        }
+                    } => None,
+                };
+            }
             let mut message = None;
             let mut auth_expired_msg = None;
             {

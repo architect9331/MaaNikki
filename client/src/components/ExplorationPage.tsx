@@ -112,7 +112,7 @@ export function ExplorationPage({ onClose }: { onClose: () => void }) {
               <button
                 type="button"
                 disabled={pearpalBusy}
-                onClick={() => void openPearpalLogin({ switchAccount: pearpalState === 'expired' })}
+                onClick={() => void openPearpalLogin({ switchAccount: false })}
                 className={primaryButton}
               >
                 {pearpalState === 'expired' ? '重新登录' : '登录美鸭梨'}

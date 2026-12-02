@@ -140,7 +140,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
         toast.error(msg, {
           action: {
             label: '去登录',
-            onClick: () => void openPearpalLogin({ switchAccount: pearpalStatus.has_login }),
+            onClick: () => void openPearpalLogin({ switchAccount: false }),
           },
         });
       } else {
@@ -375,7 +375,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                   <button
                     type="button"
                     disabled={pearpalBusy}
-                    onClick={() => void openPearpalLogin({ switchAccount: pearpalState === 'expired' })}
+                    onClick={() => void openPearpalLogin({ switchAccount: false })}
                     className={secondaryButton}
                   >
                     {pearpalState === 'expired' ? '重新登录' : '登录美鸭梨'}
@@ -412,7 +412,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
                 <button
                   type="button"
                   disabled={pearpalBusy}
-                  onClick={() => void openPearpalLogin({ switchAccount: pearpalState === 'expired' })}
+                  onClick={() => void openPearpalLogin({ switchAccount: false })}
                   className={secondaryButton}
                 >
                   {pearpalState === 'expired' ? '重新登录美鸭梨' : '登录美鸭梨'}

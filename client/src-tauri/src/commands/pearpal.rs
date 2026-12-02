@@ -1,18 +1,72 @@
-//! Isolated official login. Credentials stay in a Windows DPAPI file.
+//! Isolated official login and silent browser session keep-alive.
+//! Credentials stay in a Windows DPAPI file.
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Mutex,
+    Mutex, OnceLock,
 };
+use std::time::Duration;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 const HOST: &str = "myl.nuanpaper.com";
+const MAP_URL: &str = "https://myl.nuanpaper.com/tools/map";
+const KEEPALIVE_INTERVAL_SECS: i64 = 3 * 3600;
+const KEEPALIVE_FAILURE_COOLDOWN_SECS: i64 = 10 * 60;
+const KEEPALIVE_PERIODIC_RETRY_SECS: i64 = 30 * 60;
+const KEEPALIVE_RECENT_SUCCESS_SECS: i64 = 20;
+const KEEPALIVE_TIMEOUT_SECS: u64 = 25;
+const KEEPALIVE_PAGE_DWELL_MS: u64 = 6000;
+
 static LOGIN_GENERATION: AtomicU64 = AtomicU64::new(0);
 static LOGIN_WRITE: Mutex<()> = Mutex::new(());
+static KEEPALIVE_RUN: OnceLock<AsyncMutex<()>> = OnceLock::new();
+static KEEPALIVE_WAIT: Mutex<Option<(u64, oneshot::Sender<Result<KeepAliveCapture, String>>)>> =
+    Mutex::new(None);
+static KEEPALIVE_TRACKER: Mutex<KeepAliveTracker> = Mutex::new(KeepAliveTracker {
+    active: false,
+    last_success_ts: 0,
+    last_failure_ts: 0,
+});
+
+#[derive(Clone, Copy)]
+struct KeepAliveTracker {
+    active: bool,
+    last_success_ts: i64,
+    last_failure_ts: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeepAliveReason {
+    Periodic,
+    OnAuthFailure,
+    Manual,
+}
+
+#[derive(Clone, Copy)]
+struct KeepAliveCapture {
+    credentials_changed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeepAliveOutcome {
+    Refreshed { credentials_changed: bool },
+    Skipped,
+    Cooldown,
+    Failed,
+}
+
+fn keepalive_mutex() -> &'static AsyncMutex<()> {
+    KEEPALIVE_RUN.get_or_init(|| AsyncMutex::new(()))
+}
 
 fn directory() -> Result<PathBuf, String> {
     Ok(super::utils::get_app_data_dir()?.join("config/map-mask"))
+}
+
+fn webview_data_dir() -> Result<PathBuf, String> {
+    Ok(super::utils::get_app_data_dir()?.join("cache/pearpal-webview"))
 }
 
 fn desktop(window: &WebviewWindow) -> Result<(), String> {
@@ -22,9 +76,68 @@ fn desktop(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-// Shared internally with the read-only resonance worker; never exposed through IPC.
+/// Classify whether an official PearPal API JSON response explicitly indicates
+/// an expired/invalid authentication state (as opposed to transient server/network issues).
+pub(super) fn is_auth_failure(response: &Value) -> bool {
+    let Some(code) = response["code"].as_i64() else {
+        return false;
+    };
+    if code == 0 {
+        return false;
+    }
+    if code == 401 {
+        return true;
+    }
+    let text = response["info"]
+        .as_str()
+        .or_else(|| response["msg"].as_str())
+        .or_else(|| response["message"].as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if text.is_empty() {
+        return false;
+    }
+    let auth = [
+        "token", "登录", "登陆", "身份", "鉴权", "认证", "auth", "openid",
+    ]
+    .iter()
+    .any(|word| text.contains(word));
+    let invalid = [
+        "过期",
+        "无效",
+        "失效",
+        "失败",
+        "错误",
+        "invalid",
+        "expired",
+        "unauthorized",
+        "fail",
+    ]
+    .iter()
+    .any(|word| text.contains(word));
+    (auth && invalid)
+        || text.contains("未登录")
+        || text.contains("请先登录")
+        || text.contains("请重新登录")
+        || text.contains("not logged")
+        || text.contains("login required")
+}
+
+fn read_status_unlocked(folder: &std::path::Path) -> serde_json::Map<String, Value> {
+    std::fs::read(folder.join("status.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+// Shared internally with the read-only resonance/map workers; never exposed through IPC.
 pub(super) fn credentials() -> Result<Value, String> {
     let _guard = LOGIN_WRITE.lock().map_err(|_| "无法读取美鸭梨登录信息。")?;
+    credentials_unlocked()
+}
+
+fn credentials_unlocked() -> Result<Value, String> {
     let encrypted =
         std::fs::read(directory()?.join("login.dat")).map_err(|_| "请先登录美鸭梨。")?;
     let mut raw = unprotect(&encrypted)?;
@@ -44,11 +157,7 @@ pub(super) fn merge_status(patch: Value) -> bool {
         return false;
     }
     let status_path = folder.join("status.json");
-    let mut map = std::fs::read(&status_path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
+    let mut map = read_status_unlocked(&folder);
     if let Some(entries) = patch.as_object() {
         for (key, value) in entries {
             if key == "uid"
@@ -60,7 +169,11 @@ pub(super) fn merge_status(patch: Value) -> bool {
             {
                 continue;
             }
-            map.insert(key.clone(), value.clone());
+            if value.is_null() {
+                map.remove(key);
+            } else {
+                map.insert(key.clone(), value.clone());
+            }
         }
     }
     super::utils::write_atomic(&status_path, Value::Object(map).to_string()).is_ok()
@@ -69,7 +182,7 @@ pub(super) fn merge_status(patch: Value) -> bool {
 async fn fetch_role_uid(client: &reqwest::Client, token: &str, openid: &str) -> Option<String> {
     let info: Value = client
         .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
-        .timeout(std::time::Duration::from_secs(8))
+        .timeout(Duration::from_secs(8))
         .json(&json!({ "client_id": 1106, "token": token, "openid": openid }))
         .send()
         .await
@@ -92,6 +205,19 @@ async fn fetch_role_uid(client: &reqwest::Client, token: &str, openid: &str) -> 
     } else {
         None
     }
+}
+
+fn cancel_keepalive_window(app: &tauri::AppHandle) -> bool {
+    if let Ok(mut slot) = KEEPALIVE_WAIT.lock() {
+        if let Some((_, tx)) = slot.take() {
+            let _ = tx.send(Err("保活已取消。".into()));
+        }
+    }
+    if let Some(window) = app.get_webview_window("pearpal-keepalive") {
+        let _ = window.close();
+        return true;
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -214,6 +340,11 @@ pub fn pearpal_status(window: WebviewWindow) -> Result<Value, String> {
         .filter(|value: &Value| value.is_object())
         .unwrap_or_else(|| json!({}));
     status["has_login"] = json!(folder.join("login.dat").is_file());
+    let keepalive_active = KEEPALIVE_TRACKER
+        .lock()
+        .map(|tracker| tracker.active)
+        .unwrap_or(false);
+    status["keepalive_active"] = json!(keepalive_active);
     Ok(status)
 }
 
@@ -228,20 +359,26 @@ pub async fn pearpal_open_login(
         return Err("地图标记首版支持 Windows。".into());
     }
     let clear_session = switch_account.unwrap_or(false);
-    let map_url: tauri::Url = "https://myl.nuanpaper.com/tools/map".parse().unwrap();
+    let map_url: tauri::Url = MAP_URL.parse().unwrap();
+
+    // Never compete with an active background keep-alive window.
+    LOGIN_GENERATION.fetch_add(1, Ordering::SeqCst);
+    if cancel_keepalive_window(&app) {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
     if let Some(login) = app.get_webview_window("pearpal-login") {
         if clear_session {
             let _ = login.clear_all_browsing_data();
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
             let _ = login.navigate(map_url);
         }
         let _ = login.show();
         let _ = login.set_focus();
         return Ok(());
     }
-    let data = super::utils::get_app_data_dir()?.join("cache/pearpal-webview");
+    let data = webview_data_dir()?;
     std::fs::create_dir_all(&data).map_err(|_| "无法创建美鸭梨登录目录。")?;
-    LOGIN_GENERATION.fetch_add(1, Ordering::SeqCst);
     let script = format!(
         r#"
 (() => {{
@@ -288,7 +425,7 @@ pub async fn pearpal_open_login(
         .build()
         .map_err(|_| "美鸭梨登录窗口创建失败。")?;
         let _ = login.clear_all_browsing_data();
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         login
             .navigate(map_url)
             .map_err(|_| "美鸭梨登录页面加载失败。")?;
@@ -315,8 +452,10 @@ pub async fn pearpal_complete_login(
     momo_token: String,
     momo_nid: String,
 ) -> Result<(), String> {
+    let label = window.label().to_string();
+    let is_keepalive = label == "pearpal-keepalive";
     let generation = LOGIN_GENERATION.load(Ordering::SeqCst);
-    if window.label() != "pearpal-login"
+    if !matches!(label.as_str(), "pearpal-login" | "pearpal-keepalive")
         || window
             .url()
             .ok()
@@ -355,7 +494,7 @@ pub async fn pearpal_complete_login(
     let account = json!({ "token": token, "openid": openid });
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(Duration::from_secs(20))
         .build()
         .map_err(|_| "无法连接美鸭梨。")?;
     let response: Value = client
@@ -373,48 +512,413 @@ pub async fn pearpal_complete_login(
         || !response["data"]["star"].is_array()
         || !response["data"]["dewdrop"].is_array()
     {
-        let _ = app.emit_to(
-            "main",
-            "pearpal-login-error",
-            "登录已过期，请在美鸭梨页面重新登录。",
-        );
+        if !is_keepalive {
+            let _ = app.emit_to(
+                "main",
+                "pearpal-login-error",
+                "登录已过期，请在美鸭梨页面重新登录。",
+            );
+        }
         return Err("登录已过期，请在美鸭梨页面重新登录。".into());
     }
     let role_uid = fetch_role_uid(&client, token, &openid).await;
     let encrypted = protect(&serde_json::to_vec(&account).map_err(|_| "无法保存登录信息。")?)?;
-    let _guard = LOGIN_WRITE.lock().map_err(|_| "无法保存登录信息。")?;
-    if generation != LOGIN_GENERATION.load(Ordering::SeqCst)
-        || app.get_webview_window("pearpal-login").is_none()
-    {
-        return Err("登录已取消。".into());
+
+    let (credentials_changed, recovered_from_expired) = {
+        let _guard = LOGIN_WRITE.lock().map_err(|_| "无法保存登录信息。")?;
+        if generation != LOGIN_GENERATION.load(Ordering::SeqCst)
+            || app.get_webview_window(&label).is_none()
+        {
+            return Err("登录已取消。".into());
+        }
+        let folder = directory()?;
+        if is_keepalive && !folder.join("login.dat").is_file() {
+            return Err("已退出登录。".into());
+        }
+        let existing_status = read_status_unlocked(&folder);
+        let was_expired = existing_status
+            .get("authenticated")
+            .and_then(Value::as_bool)
+            == Some(false);
+        let prev_creds = credentials_unlocked().ok();
+        let changed = prev_creds.as_ref().is_none_or(|prev| {
+            prev["token"].as_str() != Some(token)
+                || prev["openid"].as_str() != Some(openid.as_str())
+        });
+
+        super::utils::write_atomic(&folder.join("login.dat"), &encrypted)
+            .map_err(|_| "无法保存登录信息。")?;
+
+        let now = chrono::Utc::now().timestamp();
+        let mut status = if is_keepalive {
+            existing_status
+        } else {
+            serde_json::Map::new()
+        };
+        status.insert("authenticated".into(), json!(true));
+        status.insert("error".into(), json!(""));
+        status.remove("needs_keepalive");
+        if let Some(count) = response["data"]["star"].as_array().map(Vec::len) {
+            status.insert("star_collected".into(), json!(count));
+        }
+        if let Some(count) = response["data"]["dewdrop"].as_array().map(Vec::len) {
+            status.insert("dewdrop_collected".into(), json!(count));
+        }
+        if let Some(count) = response["data"]["box"].as_array().map(Vec::len) {
+            status.insert("box_collected".into(), json!(count));
+        }
+        status.insert("updated_at".into(), json!(now));
+        status.insert("last_keepalive_at".into(), json!(now));
+        if let Some(uid) = role_uid {
+            status.insert("uid".into(), json!(uid));
+        }
+        let _ = super::utils::write_atomic(
+            &folder.join("status.json"),
+            Value::Object(status).to_string(),
+        );
+        (changed, was_expired)
+    };
+
+    if let Ok(mut tracker) = KEEPALIVE_TRACKER.lock() {
+        tracker.last_success_ts = chrono::Utc::now().timestamp();
+        tracker.last_failure_ts = 0;
+    }
+
+    let _ = window.close();
+
+    if is_keepalive {
+        if let Ok(mut slot) = KEEPALIVE_WAIT.lock() {
+            if slot.as_ref().is_some_and(|(gen, _)| *gen == generation) {
+                if let Some((_, tx)) = slot.take() {
+                    let _ = tx.send(Ok(KeepAliveCapture {
+                        credentials_changed,
+                    }));
+                }
+            }
+        }
+        if recovered_from_expired || credentials_changed {
+            super::resonance::login_changed(&app);
+        }
+        let _ = app.emit_to("main", "pearpal-status-updated", true);
+    } else {
+        super::resonance::login_changed(&app);
+        let _ = app.emit_to("main", "pearpal-login-changed", true);
+    }
+    Ok(())
+}
+
+async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepAliveOutcome {
+    if !cfg!(windows) {
+        return KeepAliveOutcome::Skipped;
+    }
+    let _run_guard = keepalive_mutex().lock().await;
+
+    let Ok(folder) = directory() else {
+        return KeepAliveOutcome::Skipped;
+    };
+    if !folder.join("login.dat").is_file() {
+        return KeepAliveOutcome::Skipped;
+    }
+    if app.get_webview_window("pearpal-login").is_some() {
+        return KeepAliveOutcome::Skipped;
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    let tracker = KEEPALIVE_TRACKER
+        .lock()
+        .map(|t| *t)
+        .unwrap_or(KeepAliveTracker {
+            active: false,
+            last_success_ts: 0,
+            last_failure_ts: 0,
+        });
+
+    match reason {
+        KeepAliveReason::OnAuthFailure => {
+            if tracker.last_success_ts > 0
+                && now - tracker.last_success_ts <= KEEPALIVE_RECENT_SUCCESS_SECS
+            {
+                return KeepAliveOutcome::Refreshed {
+                    credentials_changed: true,
+                };
+            }
+            if tracker.last_failure_ts > 0
+                && now - tracker.last_failure_ts < KEEPALIVE_FAILURE_COOLDOWN_SECS
+            {
+                return KeepAliveOutcome::Cooldown;
+            }
+        }
+        KeepAliveReason::Periodic => {
+            if tracker.last_failure_ts > 0
+                && now - tracker.last_failure_ts < KEEPALIVE_PERIODIC_RETRY_SECS
+            {
+                return KeepAliveOutcome::Cooldown;
+            }
+            let status = read_status_unlocked(&folder);
+            let last_alive = status
+                .get("last_keepalive_at")
+                .or_else(|| status.get("updated_at"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if now - last_alive < KEEPALIVE_INTERVAL_SECS {
+                return KeepAliveOutcome::Skipped;
+            }
+        }
+        KeepAliveReason::Manual => {}
+    }
+
+    let Ok(data) = webview_data_dir() else {
+        return KeepAliveOutcome::Failed;
+    };
+    if std::fs::create_dir_all(&data).is_err() {
+        return KeepAliveOutcome::Failed;
+    }
+
+    if let Ok(mut guard) = KEEPALIVE_TRACKER.lock() {
+        guard.active = true;
+    }
+    let _ = app.emit_to("main", "pearpal-status-updated", false);
+
+    let generation = LOGIN_GENERATION.load(Ordering::SeqCst);
+    let (tx, rx) = oneshot::channel::<Result<KeepAliveCapture, String>>();
+    if let Ok(mut slot) = KEEPALIVE_WAIT.lock() {
+        *slot = Some((generation, tx));
+    }
+
+    let require_fresh = reason == KeepAliveReason::OnAuthFailure
+        || read_status_unlocked(&folder)
+            .get("authenticated")
+            .and_then(Value::as_bool)
+            == Some(false);
+
+    let script = format!(
+        r#"
+(() => {{
+  if (location.hostname !== 'myl.nuanpaper.com' || window.top !== window) return;
+  const requireFresh = {require_fresh};
+  const dwellMs = {KEEPALIVE_PAGE_DWELL_MS};
+  const initialPair = (localStorage.getItem('momoToken') || '') + '\0' + (localStorage.getItem('momoNid') || '');
+  let loadCompleteAt = document.readyState === 'complete' ? Date.now() : 0;
+  if (!loadCompleteAt) {{
+    window.addEventListener('load', () => {{
+      if (!loadCompleteAt) loadCompleteAt = Date.now();
+    }}, {{ once: true }});
+  }}
+  let busy = false;
+  let lastFailed = '';
+  const timer = setInterval(async () => {{
+    if (busy || !window.__TAURI_INTERNALS__) return;
+    if (!loadCompleteAt && document.readyState === 'complete') {{
+      loadCompleteAt = Date.now();
+    }}
+    const momoToken = localStorage.getItem('momoToken');
+    const momoNid = localStorage.getItem('momoNid');
+    if (!momoToken || !momoNid) return;
+    const pair = momoToken + '\0' + momoNid;
+    if (pair === lastFailed) return;
+    if (!requireFresh && pair === initialPair) {{
+      if (!loadCompleteAt || Date.now() - loadCompleteAt < dwellMs) return;
+    }}
+    busy = true;
+    try {{
+      await window.__TAURI_INTERNALS__.invoke('pearpal_complete_login', {{ momoToken, momoNid }});
+      clearInterval(timer);
+    }} catch {{
+      lastFailed = pair;
+      busy = false;
+    }}
+  }}, 800);
+}})();
+"#
+    );
+
+    let map_url: tauri::Url = MAP_URL.parse().unwrap();
+    let built = WebviewWindowBuilder::new(app, "pearpal-keepalive", WebviewUrl::External(map_url))
+        .title("美鸭梨会话保活")
+        .inner_size(1024.0, 720.0)
+        .visible(false)
+        .focused(false)
+        .skip_taskbar(true)
+        .data_directory(data)
+        .initialization_script(script)
+        .on_navigation(|url| url.scheme() == "https" || url.as_str() == "about:blank")
+        .build();
+
+    let outcome = match built {
+        Ok(_) => {
+            match tokio::time::timeout(Duration::from_secs(KEEPALIVE_TIMEOUT_SECS), rx).await {
+                Ok(Ok(Ok(capture))) => KeepAliveOutcome::Refreshed {
+                    credentials_changed: capture.credentials_changed,
+                },
+                Ok(Ok(Err(_))) | Ok(Err(_)) | Err(_) => KeepAliveOutcome::Failed,
+            }
+        }
+        Err(err) => {
+            log::warn!("PearPal keep-alive window creation failed: {}", err);
+            KeepAliveOutcome::Failed
+        }
+    };
+
+    // Guarantee cleanup of hidden window and waiter slot.
+    if let Ok(mut slot) = KEEPALIVE_WAIT.lock() {
+        if slot.as_ref().is_some_and(|(gen, _)| *gen == generation) {
+            slot.take();
+        }
+    }
+    if let Some(window) = app.get_webview_window("pearpal-keepalive") {
+        let _ = window.close();
+    }
+
+    if let Ok(mut guard) = KEEPALIVE_TRACKER.lock() {
+        guard.active = false;
+        match outcome {
+            KeepAliveOutcome::Refreshed { .. } => {
+                guard.last_success_ts = chrono::Utc::now().timestamp();
+                guard.last_failure_ts = 0;
+            }
+            KeepAliveOutcome::Failed => {
+                guard.last_failure_ts = chrono::Utc::now().timestamp();
+            }
+            KeepAliveOutcome::Skipped | KeepAliveOutcome::Cooldown => {}
+        }
+    }
+
+    let _ = app.emit_to("main", "pearpal-status-updated", false);
+    outcome
+}
+
+/// Attempt a silent browser session renewal when an API call observes an explicit auth failure.
+/// Returns `true` if valid credentials were confirmed or refreshed.
+pub(super) async fn try_silent_keepalive(app: &tauri::AppHandle) -> bool {
+    matches!(
+        run_keepalive(app, KeepAliveReason::OnAuthFailure).await,
+        KeepAliveOutcome::Refreshed { .. }
+    )
+}
+
+#[tauri::command]
+pub async fn pearpal_keepalive(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+) -> Result<Value, String> {
+    desktop(&window)?;
+    if !cfg!(windows) {
+        return Err("美鸭梨会话保活仅支持 Windows。".into());
     }
     let folder = directory()?;
-    super::utils::write_atomic(&folder.join("login.dat"), &encrypted)
-        .map_err(|_| "无法保存登录信息。")?;
-    let mut status = json!({
-        "authenticated": true, "error": "",
-        "star_collected": response["data"]["star"].as_array().map(Vec::len),
-        "dewdrop_collected": response["data"]["dewdrop"].as_array().map(Vec::len),
-        "box_collected": response["data"]["box"].as_array().map(Vec::len),
-        "updated_at": chrono::Utc::now().timestamp(),
-    });
-    if let Some(uid) = role_uid {
-        status["uid"] = json!(uid);
+    if !folder.join("login.dat").is_file() {
+        return Ok(json!({
+            "ok": false,
+            "refreshed": false,
+            "authenticated": false,
+            "message": "请先登录美鸭梨。",
+        }));
     }
-    let _ = super::utils::write_atomic(&folder.join("status.json"), status.to_string());
-    drop(_guard);
-    super::resonance::login_changed(&app);
-    let _ = app.emit_to("main", "pearpal-login-changed", true);
-    let _ = window.close();
-    Ok(())
+    match run_keepalive(&app, KeepAliveReason::Manual).await {
+        KeepAliveOutcome::Refreshed {
+            credentials_changed,
+        } => Ok(json!({
+            "ok": true,
+            "refreshed": credentials_changed,
+            "authenticated": true,
+            "message": if credentials_changed {
+                "美鸭梨浏览器会话已自动续期"
+            } else {
+                "美鸭梨浏览器会话保活成功"
+            },
+        })),
+        KeepAliveOutcome::Skipped => Ok(json!({
+            "ok": false,
+            "refreshed": false,
+            "authenticated": false,
+            "message": "当前正在进行美鸭梨登录，请稍候。",
+        })),
+        KeepAliveOutcome::Cooldown | KeepAliveOutcome::Failed => Ok(json!({
+            "ok": false,
+            "refreshed": false,
+            "authenticated": false,
+            "message": "浏览器会话未能自动续期，请点击重新登录美鸭梨。",
+        })),
+    }
+}
+
+pub fn start_keepalive_worker(app: tauri::AppHandle) {
+    if !cfg!(windows) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        // Delay initial check slightly so startup work settles first.
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        loop {
+            if let Ok(folder) = directory() {
+                if folder.join("login.dat").is_file() {
+                    let status = read_status_unlocked(&folder);
+                    let needs_keepalive =
+                        status.get("needs_keepalive").and_then(Value::as_bool) == Some(true);
+                    let authenticated = status.get("authenticated").and_then(Value::as_bool);
+
+                    if needs_keepalive {
+                        match run_keepalive(&app, KeepAliveReason::OnAuthFailure).await {
+                            KeepAliveOutcome::Refreshed { .. } => {
+                                log::info!("PearPal keep-alive recovered session on agent request");
+                            }
+                            KeepAliveOutcome::Failed | KeepAliveOutcome::Cooldown => {
+                                if merge_status(json!({
+                                    "authenticated": false,
+                                    "needs_keepalive": Value::Null,
+                                    "error": "美鸭梨登录已过期，请重新登录。",
+                                    "updated_at": chrono::Utc::now().timestamp(),
+                                })) {
+                                    let _ = app.emit_to("main", "pearpal-login-changed", false);
+                                }
+                            }
+                            KeepAliveOutcome::Skipped => {}
+                        }
+                    } else if authenticated != Some(false) {
+                        let last_alive = status
+                            .get("last_keepalive_at")
+                            .or_else(|| status.get("updated_at"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        let now = chrono::Utc::now().timestamp();
+                        if now - last_alive >= KEEPALIVE_INTERVAL_SECS {
+                            match run_keepalive(&app, KeepAliveReason::Periodic).await {
+                                KeepAliveOutcome::Refreshed {
+                                    credentials_changed,
+                                } => {
+                                    log::info!(
+                                        "PearPal periodic browser keep-alive succeeded (token_changed={})",
+                                        credentials_changed
+                                    );
+                                }
+                                KeepAliveOutcome::Failed => {
+                                    log::warn!("PearPal periodic browser keep-alive did not complete within timeout");
+                                }
+                                KeepAliveOutcome::Skipped | KeepAliveOutcome::Cooldown => {}
+                            }
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    });
 }
 
 #[tauri::command]
 pub async fn pearpal_logout(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
     desktop(&window)?;
+    LOGIN_GENERATION.fetch_add(1, Ordering::SeqCst);
+    if cancel_keepalive_window(&app) {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    if let Ok(mut tracker) = KEEPALIVE_TRACKER.lock() {
+        tracker.active = false;
+        tracker.last_success_ts = 0;
+        tracker.last_failure_ts = 0;
+    }
     {
         let _guard = LOGIN_WRITE.lock().map_err(|_| "无法清理登录信息。")?;
-        LOGIN_GENERATION.fetch_add(1, Ordering::SeqCst);
         for name in ["login.dat", "status.json"] {
             let path = directory()?.join(name);
             if path.exists() {
@@ -433,7 +937,7 @@ pub async fn pearpal_logout(app: tauri::AppHandle, window: WebviewWindow) -> Res
             WebviewUrl::External("about:blank".parse().unwrap()),
         )
         .visible(false)
-        .data_directory(super::utils::get_app_data_dir()?.join("cache/pearpal-webview"))
+        .data_directory(webview_data_dir()?)
         .build()
         .map_err(|_| "网页登录信息清理失败，应用登录信息已清除。")?
     };
