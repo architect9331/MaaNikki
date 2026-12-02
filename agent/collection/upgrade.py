@@ -17,12 +17,12 @@ ZHENCAI = "MaaNikki_Pursuit_ZhencaiPage"
 FILTER = r"[5五]星及以下素材"
 
 # Verified on 1280x720 v3.0 Lv.10 RESULT + 祝福闪光臻彩进阶 captures.
+# ZHENCAI_TITLE_ROI stops at x=1155, cleanly before the 5-star icons at x>=1170.
 RESULT_LEVEL_ROI = [590, 160, 95, 70]
 RESULT_COLOR_LABEL_ROI = [440, 365, 200, 48]
 RESULT_COLOR_VALUE_ROI = [690, 365, 145, 50]
-ZHENCAI_TITLE_ROI = [900, 35, 340, 48]
+ZHENCAI_TITLE_ROI = [890, 35, 265, 48]
 ZHENCAI_COLOR_ROI = [960, 228, 130, 42]
-ZHENCAI_LEVEL_ROI = [950, 328, 110, 40]
 ZHENCAI_BACK_TARGET = [38, 38]
 
 
@@ -45,9 +45,11 @@ class UpgradeUI:
                     and self.rt.hit(UPGRADE) and not self.rt.hit(RESULT))
 
     def in_zhencai_subpage(self):
-        """Return True only when genuinely on a separate Zhencai subpage (no RESULT overlay and no UPGRADE panel)."""
+        """Return True only when genuinely on a bright Zhencai subpage (no RESULT overlay and no UPGRADE panel)."""
         with self.rt.observe():
-            return (not self.rt.hit(RESULT)
+            frame = self.rt.frame()
+            return (frame is not None and int(frame[180:215, 948:1028].max()) >= 180
+                    and not self.rt.hit(RESULT)
                     and not self.rt.hit(UPGRADE)
                     and self.rt.hit(ZHENCAI))
 
@@ -216,6 +218,7 @@ class UpgradeUI:
             dismiss_once,
             lambda: arrived() or self.in_zhencai_subpage(),
             source=RESULT,
+            recover=lambda: self.rt.ui.wait_page(RESULT, seconds=2),
             attempts=attempts,
         ):
             if self.in_zhencai_subpage():
@@ -253,7 +256,14 @@ class UpgradeUI:
         return None, None
 
     def _read_maxed_from_zhencai(self, generation, current, maximum, *, need_color):
-        """Read confirmed Lv.10 identity and color directly from the v3.0 祝福闪光臻彩进阶 panel."""
+        """Read confirmed Lv.10 identity and color directly from the v3.0 祝福闪光臻彩进阶 panel.
+
+        In v3.0, the 祝福闪光臻彩进阶 subpage exclusively opens for maxed (Lv.10)
+        5-star blessings. Do not gate on OCR of the sparkle-occluded ``等级.10``
+        overlay inside the animated preview card; instead require the bright
+        un-dimmed Zhencai panel, exact ``name · slot`` title match, and (when
+        needed) a unique catalog color on the solid beige panel.
+        """
         previous = None
         for _ in range(8):
             self.rt.check_focus()
@@ -265,29 +275,28 @@ class UpgradeUI:
             self.owner.check_generation(generation)
             if overlay and overlay.hit:
                 raise IncompleteObservation("升级结果弹层尚未关闭，未读取臻彩进阶页")
+            if int(frame[180:215, 948:1028].max()) < 180:
+                raise IncompleteObservation("升级结果弹层尚未关闭，未读取臻彩进阶页")
             zhencai = self.rt.recognize(ZHENCAI, image=frame)
             self.owner.check_generation(generation)
             if not zhencai or not zhencai.hit:
                 raise IncompleteObservation("臻彩进阶页面特征未确认")
             fields = (
                 clean_text(self.rt.text(ZHENCAI_TITLE_ROI, image=frame)).translate(TEXT_NORMALIZATION),
-                clean_text(self.rt.text(ZHENCAI_LEVEL_ROI, image=frame)),
                 clean_text(self.rt.text(ZHENCAI_COLOR_ROI, image=frame)),
             )
             self.owner.check_generation(generation)
-            title_text, level_text, color_text = fields
+            title_text, color_text = fields
             # Do not treat fading-in empty right-panel fields as a stabilized mismatch.
-            fields_populated = bool(title_text and level_text and (not need_color or color_text))
+            fields_populated = bool(title_text and (not need_color or color_text))
             if fields_populated and fields == previous:
                 match = TITLE.fullmatch(title_text)
-                level = self.integer(level_text)
                 if (
                     match is None
                     or match.group(1).rstrip("·.．・:：") != current["name"]
                     or match.group(2) != current["slot"]
-                    or level != maximum
                 ):
-                    raise RuntimeError("臻彩进阶页未同时确认同一对象的名称、部位和满级等级，停止且不重试")
+                    raise RuntimeError("臻彩进阶页未同时确认同一对象的名称和部位，停止且不重试")
                 color = None
                 if need_color:
                     colors = {label_map for label_key, label_map in COLORS.items() if label_key in color_text}

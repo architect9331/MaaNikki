@@ -92,9 +92,23 @@
     "action": "DoNothing"
   },
   "MaaNikki_Pursuit_ZhencaiPage": {
+    "recognition": "Or",
+    "any_of": [
+      "MaaNikki_Pursuit_ZhencaiTitle",
+      "MaaNikki_Pursuit_ZhencaiPanelHeader"
+    ],
+    "action": "DoNothing"
+  },
+  "MaaNikki_Pursuit_ZhencaiTitle": {
     "recognition": "OCR",
     "roi": [60, 14, 280, 48],
     "expected": "臻彩进阶",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Pursuit_ZhencaiPanelHeader": {
+    "recognition": "OCR",
+    "roi": [860, 82, 360, 46],
+    "expected": "祝福闪光臻彩进阶",
     "action": "DoNothing"
   },
   "MaaNikki_Pursuit_UpgradeResult": {
