@@ -8,6 +8,22 @@ from .settings import ROOT
 from adventure_report import try_record_adventure_entry
 
 
+NON_HOME_MAP_REGIONS = (
+    "星海",
+    "奇迹大陆",
+    "心愿原野",
+    "花愿镇",
+    "微风绿野",
+    "石树田",
+    "祈愿树林",
+    "伊赞",
+    "万相",
+    "花焰",
+    "无忧",
+    "丹青",
+)
+
+
 class Home:
     def __init__(self, runtime):
         self.rt, self.ui = runtime, runtime.ui
@@ -31,6 +47,7 @@ class Home:
             return False
         # The notice area is empty on ordinary days. Confirm the map on each
         # frame and inspect twice before recording that no notice was found.
+        non_home_region = ""
         for attempt in range(2):
             frame = self.rt.capture()
             ready = (self.rt.recognize("MaaNikki_Navigation_MapFeature", image=frame)
@@ -38,6 +55,14 @@ class Home:
             if not ready or not ready.hit:
                 outcome = "unconfirmed"
                 break
+            if not result and attempt == 0:
+                region_text = "".join(
+                    (self.ui.text(self.ui.roi("AreaBigMapRegionName"), image=frame) or "").split()
+                )
+                if any(name in region_text for name in NON_HOME_MAP_REGIONS):
+                    non_home_region = region_text
+                    outcome = "unconfirmed"
+                    break
             text = self.ui.text(self.ui.roi("AreaBigMapMeteorText"), image=frame)
             if "巨陨星" in "".join(text.split()):
                 outcome = "found"
@@ -52,6 +77,8 @@ class Home:
             self.rt.log("今日有巨陨星！")
         elif outcome == "not_found":
             self.rt.log("今日检测未发现巨陨星。", detail=not result)
+        elif non_home_region:
+            self.rt.log(f"当前地图为「{non_home_region}」而非家园，巨陨星状态记为未确认。", detail=True)
         else:
             self.rt.log("巨陨星检测未确认，稍后可重新运行家园日常。", detail=not result)
         if not result:
