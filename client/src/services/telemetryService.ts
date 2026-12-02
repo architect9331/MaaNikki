@@ -18,6 +18,7 @@ import { loggers } from '@/utils/logger';
 import { findSwitchCase } from '@/utils/optionHelpers';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
+import { resolveIntInputValue } from '@/utils/pipelineOverride';
 
 const log = loggers.telemetry;
 
@@ -100,7 +101,10 @@ const collectOptionSummary = (
     case 'input':
       if (optionDef.type === 'input') {
         for (const inputDef of optionDef.inputs) {
-          const raw = optionValue.values[inputDef.name] ?? inputDef.default ?? '';
+          const raw =
+            inputDef.pipeline_type === 'int'
+              ? resolveIntInputValue(optionValue.values[inputDef.name], inputDef.default)
+              : (optionValue.values[inputDef.name] ?? inputDef.default ?? '');
           put(
             `${optionKey}.${inputDef.name}`,
             summarizeInputValue(

@@ -357,6 +357,24 @@ const splitHotkeyCombo = (value: string): { primary: string; modifiers: string[]
   return { primary: parts[parts.length - 1], modifiers: parts.slice(0, -1) };
 };
 
+/**
+ * 解析整数类输入选项的有效取值。
+ * 输入框留空（或仅含不完整负号）时回退到选项默认值，避免落回 0 导致下游校验失败；
+ * 同时去掉多余前导零以保证替换进 JSON 后的数字字面量始终合法。
+ */
+export const resolveIntInputValue = (
+  rawValue: string | undefined,
+  defaultValue?: string,
+): string => {
+  const normalize = (value: string | undefined): string | null => {
+    const trimmed = value?.trim() ?? '';
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    const stripped = trimmed.replace(/^(-?)0+(?=\d)/, '$1');
+    return stripped === '-0' ? '0' : stripped;
+  };
+  return normalize(rawValue) ?? normalize(defaultValue) ?? '0';
+};
+
 const collectOptionOverrides = (
   optionKey: string,
   optionValues: Record<string, OptionValue>,
@@ -465,11 +483,9 @@ const collectOptionOverrides = (
       const placeholderRegex = new RegExp(escapedPlaceholder, 'g');
 
       if (pipelineType === 'int') {
-        overrideStr = overrideStr.replace(
-          new RegExp(`"${escapedPlaceholder}"`, 'g'),
-          inputVal || '0',
-        );
-        overrideStr = overrideStr.replace(placeholderRegex, inputVal || '0');
+        const intVal = resolveIntInputValue(optionValue.values[inputName], inputDef.default);
+        overrideStr = overrideStr.replace(new RegExp(`"${escapedPlaceholder}"`, 'g'), intVal);
+        overrideStr = overrideStr.replace(placeholderRegex, intVal);
       } else if (pipelineType === 'bool') {
         const boolVal = ['true', '1', 'yes', 'y'].includes((inputVal || '').toLowerCase())
           ? 'true'
