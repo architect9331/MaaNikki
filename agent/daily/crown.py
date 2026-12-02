@@ -566,15 +566,28 @@ class Crown(Runtime):
             self.require(self.wait_asset("ButtonMiraCrownNextStep", click=True), "未找到下一步按钮")
             self.require(self.wait_asset("ButtonMiraCrownConfirmMatch", click=True), "未找到确认搭配按钮")
             dismissed_skip = False
+            confirm_retries = 0
+            last_confirm_at = time.monotonic()
             deadline = time.monotonic() + 20
             while not self.stopped and time.monotonic() < deadline:
-                self.wait_asset("ButtonMiraCrownSkipAll", attempts=1, click=True)
+                if self.wait_asset("ButtonMiraCrownSkipAll", attempts=1, click=True):
+                    confirm_retries = 3
                 if self.hit("MaaNikki_RewardOverlayReady"):
                     break
                 if self.continue_prompt_visible():
                     self.key("interact", 0)
                     dismissed_skip = True
                     break
+                # Recover if a single click on NextStep/ConfirmMatch was swallowed while
+                # the dressing animation was still settling.
+                if confirm_retries < 3 and time.monotonic() - last_confirm_at >= 1.8:
+                    if (self.wait_asset("ButtonMiraCrownConfirmMatch", attempts=1, click=True)
+                            or self.wait_asset("ButtonMiraCrownNextStep", attempts=1, click=True)):
+                        confirm_retries += 1
+                        last_confirm_at = time.monotonic()
+                        deadline = max(deadline, time.monotonic() + 15)
+                        self.log(f"检测到搭配确认按钮仍在画面中，补充点击确认（{confirm_retries}/3）。", detail=True)
+                        continue
                 self.pause(1)
             else:
                 if not self.stopped:
