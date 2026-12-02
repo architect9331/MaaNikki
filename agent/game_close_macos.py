@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
+import ctypes
 import os
+import signal
 import time
 
 import macos_window as mw
@@ -16,6 +18,15 @@ from game_close import COUNTDOWN_SECONDS, GRACE_SECONDS, CloseResult
 LINGER_SECONDS = 8.0
 QUIT_REQUEST_SECONDS = 5.0
 FORCE_WAIT_SECONDS = 10.0
+# In-game, the quit request can stop the engine (the window turns black and only ~9 of the
+# usual 70+ threads remain) while the main thread keeps waiting for a quit reply that never
+# comes, so the process and its black window stay forever. That few threads held this long
+# means the game has already finished its own exit, like a window that closed.
+ENGINE_STOPPED_THREADS = 16
+ENGINE_STOPPED_SECONDS = 3.0
+_PROC_PIDTASKINFO = 4
+_TASKINFO_SIZE = 96
+_TASKINFO_THREADNUM_OFFSET = 84
 
 
 def bound_game_pid(controller) -> int | None:
@@ -31,6 +42,33 @@ def bound_game_pid(controller) -> int | None:
             return owner["pid"]
     pids = mw.running_pids()
     return pids[0] if len(pids) == 1 else None
+
+
+def thread_count(pid: int) -> int | None:
+    """Number of threads in a process (proc_taskinfo.pti_threadnum), None when unknown."""
+    try:
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    except OSError:
+        return None
+    buffer = ctypes.create_string_buffer(_TASKINFO_SIZE)
+    if libproc.proc_pidinfo(int(pid), _PROC_PIDTASKINFO, ctypes.c_uint64(0), buffer,
+                            _TASKINFO_SIZE) != _TASKINFO_SIZE:
+        return None
+    return int.from_bytes(buffer.raw[_TASKINFO_THREADNUM_OFFSET:_TASKINFO_THREADNUM_OFFSET + 4],
+                          "little")
+
+
+def _engine_stopped(pid, stopped) -> bool:
+    """True when the process stays alive with only a handful of threads for a while."""
+    def few_threads():
+        count = thread_count(pid)
+        return count is not None and count <= ENGINE_STOPPED_THREADS
+    deadline = time.monotonic() + ENGINE_STOPPED_SECONDS
+    while time.monotonic() < deadline:
+        if not mw.process_alive(pid) or not few_threads() or stopped():
+            return False
+        time.sleep(.25)
+    return mw.process_alive(pid) and few_threads()
 
 
 def _wait(predicate, seconds, stopped):
@@ -70,6 +108,16 @@ def close_connected_game(pid, *, force_on_timeout=False, stopped=lambda: False,
     details["close_requested"] = mw.terminate(pid)
     gone = lambda: not mw.process_alive(pid) or mw.main_window_id(pid) is None  # noqa: E731
     window_gone = _wait(gone, QUIT_REQUEST_SECONDS, stopped)
+    if not window_gone and not stopped() and _engine_stopped(pid, stopped):
+        log("游戏已结束运行，但卡在退出确认上（macOS 版的已知现象），正在结束残留进程。")
+        details["stuck_after_exit"] = True
+        os.kill(pid, signal.SIGTERM)
+        if _wait(lambda: not mw.process_alive(pid), FORCE_WAIT_SECONDS, lambda: False):
+            return CloseResult("closed", "游戏已退出，残留进程已结束。", details)
+        mw.terminate(pid, force=True)
+        if _wait(lambda: not mw.process_alive(pid), FORCE_WAIT_SECONDS, lambda: False):
+            return CloseResult("closed", "游戏已退出，残留进程已结束。", details)
+        return CloseResult("error", "强制结束后游戏进程仍未退出，请在「强制退出」里手动结束。", details)
     if not window_gone and not stopped():
         # The game can ignore the terminate request; ⌘Q quits it like the menu does.
         log("游戏没有响应退出请求，改为按 ⌘Q 退出。")
