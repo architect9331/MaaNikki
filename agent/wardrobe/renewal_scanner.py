@@ -1364,10 +1364,12 @@ class RenewalScanner:
     def _reset_rail_top(self) -> tuple[np.ndarray | None, str | None, int | None]:
         frame = self.rt.capture()
         if frame is None:
-            # Allow a brief settle window when falling back to 16:9 after a failed tall-mode resize.
-            for _ in range(5):
-                if self.rt.stopped or not self.rt.pause(0.25):
+            # Allow a bounded settle window when falling back to 16:9 after a failed
+            # tall-mode resize while the game's swapchain and capture source recover.
+            for _ in range(12):
+                if self.rt.stopped or not self.rt.pause(0.35):
                     return None, None, None
+                self.rt.invalidate_frame()
                 frame = self.rt.capture()
                 if frame is not None:
                     break
@@ -1444,7 +1446,21 @@ class RenewalScanner:
                 after2 = self.rt.capture()
                 if after2 is not None:
                     cid2, yc2, _sc2 = self.model.detect_active_category(after2)
-                    if (cid2 is not None and cid2 != prev_cid) or not _same_rejuv_grid(prev_frame, after2):
+                    if cid2 is not None and cid2 != "acc" and cid2 != prev_cid:
+                        return after2, cid2, yc2, True
+                    if not _same_rejuv_grid(prev_frame, after2):
+                        # Grid already switched after clicking; wait briefly for the rail
+                        # highlight to settle instead of returning cid=None and double-stepping.
+                        for wait_s in (0.16, 0.20, 0.24):
+                            if not self.rt.pause(wait_s):
+                                return None, None, None, False
+                            retry2 = self.rt.capture()
+                            if retry2 is None:
+                                break
+                            after2 = retry2
+                            cid2, yc2, _sc2 = self.model.detect_active_category(retry2)
+                            if cid2 is not None and cid2 != "acc" and cid2 != prev_cid:
+                                return retry2, cid2, yc2, True
                         return after2, cid2, yc2, True
         return (after if after is not None else prev_frame), prev_cid, prev_yc, False
 
@@ -2429,7 +2445,7 @@ class RenewalScanner:
                 return None
             return self.rt.capture()
 
-        def _scan_rail(is_tall: bool, step_trace: list[dict]) -> tuple[np.ndarray | None, str | None, int | None]:
+        def _walk_rail_once(is_tall: bool, step_trace: list[dict]) -> tuple[np.ndarray | None, str | None, int | None]:
             frame, cid, yc = self._reset_rail_top()
             prev_cid: str | None = None
             prev_grid_frame: np.ndarray | None = None
@@ -2605,6 +2621,22 @@ class RenewalScanner:
                 })
                 if not moved or (cid in visited_cids and cid == "299"):
                     break
+            return frame, cid, yc
+
+        def _scan_rail(is_tall: bool, step_trace: list[dict]) -> tuple[np.ndarray | None, str | None, int | None]:
+            frame, cid, yc = _walk_rail_once(is_tall, step_trace)
+            if (
+                self.mode == "full"
+                and not self.rt.stopped
+                and _missing_majors()
+                and bool(visited_cids - {"299"})
+            ):
+                missed = _missing_majors()
+                self.rt.log(
+                    f"焕新读取：检测到遗漏部位（{'、'.join(missed[:6])}{'等' if len(missed) > 6 else ''}），回到顶部补扫一次。",
+                    detail=True,
+                )
+                frame, cid, yc = _walk_rail_once(is_tall, step_trace)
             return frame, cid, yc
 
         saved_final = False
