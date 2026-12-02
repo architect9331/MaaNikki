@@ -102,7 +102,9 @@ try {
     $env:PATH = $pnpmBin + ';' + $env:PATH
     Push-Location -LiteralPath (Join-Path $projectRoot 'client')
     try {
-        Invoke-BuildStep $pnpmCommand @('install', '--frozen-lockfile')
+        # Copy from the pnpm store instead of NTFS hardlinking so Windows realpath
+        # cannot resolve node_modules type files back to extensionless store blobs.
+        Invoke-BuildStep $pnpmCommand @('install', '--frozen-lockfile', '--package-import-method', 'copy')
         Invoke-BuildStep $pnpmCommand @('build:app')
     } finally {
         Pop-Location
