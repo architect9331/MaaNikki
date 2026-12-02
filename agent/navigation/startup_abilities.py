@@ -389,14 +389,19 @@ def _select_equipped_group(runtime, group: WheelGroupSpec, slot: int, event) -> 
         return
     if slot <= 0:
         raise NavigationError(f"未能确认当前已装备「{group.label}」能力图标。")
-    if not runtime.key(f"ability_{slot}", 0.2):
-        raise NavigationError(f"未能按下切换能力快捷键 {slot}。")
-    for _ in range(6):
-        if not runtime.pause(0.45):
+    # Selecting a wheel slot hotkey is idempotent; retry up to 3 times in case
+    # the first press lands during the previous ability's activation blend-out.
+    for _attempt in range(3):
+        if not runtime.key(f"ability_{slot}", 0.2):
+            raise NavigationError(f"未能按下切换能力快捷键 {slot}。")
+        for _ in range(4):
+            if not runtime.pause(0.45):
+                break
+            if hud_ability_matches(runtime, group, runtime.capture()):
+                event({"type": "ability_selected", "ability": group.key, "slot": slot})
+                return
+        if runtime.stopped:
             break
-        if hud_ability_matches(runtime, group, runtime.capture()):
-            event({"type": "ability_selected", "ability": group.key, "slot": slot})
-            return
     raise NavigationError(f"已按下槽位 {slot} 快捷键，但未能确认切换出「{group.label}」图标。")
 
 

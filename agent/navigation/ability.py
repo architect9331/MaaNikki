@@ -436,6 +436,17 @@ class Ability:
     def _header_plan_name(self):
         return self.plan_name(PLAN_HEADER_TEXT_ROI)
 
+    def _header_plan_name_upscaled(self):
+        """Re-read the plan header at 2x scale so thin trailing strokes like '一' are preserved."""
+        frame = self.rt.frame()
+        if frame is None or frame.shape[0] < 112 or frame.shape[1] < 204:
+            return ""
+        patch = frame[72:112, 16:204]
+        up = cv2.resize(patch, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
+        canvas[100:100 + up.shape[0], 100:100 + up.shape[1]] = up
+        return re.sub(r"\s+", "", self.ui.text([95, 95, up.shape[1] + 10, up.shape[0] + 10], image=canvas))
+
     def plan_selected(self, *, strict=False):
         if not self.plan_label:
             return False
@@ -443,12 +454,25 @@ class Ability:
         if not header_clean:
             return False
         if not self._plan_names or self._plan_index is None:
-            return header_clean == _normalize_plan_name(self.plan_label)
+            target_clean = _normalize_plan_name(self.plan_label)
+            if header_clean == target_clean:
+                return True
+            upscaled_clean = _normalize_plan_name(self._header_plan_name_upscaled())
+            return bool(upscaled_clean and upscaled_clean == target_clean)
         cleaned = [_normalize_plan_name(name) for name in self._plan_names]
         target = cleaned[self._plan_index]
         others = [name for idx, name in enumerate(cleaned) if idx != self._plan_index]
         if header_clean == target:
             return True
+        if header_clean not in others:
+            # At 720p, PaddleOCR's text detector can clip a 2px-tall trailing '一'
+            # (e.g. reading '自定义方案' for '自定义方案一'), which then collides
+            # with sibling '自定义方案二'. Re-read at 2x scale before matching.
+            upscaled_clean = _normalize_plan_name(self._header_plan_name_upscaled())
+            if upscaled_clean:
+                header_clean = upscaled_clean
+                if header_clean == target:
+                    return True
         if strict or header_clean in others:
             return False
         # Allow a single edge-character OCR drop (e.g. dropdown reading
