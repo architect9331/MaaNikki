@@ -48,8 +48,7 @@ class DailyTabReadyRecognition(CustomRecognition):
             return None
 
         title = context.run_recognition("MaaNikki_Daily_InspirationTitle", image)
-        if not title or not title.hit:
-            return None
+        title_hit = bool(title and title.hit)
         zhaoxi = context.run_recognition("MaaNikki_Daily_ZhaoxiTab", image)
         xinghai = context.run_recognition("MaaNikki_Daily_XinghaiTab", image)
         if not (zhaoxi and zhaoxi.hit and zhaoxi.box and xinghai and xinghai.hit and xinghai.box):
@@ -70,14 +69,19 @@ class DailyTabReadyRecognition(CustomRecognition):
         luma_diff = target_luma - other_luma
         gold_diff = target_gold - other_gold
 
-        # Active tab renders a luminous warm-gold plate (meanV ~177, gold_ratio ~0.72)
-        # while the inactive tab sits over the dark top bar (meanV ~50, gold_ratio ~0.00).
-        if luma_diff >= 45.0 and gold_diff >= 0.25:
+        # Active tab renders a luminous warm-gold plate (meanV ~160-180, gold_ratio ~0.6-0.75)
+        # while the inactive tab sits over the dark top bar (meanV ~50-60, gold_ratio ~0.0-0.08).
+        # Top-left FPS overlays (e.g. RTSS/Afterburner) can occlude the top-left 每日灵感 title;
+        # when both top-center tabs match with an un-dimmed bright gold plate (target_luma >= 120),
+        # confirm the page without requiring the occluded corner title.
+        title_ok = title_hit or target_luma >= 120.0
+        if title_ok and luma_diff >= 45.0 and gold_diff >= 0.25:
             return CustomRecognition.AnalyzeResult(
                 box=target_box,
                 detail={
                     "tab": tab,
                     "selected": True,
+                    "title_hit": title_hit,
                     "luma_diff": round(luma_diff, 1),
                     "gold_diff": round(gold_diff, 3),
                     "target_luma": round(target_luma, 1),
@@ -89,6 +93,7 @@ class DailyTabReadyRecognition(CustomRecognition):
             detail={
                 "tab": tab,
                 "selected": False,
+                "title_hit": title_hit,
                 "luma_diff": round(luma_diff, 1),
                 "gold_diff": round(gold_diff, 3),
             },
