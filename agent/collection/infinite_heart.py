@@ -132,9 +132,17 @@ def detect_shard_tab_centers(image_bgr: np.ndarray) -> list[list[int]]:
             continue
         h_span = int(ys[-1] - ys[0] + 1)
         w_span = x1 - x0 + 1
-        if h_span >= 26 and w_span >= 18:
+        # Real shard icons span ~26..52 px tall and ~18..75 px wide; reject wide opener flares.
+        if h_span >= 26 and 18 <= w_span <= 85:
             centers.append([260 + (x0 + x1) // 2, 38])
     return centers
+
+
+def _tabs_look_regular(centers: list[list[int]]) -> bool:
+    """True when detected top-bar tabs have the game's uniform ~120 px horizontal spacing."""
+    if len(centers) < 2:
+        return False
+    return all(95 <= centers[i + 1][0] - centers[i][0] <= 145 for i in range(len(centers) - 1))
 
 
 def _hud_divider_x(image_bgr: np.ndarray) -> int:
@@ -1193,35 +1201,84 @@ class InfiniteHeartScanner:
         currencies: dict[str, int] = {}
         latest_bling: int | None = None
 
-        init_frame = self.rt.capture()
+        # Wait briefly for the Infinite Heart top bar and shard title to settle after opening:
+        # capturing mid-fade-in can miss tabs or fail to detect the active gold panel.
+        init_frame = None
+        tab_targets: list[list[int]] = []
+        active: int | None = None
+        last_header = ""
+        settle_deadline = time.monotonic() + 3.5
+        while True:
+            if self.rt.stopped:
+                raise TaskStopped()
+            frame = self.rt.capture()
+            if frame is None:
+                break
+            init_frame = frame
+            detected = detect_shard_tab_centers(init_frame)
+            if _tabs_look_regular(detected):
+                tab_targets = detected
+                active = detect_active_tab(init_frame, tab_targets)
+            else:
+                active = None
+            last_header = (self.rt.text(SHARD_NAME_ROI, image=init_frame) or "").strip()
+            if tab_targets and (active is not None or bool(last_header)):
+                break
+            if time.monotonic() >= settle_deadline:
+                break
+            self.rt.pause(0.3)
+
         if init_frame is None:
             raise RuntimeError("未能截取「无限之心」初始画面。")
-        tab_targets = detect_shard_tab_centers(init_frame)
-        if len(tab_targets) < 2:
+        if not _tabs_look_regular(tab_targets):
             tab_targets = [list(t) for t in FALLBACK_TAB_TARGETS]
+            active = detect_active_tab(init_frame, tab_targets)
+
+        all_tabs = [list(t) for t in tab_targets]
+        self.rt.log(
+            f"无限之心顶栏检测：共 {len(all_tabs)} 个页签（x={[t[0] for t in all_tabs]}），"
+            f"当前高亮索引={active}，初始标题=「{last_header}」。",
+            detail=True,
+        )
 
         # Scan whichever regional shard is already active before clicking across the top bar.
         # Only skip the active tab after confirming what it displays (a scanned regional shard
         # or a readable non-regional/Home tab), so a fading-in first frame cannot skip an unread shard.
-        active = detect_active_tab(init_frame, tab_targets)
-        last_header = (self.rt.text(SHARD_NAME_ROI, image=init_frame) or "").strip()
         cur = self._detect_shard_id(init_frame)
         if cur in SHARD_NAMES:
             bling = self._scan_active_shard(cur, shards_result, currencies)
             if bling is not None:
                 latest_bling = bling
+        visited_xs: list[int] = []
         if active is not None and (
             cur in SHARD_NAMES
             or bool(last_header)
             or "家园" in (self.rt.text(HUD_HOME_MANAGE_ROI, image=init_frame) or "")
         ):
-            tab_targets = tab_targets[:active] + tab_targets[active + 1:]
+            visited_xs.append(all_tabs[active][0])
+            pending_tabs = [list(t) for idx, t in enumerate(all_tabs) if idx != active]
+        else:
+            pending_tabs = [list(t) for t in all_tabs]
 
-        for tab_target in tab_targets:
+        def _append_unvisited_tabs(settled_frame) -> None:
+            nonlocal all_tabs
+            fresh = detect_shard_tab_centers(settled_frame)
+            if not _tabs_look_regular(fresh):
+                return
+            all_tabs = [list(t) for t in fresh]
+            known_xs = visited_xs + [t[0] for t in pending_tabs]
+            for cand in fresh:
+                if all(abs(cand[0] - kx) > 40 for kx in known_xs):
+                    pending_tabs.append(list(cand))
+                    known_xs.append(cand[0])
+
+        while pending_tabs:
+            tab_target = pending_tabs.pop(0)
             if self.rt.stopped:
                 raise TaskStopped()
             if len(shards_result) >= len(SHARD_NAMES):
                 break
+            visited_xs.append(tab_target[0])
             frame = None
             header = last_header
             # Switching shards can take ~2s, and on macOS each capture + OCR poll is slow, so wait
@@ -1231,7 +1288,9 @@ class InfiniteHeartScanner:
             for _attempt in range(attempts):
                 if not self.rt.action("Click", target=tab_target) or not self.rt.pause(0.6):
                     raise TaskStopped()
-                deadline = time.monotonic() + SHARD_SWITCH_SECONDS
+                attempt_started = time.monotonic()
+                deadline = attempt_started + SHARD_SWITCH_SECONDS
+                confirmed_non_regional = False
                 while time.monotonic() < deadline:
                     if self.rt.stopped:
                         raise TaskStopped()
@@ -1241,8 +1300,15 @@ class InfiniteHeartScanner:
                     header = (self.rt.text(SHARD_NAME_ROI, image=frame) or "").strip()
                     if header != last_header:
                         break
+                    # If the clicked tab is already highlighted gold and still has no shard title
+                    # after 2.5s, the click succeeded on a non-regional tab (no need to burn 18s).
+                    if not header and time.monotonic() - attempt_started >= 2.5:
+                        cur_active = detect_active_tab(frame, all_tabs)
+                        if cur_active is not None and abs(all_tabs[cur_active][0] - tab_target[0]) <= 40:
+                            confirmed_non_regional = True
+                            break
                     self.rt.pause(0.25)
-                if frame is None or header != last_header:
+                if frame is None or header != last_header or confirmed_non_regional:
                     break
             if frame is None:
                 continue
@@ -1251,6 +1317,7 @@ class InfiniteHeartScanner:
             if vid is None or vid not in SHARD_NAMES:
                 # Non-regional tab (such as Home ability tab in 3.0): skip cleanly.
                 continue
+            _append_unvisited_tabs(frame)
             if str(vid) in shards_result:
                 continue
             bling = self._scan_active_shard(vid, shards_result, currencies)
