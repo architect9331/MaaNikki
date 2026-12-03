@@ -14,10 +14,11 @@ def focus_game(runtime, inputs):
         return
     runtime.log("正在自动聚焦已连接的游戏窗口。", detail=True)
     if not inputs.foreground():
-        # Seize activates the connected window on key-up too. Releasing Alt
+        # Windows: Seize activates the connected window on an Alt key-up, which
         # avoids the old cursor warp to the top-left during scene startup.
+        # macOS: a global key-up does not activate the app, so activate it directly.
         runtime.invalidate_frame()
-        if not runtime.controller.post_key_up(18).wait().succeeded:
+        if not inputs.focus_game():
             raise NavigationError("未能自动聚焦游戏，请检查窗口连接和前台输入设置。")
     deadline, stable_since = time.monotonic()+3, None
     while time.monotonic() < deadline and not runtime.stopped:
