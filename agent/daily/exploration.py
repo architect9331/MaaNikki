@@ -79,6 +79,10 @@ class Exploration(Runtime):
             ("MapChest", "chest"), ("MapBox", "box"),
         ) if parameters(self.context, "MaaNikki_Assist_" + key).get("value", False)}
         enabled["MapMask"] = bool(map_kinds)
+        if map_kinds and sys.platform == "darwin":
+            # The map overlay is a Windows layered window; there is no macOS version yet.
+            self.log("地图标记暂不支持 macOS，已跳过；其他辅助功能照常运行。")
+            enabled["MapMask"] = False
         if not any(enabled.values()):
             self.log("请至少开启一项辅助功能。")
             return False
