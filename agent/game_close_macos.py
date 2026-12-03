@@ -111,7 +111,10 @@ def close_connected_game(pid, *, force_on_timeout=False, stopped=lambda: False,
     if not window_gone and not stopped() and _engine_stopped(pid, stopped):
         log("游戏已结束运行，但卡在退出确认上（macOS 版的已知现象），正在结束残留进程。")
         details["stuck_after_exit"] = True
-        os.kill(pid, signal.SIGTERM)
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return CloseResult("closed", "游戏已正常退出。", details)
         if _wait(lambda: not mw.process_alive(pid), FORCE_WAIT_SECONDS, lambda: False):
             return CloseResult("closed", "游戏已退出，残留进程已结束。", details)
         mw.terminate(pid, force=True)

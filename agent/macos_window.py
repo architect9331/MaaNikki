@@ -20,6 +20,7 @@ class _CGPoint(ctypes.Structure):
 
 _K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW = 1 << 3
 _K_CF_NUMBER_SINT32 = 3
+_K_CF_NUMBER_DOUBLE = 13
 _K_CF_STRING_ENCODING_UTF8 = 0x08000100
 _K_CG_HID_EVENT_TAP = 0
 _K_CG_EVENT_SOURCE_STATE_HID_SYSTEM = 1
@@ -127,7 +128,7 @@ _K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS = 1 << 4
 
 
 def frontmost_pid() -> int | None:
-    """Owner pid of the frontmost normal (layer 0) window.
+    """Owner pid of the frontmost normal (layer 0), visible, full-size window.
 
     Not NSWorkspace.frontmostApplication: that property is updated through the main run
     loop, which the agent process never runs, so it keeps returning its first value.
@@ -138,22 +139,39 @@ def frontmost_pid() -> int | None:
         _K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | _K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, 0)
     if not array:
         return None
-    key_layer, key_pid = _cfstr("kCGWindowLayer"), _cfstr("kCGWindowOwnerPID")
+    keys = {name: _cfstr(name) for name in (
+        "kCGWindowLayer", "kCGWindowOwnerPID", "kCGWindowAlpha", "kCGWindowBounds", "Width", "Height")}
+
+    def number(ref, kind, ctype):
+        value = ctype(0)
+        return value.value if ref and cf.CFNumberGetValue(ref, kind, ctypes.byref(value)) else None
+
     try:
         for i in range(cf.CFArrayGetCount(array)):
             info = cf.CFArrayGetValueAtIndex(array, i)
-            layer, pid = ctypes.c_int32(-1), ctypes.c_int32(0)
-            layer_ref = cf.CFDictionaryGetValue(info, key_layer)
-            pid_ref = cf.CFDictionaryGetValue(info, key_pid)
-            if (layer_ref and pid_ref
-                    and cf.CFNumberGetValue(layer_ref, _K_CF_NUMBER_SINT32, ctypes.byref(layer))
-                    and layer.value == 0
-                    and cf.CFNumberGetValue(pid_ref, _K_CF_NUMBER_SINT32, ctypes.byref(pid))):
-                return int(pid.value)
+            if number(cf.CFDictionaryGetValue(info, keys["kCGWindowLayer"]),
+                      _K_CF_NUMBER_SINT32, ctypes.c_int32) != 0:
+                continue
+            # Input-method candidates, clipboard/launcher panels and pinned snippets can sit
+            # at layer 0 above the game while it still has focus: skip clear or tiny windows.
+            alpha = number(cf.CFDictionaryGetValue(info, keys["kCGWindowAlpha"]),
+                           _K_CF_NUMBER_DOUBLE, ctypes.c_double)
+            if alpha is not None and alpha < .1:
+                continue
+            bounds = cf.CFDictionaryGetValue(info, keys["kCGWindowBounds"])
+            if bounds:
+                width = number(cf.CFDictionaryGetValue(bounds, keys["Width"]), _K_CF_NUMBER_DOUBLE, ctypes.c_double)
+                height = number(cf.CFDictionaryGetValue(bounds, keys["Height"]), _K_CF_NUMBER_DOUBLE, ctypes.c_double)
+                if width is not None and height is not None and (width < 200 or height < 120):
+                    continue
+            pid = number(cf.CFDictionaryGetValue(info, keys["kCGWindowOwnerPID"]),
+                         _K_CF_NUMBER_SINT32, ctypes.c_int32)
+            if pid is not None:
+                return int(pid)
         return None
     finally:
-        cf.CFRelease(key_layer)
-        cf.CFRelease(key_pid)
+        for key in keys.values():
+            cf.CFRelease(key)
         cf.CFRelease(array)
 
 
@@ -410,6 +428,9 @@ def send_command_q(pid: int) -> bool:
     try:
         for down in (True, False):
             event = cg.CGEventCreateKeyboardEvent(source, 12, down)  # kVK_ANSI_Q
+            if not event:
+                # No event when Accessibility access was withdrawn; don't pass NULL on.
+                return False
             cg.CGEventSetFlags(event, 1 << 20)  # kCGEventFlagMaskCommand
             cg.CGEventPost(_K_CG_HID_EVENT_TAP, event)
             cf.CFRelease(event)
