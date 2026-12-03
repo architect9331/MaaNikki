@@ -18,6 +18,7 @@ from task_control import ForegroundChanged, active_session, task_time as time
 
 from .route_test import RouteTest
 from .runtime import RESOURCE, Runtime
+from client_config import logs_dir
 from .settings import ROOT, foreground_inputs as inputs_allowed
 from .startup import focus_game
 from adventure_report import try_record_adventure_entry
@@ -1141,8 +1142,13 @@ class MinigameBlingRun(Runtime):
             if info["state"] != "continue":
                 break
             elapsed = time.monotonic() - started
-            if elapsed >= ROUND_RESULT_WAIT_SECONDS and (cleared or self._is_main_detected(info)):
-                break
+            if elapsed >= ROUND_RESULT_WAIT_SECONDS:
+                if not cleared and info["frame"] is not None and self._still_in_dialogue(info["frame"]):
+                    # The ~2s 「挑战成功！」 banner can finish before polling starts on a fast PC;
+                    # Qimiya's post-clear dialogue or reward panel only appears after a clear.
+                    cleared = True
+                if cleared or self._is_main_detected(info):
+                    break
             if elapsed >= ROUND_RESULT_WAIT_SECONDS + ROUND_UNCONFIRMED_EXTRA_SECONDS:
                 break
             inputs.wait(ROUND_RESULT_POLL_SECONDS, restore=False)
@@ -1180,16 +1186,21 @@ class MinigameBlingRun(Runtime):
     def _temporary_modal_foreground(self, reason: str):
         session = active_session()
         inputs = self._active_inputs()
+        previous_adapter = session.adapter if session is not None else None
         with (session.suspend_background_observation() if session is not None else nullcontext()):
-            if self.background_mode() and session is not None:
-                with self.foreground_task(reason):
-                    yield
-                return
-            if not self.background_mode() and inputs is not None and not inputs.foreground():
-                self.log(f"{reason}，等待游戏回到前台后继续操作。")
-            if session is not None:
-                session.wait(inputs, require_foreground=True)
-            yield
+            try:
+                if self.background_mode() and session is not None:
+                    with self.foreground_task(reason):
+                        yield
+                    return
+                if not self.background_mode() and inputs is not None and not inputs.foreground():
+                    self.log(f"{reason}，等待游戏回到前台后继续操作。")
+                if session is not None:
+                    session.wait(inputs, require_foreground=True)
+                yield
+            finally:
+                if session is not None:
+                    session.adapter = previous_adapter
 
     def _poll_modal_transition(
         self,
@@ -2386,7 +2397,7 @@ class MinigameBlingRun(Runtime):
                 except Exception:
                     pass
             try:
-                folder = ROOT / "logs/minigame_bling"
+                folder = logs_dir(ROOT) / "minigame_bling"
                 folder.mkdir(parents=True, exist_ok=True)
                 stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
                 wins = int(stats["completed_rounds"] or 0)
