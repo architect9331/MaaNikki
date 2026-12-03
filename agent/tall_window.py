@@ -17,7 +17,7 @@ import sys
 from threading import Lock
 import time
 
-from client_config import mxu_config, node_action_params
+from client_config import logs_dir, mxu_config, node_action_params
 from file_io import write_json
 from game_view import ALLOWED_FRAME_SIZES, is_clipped_game_frame
 from message_log import write_message
@@ -26,7 +26,7 @@ from task_control import active_session
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HANDOFF_FILE = ROOT / "logs" / "startup" / "window_restore.json"
+HANDOFF_FILE = logs_dir(ROOT) / "startup" / "window_restore.json"
 
 GWL_STYLE = -16
 GWL_EXSTYLE = -20

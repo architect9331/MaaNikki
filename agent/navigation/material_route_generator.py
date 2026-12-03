@@ -558,10 +558,11 @@ class PearPalMaterialCatalog:
     """Fetches and caches all open-world material spawners and 3D spire elevations."""
 
     def __init__(self, root: Path):
+        from client_config import cache_dir
         from data_paths import data_path
         self.root = root
         self.builtin_path = data_path("resource/navigation/materials_catalog_v1.json", root)
-        self.cache_path = root / "cache/map-mask/materials_catalog_v1.json"
+        self.cache_path = cache_dir(root) / "map-mask/materials_catalog_v1.json"
         self.checkpoints_path = root / "resource/navigation/checkpoints.json"
         self.catalogs: dict[str, dict] = {}
         self.name_to_ids: dict[str, list[str]] = {}
@@ -914,7 +915,8 @@ class TerrainWalkabilityGrid:
                 self.obs_mask[gy0 : gy1 + 1, gx0 : gx1 + 1] = True
 
         # 2. Historical multi-unstuck poses from debug/route_telemetry/*.jsonl
-        telem_dir = self.root / "debug/route_telemetry"
+        from client_config import debug_dir
+        telem_dir = debug_dir(self.root) / "route_telemetry"
         if not telem_dir.is_dir():
             return
         spire_coords: list[tuple[float, float]] = []

@@ -99,7 +99,8 @@ def action_profile(action):
     if _ACTIVE.get() is not None:
         yield None
         return
-    profile = Performance(action, Path(__file__).resolve().parents[1] / "logs/performance")
+    from client_config import logs_dir
+    profile = Performance(action, logs_dir(Path(__file__).resolve().parents[1]) / "performance")
     token = _ACTIVE.set(profile)
     try:
         yield profile

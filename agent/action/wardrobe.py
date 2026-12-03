@@ -8,6 +8,7 @@ from collection.backpack import rescan_backpack
 from collection.infinite_heart import InfiniteHeartScanner
 from collection.material_pursuit import load_catalogs, record_material_history
 from daily.runtime import Runtime, parameters
+from client_config import logs_dir
 from daily.settings import ROOT
 from registration import agent_action
 from task_control import TaskStopped
@@ -20,7 +21,7 @@ from wardrobe.sketch_scanner import SketchScanner
 class WardrobeReadAction(CustomAction):
     def run(self, context, argv):
         rt = Runtime(context)
-        folder = ROOT / "logs/wardrobe" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        folder = logs_dir(ROOT) / "wardrobe" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         folder.mkdir(parents=True, exist_ok=True)
         scanner = None
         try:
@@ -130,7 +131,7 @@ class BackpackReadAction(CustomAction):
 class InfiniteHeartReadAction(CustomAction):
     def run(self, context, argv):
         rt = Runtime(context)
-        folder = ROOT / "logs/infinite_heart" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        folder = logs_dir(ROOT) / "infinite_heart" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         folder.mkdir(parents=True, exist_ok=True)
         try:
             rt.log("无限之心读取开始。")

@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import datetime
 from uuid import uuid4
 
+from client_config import logs_dir
 from daily.settings import ROOT
 from task_control import ForegroundChanged
 from .blessing import SLOTS
@@ -258,7 +259,7 @@ def upgrade_once(runtime):
     import json
 
     from data_paths import data_path
-    folder = ROOT / "logs/daily-upgrade" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    folder = logs_dir(ROOT) / "daily-upgrade" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     folder.mkdir(parents=True, exist_ok=True)
     catalog = json.loads(data_path("resource/data/blessing_catalog.json").read_text(encoding="utf-8"))
     try:

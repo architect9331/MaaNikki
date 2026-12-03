@@ -15,11 +15,12 @@ from .models import NavigationError
 
 def compare_map_positions(runtime, teleporter, point, event):
     """Record both map estimates without changing coordinates or locator history."""
+    from client_config import logs_dir
     from daily.settings import ROOT
 
     label = str(point.params.get("sample", "point"))
     name = re.sub(r"[^a-zA-Z0-9_-]", "_", label)[:40] or "point"
-    root = getattr(runtime, "directory", None) or ROOT / "logs" / "navigation"
+    root = getattr(runtime, "directory", None) or logs_dir(ROOT) / "navigation"
     folder = Path(root) / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-map-compare-"+name)
     report = {"sample": label, "target": [point.x, point.y],
               "coordinate_system": "navigation_map_pixels", "completed": False,

@@ -17,13 +17,14 @@ from threading import Timer
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REPORT = ROOT / "logs/startup" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-launch.json")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_threads import configure_worker_threads
 
 configure_worker_threads(2)
 from file_io import write_json
-from client_config import mxu_config
+from client_config import logs_dir, mxu_config
+
+REPORT = logs_dir(ROOT) / "startup" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-launch.json")
 
 for _stream in (sys.stdout, sys.stderr):
     _reconfigure = getattr(_stream, "reconfigure", None)
@@ -639,7 +640,7 @@ def launch_game(program, timeout, record, *, background=False):
     from maa.library import Library
     from maa.tasker import Tasker
     Library.open(ROOT / "maafw")
-    Tasker.set_log_dir(str(ROOT / "logs/startup/framework"))
+    Tasker.set_log_dir(str(logs_dir(ROOT) / "startup/framework"))
     Tasker.set_save_on_error(False)
     windows = LauncherWindows(program.parent)
     hwnd = windows.find()
@@ -835,7 +836,7 @@ def launch_game(program, timeout, record, *, background=False):
     record["launcher_restarts"] = launcher_restarts
     if last_image is not None:
         from diagnostics import save_image
-        folder = ROOT / "logs/startup"
+        folder = logs_dir(ROOT) / "startup"
         folder.mkdir(parents=True, exist_ok=True)
         name = datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-launcher.png"
         save_image(folder / name, last_image, full_frame=False)
@@ -880,7 +881,7 @@ def prepare_game(timeout, record, options=None):
     from registration import local_registration
 
     Library.open(ROOT / "maafw")
-    Tasker.set_log_dir(str(ROOT / "logs/startup/framework"))
+    Tasker.set_log_dir(str(logs_dir(ROOT) / "startup/framework"))
     Tasker.set_save_on_error(False)
     focus_mode = resolve_focus_lost_mode(options)
     hud_mode = resolve_task_hud_mode(options)

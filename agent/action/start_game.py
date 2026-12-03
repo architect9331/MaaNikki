@@ -10,7 +10,7 @@ import re
 import time as wall_time
 
 from maa.custom_action import CustomAction
-from client_config import parse_custom_param
+from client_config import logs_dir, parse_custom_param
 from registration import agent_action
 from task_control import GameWindowClosed, TaskStopped, active_session, task_time as time
 from daily.runtime import Executors, ROOT
@@ -500,7 +500,7 @@ class StartGameAction(CustomAction):
         def incomplete(reason="尚未完成进入游戏"):
             self.stop_reason = reason
             if not runtime.stopped:
-                folder = ROOT / "logs/startup"
+                folder = logs_dir(ROOT) / "startup"
                 folder.mkdir(parents=True, exist_ok=True)
                 name = datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-enter"
                 record = {

@@ -8,13 +8,14 @@ from itertools import combinations
 import cv2
 import numpy as np
 
+from client_config import cache_dir
 from daily.settings import ROOT
 from navigation.frames import minimap_sample
 from navigation.matching import luma, match_map
 from navigation.models import NavigationError
 
 
-SIFT_CACHE_DIR = ROOT / "cache/map-mask"
+SIFT_CACHE_DIR = cache_dir(ROOT) / "map-mask"
 
 
 def _fit_scale_residual(tiles, scale):

@@ -252,7 +252,8 @@ def ensure_companion(runtime, inputs, event, plan, actions=None):
 
 
 _ACTIVE_SESSIONS: dict[str, dict] = {}
-_STATE_FILE = ROOT / "logs" / "navigation" / ".gingerbread_active.json"
+from client_config import logs_dir
+_STATE_FILE = logs_dir(ROOT) / "navigation" / ".gingerbread_active.json"
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 

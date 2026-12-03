@@ -163,11 +163,35 @@ impl MacWindowController {
             return;
         }
         log::info!("[macos-ctrl] game not frontmost; waking with a title-bar click");
-        let (x, y) = ((g.inner_w / 2) as i32, (g.title_bar / 2) as i32);
-        let down = self.wait_ok(self.inner.post_touch_down(0, x, y, 1));
-        sleep(Duration::from_millis(60));
-        let up = self.wait_ok(self.inner.post_touch_up(0));
-        if !(down && up) {
+        let ok = if let Some((bx, by, bw, bh)) = mac::window_bounds(self.window_id)
+            .filter(|&(_, _, bw, bh)| g.inner_w > 0 && g.inner_h > 0 && bw > 0.0 && bh > 0.0)
+        {
+            // Use the window's live bounds (the inner controller caches the launch position),
+            // then restore the cursor so a following scroll still lands over its target list.
+            let prev = mac::cursor_location();
+            let sx = bx + (g.inner_w / 2) as f64 * bw / g.inner_w as f64;
+            let sy = by + (g.title_bar / 2) as f64 * bh / g.inner_h as f64;
+            let clicked = if mac::post_mouse_move(sx, sy, None) {
+                sleep(Duration::from_millis(16));
+                let down = mac::post_mouse_button(0, true);
+                sleep(Duration::from_millis(60));
+                let up = mac::post_mouse_button(0, false);
+                down && up
+            } else {
+                false
+            };
+            if let Some((px, py)) = prev {
+                mac::post_mouse_move(px, py, None);
+            }
+            clicked
+        } else {
+            let (x, y) = ((g.inner_w / 2) as i32, (g.title_bar / 2) as i32);
+            let down = self.wait_ok(self.inner.post_touch_down(0, x, y, 1));
+            sleep(Duration::from_millis(60));
+            let up = self.wait_ok(self.inner.post_touch_up(0));
+            down && up
+        };
+        if !ok {
             log::warn!("[macos-ctrl] wake click failed");
         }
         sleep(Duration::from_millis(250));
@@ -575,6 +599,19 @@ mod mac {
     const K_CG_MOUSE_EVENT_DELTA_Y: u32 = 5;
     const K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW: u32 = 1 << 3;
     const K_CF_NUMBER_SINT32_TYPE: isize = 3;
+
+    /// Current global pointer position (points, top-left origin).
+    pub fn cursor_location() -> Option<(f64, f64)> {
+        unsafe {
+            let probe = CGEventCreate(std::ptr::null());
+            if probe.is_null() {
+                return None;
+            }
+            let at = CGEventGetLocation(probe);
+            CFRelease(probe);
+            Some((at.x, at.y))
+        }
+    }
 
     /// Camera turn: a mouse-moved event at the current position carrying deltas.
     /// The game must be frontmost (events go to the HID stream).

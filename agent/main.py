@@ -39,13 +39,14 @@ from recognition import ui_template as _ui_template
 from recognition import crown as _crown
 from recognition import daily as _daily
 from recognition import shop as _shop
+from client_config import debug_dir
 from tall_window import adopt_session_16_9_handoff, restore_session_16_9_windows
 from game_hud import close_all_huds
 
 
 def main() -> None:
     project_root = Path(__file__).resolve().parents[1]
-    Tasker.set_log_dir(str(project_root / "debug"))
+    Tasker.set_log_dir(str(debug_dir(project_root)))
 
     if len(sys.argv) < 2:
         print("Usage: python main.py <socket_id>")

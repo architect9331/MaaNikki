@@ -18,6 +18,24 @@ def parse_custom_param(payload, label: str = "参数") -> dict:
     return value
 
 
+def data_dir(root: Path) -> Path:
+    """Writable root for user config, logs, debug files and caches.
+
+    Windows keeps them portable next to the app (``<root>``); macOS stores them
+    under ``~/Library/Application Support/MXU`` via ``MAANIKKI_DATA_DIR`` (or
+    the parent of ``MAANIKKI_CONFIG_DIR`` when only that variable is set).
+    """
+    value = os.environ.get("MAANIKKI_DATA_DIR")
+    if value:
+        return Path(value)
+    cfg = os.environ.get("MAANIKKI_CONFIG_DIR")
+    if cfg:
+        cfg_path = Path(cfg)
+        if cfg_path.name == "config":
+            return cfg_path.parent
+    return Path(root)
+
+
 def config_dir(root: Path) -> Path:
     """Directory where the desktop client keeps user config.
 
@@ -26,7 +44,22 @@ def config_dir(root: Path) -> Path:
     passes that location through ``MAANIKKI_CONFIG_DIR``.
     """
     value = os.environ.get("MAANIKKI_CONFIG_DIR")
-    return Path(value) if value else Path(root) / "config"
+    return Path(value) if value else data_dir(root) / "config"
+
+
+def logs_dir(root: Path) -> Path:
+    """Writable directory for runtime/task logs (app data on macOS, ``<root>/logs`` on Windows)."""
+    return data_dir(root) / "logs"
+
+
+def debug_dir(root: Path) -> Path:
+    """Writable directory for diagnostic/debug logs (app data on macOS, ``<root>/debug`` on Windows)."""
+    return data_dir(root) / "debug"
+
+
+def cache_dir(root: Path) -> Path:
+    """Writable directory for local caches (app data on macOS, ``<root>/cache`` on Windows)."""
+    return data_dir(root) / "cache"
 
 
 def node_action_params(context, name: str) -> dict:

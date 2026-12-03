@@ -790,7 +790,8 @@ class GingerbreadRouteAnalyzer:
 
 def save_gingerbread_telemetry(root: Path, summary: dict, run_directory: Path | None = None) -> None:
     try:
-        nav_dir = root / "logs/navigation"
+        from client_config import logs_dir
+        nav_dir = logs_dir(root) / "navigation"
         nav_dir.mkdir(parents=True, exist_ok=True)
         with (nav_dir / "gingerbread_telemetry.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(summary, ensure_ascii=False) + "\n")

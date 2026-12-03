@@ -7,7 +7,7 @@ from task_control import TaskStopped, task_time as time
 import cv2
 
 from file_io import write_json
-from client_config import parse_custom_param
+from client_config import logs_dir, parse_custom_param
 from registration import agent_action
 from maa.custom_action import CustomAction
 
@@ -303,7 +303,7 @@ class DailyRun(Executors):
                 self.diagnostic("daily_score", "无法可靠读取日常积分", details={
                     "mode": self.mode, "roi": last_roi, "reads": self.score_reads[-8:]})
             try:
-                directory = ROOT / "logs/daily"
+                directory = logs_dir(ROOT) / "daily"
                 directory.mkdir(parents=True, exist_ok=True)
                 name = f"{self.mode}-score-{datetime.now():%Y%m%d-%H%M%S-%f}.png"
                 from diagnostics import save_image
@@ -427,7 +427,7 @@ class DailyRun(Executors):
         return predicted
 
     def save_report(self, score):
-        directory = ROOT / "logs" / "daily"
+        directory = logs_dir(ROOT) / "daily"
         stamp = datetime.now()
         unexpected = self.has_unexpected_failure()
         operation_failed = (score is None or self.rewards_ok is False or self.handoff_ok is False

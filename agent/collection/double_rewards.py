@@ -349,9 +349,10 @@ def run_shared_bless_collection(
                 "organized_once": organized_once,
             }
 
+    from client_config import logs_dir
     effective_mode = run_mode or ("double_bless" if farm_only else "zhaoxi_bless")
-    folder_root = "logs/blessing-pursuit" if (full_workflow or effective_mode == "double_bless") else "logs/daily-bless"
-    folder = ROOT / folder_root / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    folder_root = "blessing-pursuit" if (full_workflow or effective_mode == "double_bless") else "daily-bless"
+    folder = logs_dir(ROOT) / folder_root / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     folder.mkdir(parents=True, exist_ok=True)
     pursuit = FiveStarInventory(rt, catalog, folder)
     pursuit.reserve_bling = int(policy.get("reserve_bling", 0) or 0)

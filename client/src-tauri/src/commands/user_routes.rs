@@ -153,6 +153,11 @@ pub async fn generate_gingerbread_routes(params: Value) -> Result<Value, String>
 
         let mut cmd = std::process::Command::new(python);
         cmd.current_dir(&exe_dir).args(["-c", code, &req_str]);
+        #[cfg(target_os = "macos")]
+        if let Ok(data_dir) = get_app_data_dir() {
+            cmd.env("MAANIKKI_DATA_DIR", &data_dir);
+            cmd.env("MAANIKKI_CONFIG_DIR", data_dir.join("config"));
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

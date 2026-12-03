@@ -8,10 +8,12 @@ from pathlib import Path
 from threading import Lock
 
 
+from client_config import debug_dir
+
 _ACTION = ContextVar("maanikki_message_action", default=None)
 _LOCK = Lock()
 # The client exports and clears .log files recursively under debug/.
-_DIRECTORY = Path(__file__).resolve().parents[1] / "debug/messages"
+_DIRECTORY = debug_dir(Path(__file__).resolve().parents[1]) / "messages"
 
 
 @contextmanager

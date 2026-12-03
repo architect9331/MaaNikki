@@ -1,7 +1,7 @@
 """File-based navigation trials with optional home or bottle actions."""
 from __future__ import annotations
 
-from client_config import config_dir
+from client_config import config_dir, logs_dir
 from file_io import write_json
 
 import ctypes
@@ -28,7 +28,6 @@ from navigation.telemetry import record_route_telemetry
 from navigation.teleport import Teleporter
 from navigation.vision import Locator
 from adventure_report import try_record_adventure_entry
-from client_config import config_dir
 
 
 def _route_teleport_targets(model) -> list[tuple[str, str, str]]:
@@ -597,7 +596,7 @@ class RouteTest(Runtime):
             prepared.append((model, spec, title))
             names.add(name)
 
-        directory = ROOT / "logs/navigation" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-route-collection")
+        directory = logs_dir(ROOT) / "navigation" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-route-collection")
         directory.mkdir(parents=True)
         write_json(directory / "collection.json", source)
         summary = {"collection": source["id"], "success": False, "planned": len(prepared),
@@ -906,7 +905,7 @@ class RouteTest(Runtime):
             bg = self.background_mode()
             if not bg and not inputs_allowed():
                 raise NavigationError(f"{self.label}需要当前连接使用前台鼠标和键盘（Seize）。")
-            self.directory = directory or ROOT / "logs" / "navigation" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-route-test")
+            self.directory = directory or logs_dir(ROOT) / "navigation" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-route-test")
             self.directory.mkdir(parents=True)
             write_json(self.directory / "route.json", source_document)
             write_json(self.directory / "execution.json", model.document)

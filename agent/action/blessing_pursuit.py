@@ -8,6 +8,7 @@ from maa.custom_action import CustomAction
 from registration import agent_action
 from task_control import TaskStopped
 from daily.runtime import Executors, parameters
+from client_config import logs_dir
 from daily.settings import ROOT
 from collection.pursuit import FiveStarPursuit
 from collection.decompose import DuplicateDecomposer, LowRarityDecomposer
@@ -143,7 +144,7 @@ def organization_issue(rt, catalog):
 class BlessingPursuitAction(CustomAction):
     def run(self, context, argv):
         rt = Executors(context)
-        folder = ROOT / "logs/blessing-pursuit" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        folder = logs_dir(ROOT) / "blessing-pursuit" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         folder.mkdir(parents=True, exist_ok=True)
         pursuit = None
         try:
@@ -285,7 +286,7 @@ class BlessingMaintainAction(CustomAction):
 
     def run(self, context, argv):
         rt = Executors(context)
-        folder = ROOT / "logs/blessing-maintain" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        folder = logs_dir(ROOT) / "blessing-maintain" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         folder.mkdir(parents=True, exist_ok=True)
         pursuit = None
         try:

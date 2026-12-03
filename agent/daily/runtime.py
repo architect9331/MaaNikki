@@ -13,7 +13,7 @@ from contextlib import contextmanager, nullcontext
 
 from .planner import Card
 from .settings import ROOT, foreground_inputs
-from client_config import node_action_params as parameters
+from client_config import logs_dir, node_action_params as parameters
 from game_keys import GameKeys
 from performance import count, measure
 from message_log import write_message
@@ -1282,7 +1282,7 @@ class Runtime:
             )
             if frame is not None and frame.shape[:2] == (720, 1280):
                 try:
-                    folder = ROOT / 'logs' / 'navigation'
+                    folder = logs_dir(ROOT) / 'navigation'
                     folder.mkdir(parents=True, exist_ok=True)
                     roi = ([830, 105, 440, 600] if selection_view else
                            [240, 180, 590, 365] if map_view else [54, 14, 134, 134])
@@ -1346,7 +1346,7 @@ class Runtime:
                 stage=pending["stage"],
                 crystal=crystal,
             )
-        folder = ROOT / "logs" / "navigation"
+        folder = logs_dir(ROOT) / "navigation"
         try:
             folder.mkdir(parents=True, exist_ok=True)
             write_json(

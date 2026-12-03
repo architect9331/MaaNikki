@@ -3,6 +3,7 @@ from datetime import datetime
 
 import cv2
 
+from client_config import logs_dir
 from daily.settings import ROOT
 from file_io import write_json
 from task_control import TaskStopped
@@ -13,7 +14,7 @@ from .storage import InventoryStore
 
 def organize_inventory(rt, catalog, *, allow_unlock=False, read_only=False):
     """Return whether a complete baseline was published; only a stop raises."""
-    folder = ROOT / "logs/blessing-lock" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    folder = logs_dir(ROOT) / "blessing-lock" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     folder.mkdir(parents=True, exist_ok=True)
     locker = None
     store = None

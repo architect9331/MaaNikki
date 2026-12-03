@@ -12,6 +12,7 @@ import numpy as np
 from maa.define import MaaWin32ScreencapMethodEnum
 
 from daily.runtime import RESOURCE
+from client_config import cache_dir
 from daily.settings import ROOT
 from daily.ui import fields
 from diagnostics import FailureEvidence
@@ -84,7 +85,7 @@ UNSUPPORTED_REGION_LABELS = {
 # animation passes through the navigation scale (.47775) before enlarging a
 # further 1.0827x; that transient scale cannot track the final map viewport.
 BIGMAP_SCALES = {"miraland": .44125}
-STATE_FILE = ROOT / "cache/map-mask/state.json"
+STATE_FILE = cache_dir(ROOT) / "map-mask/state.json"
 
 
 def _load_state():
