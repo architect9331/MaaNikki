@@ -140,13 +140,19 @@ def detect_shard_tab_centers(image_bgr: np.ndarray) -> list[list[int]]:
 def _hud_divider_x(image_bgr: np.ndarray) -> int:
     """X of the divider between the shard-token and Bling counters at 1280x720."""
     img = _to_720_bgr(image_bgr).astype(np.int16)
-    patch = img[18:54, 1060:1230]
+    # Start past the left shard-token icon/digits (token digits sit around x=1068..1124)
+    # so a yellow/gold shard icon or bright background cannot pull the split left.
+    scan_x0 = 1105
+    patch = img[18:54, scan_x0:1225]
     b, g, r = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
     gold = (r > 170) & (g > 140) & (r - b > 60)
     cols = np.where(gold.sum(axis=0) >= 3)[0]
     if len(cols) == 0:
         return HUD_DIVIDER_X
-    return 1060 + int(cols[0]) - HUD_DIVIDER_TO_ICON
+    split = scan_x0 + int(cols[0]) - HUD_DIVIDER_TO_ICON
+    if not 1095 <= split <= 1200:
+        return HUD_DIVIDER_X
+    return split
 
 
 def detect_active_tab(image_bgr: np.ndarray, centers: list[list[int]]) -> int | None:
@@ -1195,17 +1201,21 @@ class InfiniteHeartScanner:
             tab_targets = [list(t) for t in FALLBACK_TAB_TARGETS]
 
         # Scan whichever regional shard is already active before clicking across the top bar.
-        # Clicking the open tab again never changes the header, so skip it rather than wait
-        # out the switch timeout (it may also be the non-regional Home tab).
+        # Only skip the active tab after confirming what it displays (a scanned regional shard
+        # or a readable non-regional/Home tab), so a fading-in first frame cannot skip an unread shard.
         active = detect_active_tab(init_frame, tab_targets)
-        if active is not None:
-            tab_targets = tab_targets[:active] + tab_targets[active + 1:]
         last_header = (self.rt.text(SHARD_NAME_ROI, image=init_frame) or "").strip()
         cur = self._detect_shard_id(init_frame)
         if cur in SHARD_NAMES:
             bling = self._scan_active_shard(cur, shards_result, currencies)
             if bling is not None:
                 latest_bling = bling
+        if active is not None and (
+            cur in SHARD_NAMES
+            or bool(last_header)
+            or "家园" in (self.rt.text(HUD_HOME_MANAGE_ROI, image=init_frame) or "")
+        ):
+            tab_targets = tab_targets[:active] + tab_targets[active + 1:]
 
         for tab_target in tab_targets:
             if self.rt.stopped:
