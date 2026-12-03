@@ -122,11 +122,6 @@ class KeyWatcher(threading.Thread):
         return events
 
 
-# Recording start after a big-map fix: the minimap score that confirms the
-# player's position, and how long to keep trying before using the map center.
-START_MIN_SCORE = 0.6
-START_CONFIRM_SECONDS = 3.0
-
 def virtual_key(binding):
     return VK_MOUSE.get(binding.code) if binding.kind == "mouse" else binding.code
 
@@ -305,7 +300,6 @@ class RouteRecorder(Runtime):
         return_hint = "Esc" if map_key == "Esc" else f"{map_key} 或 Esc"
         last, lost_since, gap = None, None, True
         calibrated_seed = None
-        start_wait_since = None
         prev_bigmap_center = None
         prev_tp_match = None
         self.log(f"开始录制 {locator.spec.title} 路线，直接在游戏里走一遍即可。", detail=True)
@@ -327,7 +321,6 @@ class RouteRecorder(Runtime):
             if not is_main:
                 gap = True
                 prev_tp_match = None
-                start_wait_since = None
                 found_map = self.recognize("MaaNikki_Navigation_MapFeature", image=frame)
                 if found_map and found_map.hit:
                     if overlay and calibrated_seed is None:
@@ -390,32 +383,14 @@ class RouteRecorder(Runtime):
             if not samples:
                 if calibrated_seed is not None:
                     bx, by = calibrated_seed
-                    # The big map need not be centered on the player (it can open on the
-                    # last teleport point), so its center is only a hint: the start must
-                    # come from a strong minimap match. Weak look-alikes score ~0.2-0.4.
-                    pose = locator.locate(frame, hint=calibrated_seed, search_radius=135,
-                                          commit=False, reset_continuity=True)
-                    start_source = "minimap"
-                    if not (pose.position_reliable and pose.score >= START_MIN_SCORE):
+                    pose = locator.locate(frame, hint=calibrated_seed, search_radius=75, reset_continuity=True)
+                    if not pose.position_reliable or math.hypot(pose.x - bx, pose.y - by) > 60:
                         cand = minimap_matcher.locate_local(minimap_matcher.sample(frame), calibrated_seed, radius=48, floor=0.45)
-                        if cand is not None and cand[2] >= START_MIN_SCORE:
+                        if cand is not None and math.hypot(cand[0] - bx, cand[1] - by) <= 42:
                             pose = Pose(cand[0], cand[1], cand[2], cand[3], pose.heading, pose.heading_confidence, True)
-                            start_source = "minimap_local"
-                        elif start_wait_since is None or wall_time.monotonic() - start_wait_since < START_CONFIRM_SECONDS:
-                            # Frames right after the map closes are often still fading in.
-                            start_wait_since = start_wait_since or wall_time.monotonic()
-                            self.status("calibrating", "正在用小地图确认起点，请稍候…")
-                            self.pause(.15)
-                            continue
                         else:
                             pose = Pose(bx, by, 0.8, 0.05, pose.heading, pose.heading_confidence, True)
-                            start_source = "bigmap_seed"
-                    locator.accept(pose)
-                    start_wait_since = None
-                    self.log(f"录制起点来源：{start_source}，大地图 ({bx:.1f}, {by:.1f})，"
-                             f"起点 ({pose.x:.1f}, {pose.y:.1f})，score {pose.score:.3f}", detail=True)
-                    if start_source == "bigmap_seed":
-                        self.log("小地图未能确认起点，暂用大地图中心；若起点不准，请删除第 1 点或重新定位。")
+                        locator.accept(pose)
                     # Ignore keys pressed while closing the big map.
                     pressed = []
                 elif configured_tp and not require_bigmap:
