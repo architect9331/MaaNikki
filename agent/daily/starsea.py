@@ -4,6 +4,7 @@ from __future__ import annotations
 from file_io import write_json
 import math
 import re
+import sys
 from task_control import task_time as time
 from datetime import datetime
 import cv2
@@ -213,12 +214,12 @@ class Starsea:
                     return False
             self.rt.log("正在长按摇铃键（4 秒）。", detail=True)
             ok = self.rt.hold("bell", 4)
-            if ok and timed:
-                # Star soul markers fade about 10s after the bell: the caller opens the map right
-                # away instead of waiting for a confirmed main screen (that wait can take ~10s).
+            if ok and timed and sys.platform == "darwin":
+                # Star soul markers fade about 10s after the bell, and on macOS confirming the
+                # main screen can take ~10s: the caller opens the map right away instead.
                 pass
             elif ok:
-                ok = self.rt.ui.wait_page("MaaNikki_MainDetected", seconds=10)
+                ok = self.rt.ui.wait_page("MaaNikki_MainDetected", seconds=8 if timed else 10)
                 if not ok and not self.rt.stopped:
                     ok = self.rt.main()
             if not ok and not self.rt.stopped:
@@ -352,7 +353,7 @@ class Starsea:
         # Markers fade ~10s after the bell; the full main-screen check in open_map can take
         # ~9s on macOS, so press the map key straight away when the HUD is already visible.
         quick = False
-        if self.rt.hit("MaaNikki_MainDetected") and self.rt.key("map", 0):
+        if sys.platform == "darwin" and self.rt.hit("MaaNikki_MainDetected") and self.rt.key("map", 0):
             quick = self.rt.ui.wait_page("MaaNikki_Navigation_MapFeature", seconds=3)
         scan["map_opened"] = quick or self.rt.ui.open_map(self.events.append, attempts=2, seconds=2.0)
         self.events.append({"type": "crystal_map_open", "quick": quick})
