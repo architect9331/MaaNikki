@@ -728,6 +728,19 @@ def _scan_tab(
     scroll_y = 0
     first_row_y: int | None = None
     seen_slots: set[tuple[int, int]] = set()
+    # Bottom-row cells whose badge sat under the fade and still wait for a re-read.
+    fade_pending: set[tuple[int, int]] = set()
+
+    def finish():
+        # Cells still waiting when the list ends (e.g. a full last row already at the
+        # bottom) were never counted; report them instead of claiming a full scan.
+        unread = fade_pending - seen_slots
+        if unread:
+            stats["unknown"] += len(unread)
+            rt.log(f"背包数量未读出：第 {tab} 页底行 {len(unread)} 格被渐隐遮住，列表已到底。", detail=True)
+        fade_pending.clear()
+        _finalize_tab_stats(stats, deferred_slots)
+
     cat_by_norm = {
         normalize_name(meta.get("name", "")): str(mid)
         for mid, meta in (crafting_catalog.get("materials") or {}).items()
@@ -744,7 +757,7 @@ def _scan_tab(
             # No rows visible on initial top view -> genuine empty tab.
             if _page == 0 and target_slots is None:
                 stats["traversed"] = True
-                _finalize_tab_stats(stats, deferred_slots)
+                finish()
             break
         if first_row_y is None:
             first_row_y = row_ys[0]
@@ -753,7 +766,7 @@ def _scan_tab(
         if not occ_rows:
             if _page == 0 and target_slots is None:
                 stats["traversed"] = True
-                _finalize_tab_stats(stats, deferred_slots)
+                finish()
             break
         occ_anchors = [(cy, max(cols) + 1) for cy, cols in occ_rows]
 
@@ -855,6 +868,7 @@ def _scan_tab(
                     # The lowest visible row sits under the list's bottom fade, which hides
                     # the quantity badge. Re-read the row after the next scroll lifts it.
                     seen_slots.discard(slot_key)
+                    fade_pending.add(slot_key)
                 else:
                     stats["unknown"] += 1
                     rt.log(f"背包数量未读出：第 {tab} 页 屏幕 y={cy} 列 {col}，材料 {storage_key}。", detail=True)
@@ -869,7 +883,7 @@ def _scan_tab(
                 stats["traversed"] = (at_bottom_stuck or reached_list_end) and blocked_cy is None
             else:
                 stats["traversed"] = not remaining_targets
-            _finalize_tab_stats(stats, deferred_slots)
+            finish()
             return counts, stats, deferred_slots
 
         if blocked_cy is not None and is_tall:
@@ -919,7 +933,7 @@ def _scan_tab(
                         moved = True
                         break
                     stats["traversed"] = True
-                    _finalize_tab_stats(stats, deferred_slots)
+                    finish()
                     return counts, stats, deferred_slots
             rt.log(f"背包滚动：第 {tab} 页 dy={attempt_dy}，测得位移 {delta}，"
                    f"累计 {scroll_y}{'（未变化）' if same else ''}。", detail=True)
