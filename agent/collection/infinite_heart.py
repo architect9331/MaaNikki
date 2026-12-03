@@ -44,11 +44,12 @@ HEADER_TITLE_ROI = [60, 14, 170, 44]
 SHARD_NAME_ROI = [1040, 72, 230, 52]
 HUD_CURRENCY_ROI = [995, 14, 275, 44]
 HUD_HOME_MANAGE_ROI = [760, 0, 520, 90]
-# The two counters sit either side of a thin divider at x≈1132. On blurrier frames (macOS
-# Retina captures scaled to 1280x720) OCR can read "157 | 494058" as one "157494058", so read
-# each half on its own and only fall back to the combined ROI when a half is unreadable.
-HUD_TOKEN_ROI = [995, 14, 137, 44]
-HUD_BLING_ROI = [1134, 14, 136, 44]
+# The two counters sit either side of a thin divider (x≈1132). OCR can read "157 | 494058" as
+# one "157494058", so read each half on its own and only fall back to the combined ROI when a
+# half is unreadable. The divider sits 14 px left of the gold Bling icon; locate the icon so the
+# split follows the bar if a longer number moves it.
+HUD_DIVIDER_X = 1132
+HUD_DIVIDER_TO_ICON = 14
 
 # Known Infinite Heart regional shards (tab order & count vary as players unlock regions,
 # and 3.0 added a 5th top-bar tab plus 西西亚碎片 ver 4 — tabs are discovered dynamically).
@@ -134,6 +135,33 @@ def detect_shard_tab_centers(image_bgr: np.ndarray) -> list[list[int]]:
         if h_span >= 26 and w_span >= 18:
             centers.append([260 + (x0 + x1) // 2, 38])
     return centers
+
+
+def _hud_divider_x(image_bgr: np.ndarray) -> int:
+    """X of the divider between the shard-token and Bling counters at 1280x720."""
+    img = _to_720_bgr(image_bgr).astype(np.int16)
+    patch = img[18:54, 1060:1230]
+    b, g, r = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+    gold = (r > 170) & (g > 140) & (r - b > 60)
+    cols = np.where(gold.sum(axis=0) >= 3)[0]
+    if len(cols) == 0:
+        return HUD_DIVIDER_X
+    return 1060 + int(cols[0]) - HUD_DIVIDER_TO_ICON
+
+
+def detect_active_tab(image_bgr: np.ndarray, centers: list[list[int]]) -> int | None:
+    """Index of the open top-bar tab, which sits on a bright gold panel, or None if unclear."""
+    if len(centers) < 2:
+        return None
+    img = _to_720_bgr(image_bgr).astype(np.int16)
+    levels = []
+    for x, _ in centers:
+        patch = img[14:60, max(0, x - 45):x + 45]
+        background = ~(patch > 210).all(axis=2)
+        levels.append(float(patch[background].mean()) if background.any() else 0.0)
+    order = sorted(range(len(levels)), key=levels.__getitem__, reverse=True)
+    # The open tab measured 40+ levels brighter than the rest on Windows and macOS frames.
+    return order[0] if levels[order[0]] - levels[order[1]] >= 30 else None
 
 
 def _unpack_art_mask(packed: np.ndarray) -> np.ndarray:
@@ -747,7 +775,9 @@ class InfiniteHeartScanner:
             digits = [re.sub(r"[,，\s]", "", str(item.get("text") or "")) for item in self._ocr_box(frame, roi)]
             found = [int(m) for text in digits for m in re.findall(r"\d+", text)]
             return found[0] if len(found) == 1 else None
-        tok_cnt, bling_cnt = number(HUD_TOKEN_ROI), number(HUD_BLING_ROI)
+        split = _hud_divider_x(frame)
+        tok_cnt = number([995, 14, split - 995, 44])
+        bling_cnt = number([split + 2, 14, 1268 - split, 44])
         if tok_cnt is None or bling_cnt is None:
             fb_tok, fb_bling = _parse_hud_currencies(self._ocr_box(frame, HUD_CURRENCY_ROI))
             tok_cnt = tok_cnt if tok_cnt is not None else fb_tok
@@ -1165,6 +1195,11 @@ class InfiniteHeartScanner:
             tab_targets = [list(t) for t in FALLBACK_TAB_TARGETS]
 
         # Scan whichever regional shard is already active before clicking across the top bar.
+        # Clicking the open tab again never changes the header, so skip it rather than wait
+        # out the switch timeout (it may also be the non-regional Home tab).
+        active = detect_active_tab(init_frame, tab_targets)
+        if active is not None:
+            tab_targets = tab_targets[:active] + tab_targets[active + 1:]
         last_header = (self.rt.text(SHARD_NAME_ROI, image=init_frame) or "").strip()
         cur = self._detect_shard_id(init_frame)
         if cur in SHARD_NAMES:
