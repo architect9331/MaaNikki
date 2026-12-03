@@ -69,6 +69,8 @@ ROW_PITCH_EXACT = 245.33
 # rows of look-alike cards (e.g. unrenewed hair busts) then match one row off, so a
 # row is merged into the previous one and lost (full read: 发型 243/278 cards).
 REGULAR_STEP_DY = -75 if sys.platform == "darwin" else -480
+# Small nudge of the accessory sub-rail (same ~6.4x macOS scroll ratio as above).
+ACC_SUBLIST_NUDGE_DY = -40 if sys.platform == "darwin" else -240
 GRID_TOP = 94
 GRID_BOTTOM_MARGIN = 10
 GRID_SCROLL_TARGET = [620, 360]
@@ -2446,7 +2448,7 @@ class RenewalScanner:
             if (
                 not self.rt.action("TouchMove", target=[RAIL_CENTER_X, target_y])
                 or not self.rt.pause(0.08)
-                or not self.rt.action("Scroll", target=[RAIL_CENTER_X, target_y], dx=0, dy=-240)
+                or not self.rt.action("Scroll", target=[RAIL_CENTER_X, target_y], dx=0, dy=ACC_SUBLIST_NUDGE_DY)
                 or not self.rt.pause(0.25)
                 or not self.rt.action("TouchMove", target=_park_point(self.rt))
                 or not self.rt.pause(0.1)

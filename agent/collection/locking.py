@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime
 import re
+import sys
 
 import cv2
 import numpy as np
@@ -17,8 +18,8 @@ from .blessing import SLOTS
 from .details import COLOR_OCR_THRESHOLD, HEADER, tooltip_facts
 from file_io import write_json
 from .policy import capabilities
-from .scanner import (FocusRetryBudget, IncompleteObservation, InventoryScanner, RescanSlot, clean_text,
-                      platform_scroll_layout)
+from .scanner import (MIN_SCROLL_STEP, FocusRetryBudget, IncompleteObservation, InventoryScanner, RescanSlot,
+                      clean_text, platform_scroll_layout)
 
 
 READY = "MaaNikki_Blessing_InventoryReady"
@@ -307,12 +308,13 @@ class BlessingLocker(InventoryScanner):
         # missing contours in a local overlap do not imply a smaller wheel
         # budget is necessary for the rest of the inventory.
         step = self._ordered_scroll_step
-        smaller = max(120, step // 240 * 120)
-        return tuple(dict.fromkeys((step, smaller, 120)))
+        half = step // 2 if sys.platform == "darwin" else step // 240 * 120
+        smaller = max(MIN_SCROLL_STEP, half)
+        return tuple(dict.fromkeys((step, smaller, MIN_SCROLL_STEP)))
 
     def record_scroll(self, before, after, amount, delta, phase):
         super().record_scroll(before, after, amount, delta, phase)
-        if delta is None and phase in ("down", "ordered_up") and abs(amount) > 120:
+        if delta is None and phase in ("down", "ordered_up") and abs(amount) > MIN_SCROLL_STEP:
             self.report.setdefault("local_scroll_fallbacks", []).append({
                 "slot": self._model_slot, "wheel_amount": amount,
                 "scroll_index": len(self.snapshot["scan"]["scrolls"]) - 1})

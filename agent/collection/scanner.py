@@ -23,6 +23,9 @@ from .scroll_joint import translation as joint_translation
 # so the Windows wheel budgets (1440/1800 ≈ 250-320 px there) jump far past the
 # 343 px matching window. Keep each page step near 300 px on macOS.
 MAC_SCROLL_STEP = 140
+# Small retry step after an overshoot: 120 on Windows (~20 px). On macOS 120 is ~86%
+# of the page step above, so it would not be a small step at all.
+MIN_SCROLL_STEP = 20 if sys.platform == "darwin" else 120
 
 
 def platform_scroll_layout(layout):
@@ -383,7 +386,7 @@ class InventoryScanner:
                 and self.rt.action("TouchMove", target=[420, 32]) and self.rt.pause(.25))
 
     def scroll_amounts(self):
-        return tuple(dict.fromkeys((self.layout["scroll_step"], 120)))
+        return tuple(dict.fromkeys((self.layout["scroll_step"], MIN_SCROLL_STEP)))
 
     def record_scroll(self, before, after, amount, delta, phase):
         events = self.snapshot["scan"]["scrolls"]

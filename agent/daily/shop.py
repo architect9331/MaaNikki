@@ -195,7 +195,7 @@ class WeeklyShop(ShopWorkflow):
             if claimed:
                 image = self.rt.capture()
             else:
-                if not self.ui.scroll(self.SCROLL_INPUT_ROI, -480):
+                if not self.ui.scroll(self.SCROLL_INPUT_ROI, self.ui.next_page_amount(self.SCROLL_INPUT_ROI, -480)):
                     return False
                 following = self.rt.capture()
                 if following is None:
