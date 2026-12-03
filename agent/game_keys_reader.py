@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
+import sys
 import time as wall_time
 
 import cv2
@@ -33,7 +34,10 @@ SCROLL_ROI = [140, 112, 508, 296]
 # seen before and after each scroll, then the next scroll sends as many
 # notches as keep about 60% of the visible rows on screen; that overlap lets
 # every row be read in at least two positions without skipping any.
-NOTCH = 120
+# One Windows wheel notch. The macOS controller sends trackpad-style pixel scrolls
+# that move this list about 2 px per unit (one 120 notch ≈ 250 px of a 468 px list),
+# so use a third of a notch there to keep views overlapping.
+NOTCH = 40 if sys.platform == "darwin" else 120
 KEEP_RATIO = .6
 MAX_NOTCHES = 8
 MAX_SCROLLS = 40
@@ -292,6 +296,9 @@ class GameKeysReader:
                 break
         span = ROW_BOTTOM-ROW_TOP
         notches, pixels_per_notch = 3, None
+        # Lowered after an overshoot, so the adaptive step below cannot jump straight
+        # back to the size that skipped rows.
+        notch_cap = MAX_NOTCHES
         previous = {}
         for step in range(MAX_SCROLLS+1):
             if self.rt.stopped:
@@ -306,7 +313,7 @@ class GameKeysReader:
                 frame = self.scroll(-notches)
                 if frame is None:
                     return False
-                notches = max(1, notches//2)
+                notches = notch_cap = max(1, notches//2)
                 continue
             if step and previous and positions and not shifts:
                 # With a measured step shorter than the visible list the views
@@ -318,7 +325,7 @@ class GameKeysReader:
             elif shifts and shifts[len(shifts)//2] > 0:
                 pixels_per_notch = shifts[len(shifts)//2]/notches
             if pixels_per_notch:
-                notches = max(1, min(MAX_NOTCHES, int((1-KEEP_RATIO)*span/pixels_per_notch)))
+                notches = max(1, min(notch_cap, int((1-KEEP_RATIO)*span/pixels_per_notch)))
             self.record(rows)
             previous = positions or previous
             before = self.crop(frame)
