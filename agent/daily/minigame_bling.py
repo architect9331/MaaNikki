@@ -135,10 +135,11 @@ MAX_CONSECUTIVE_FAILURES = 6
 # nothing, so a press count can't cover the chain; keep pressing while the dialogue is
 # confirmed on screen, for at most this long.
 START_DIALOGUE_MAX_SECONDS = 30.0
-# The 「挑战成功！」 banner shows for about 2s after the finish line; a round counts only once it is seen.
+# The 「挑战成功！」 banner shows for about 2s after the finish line; once it is seen the round counts at once.
 ROUND_RESULT_WAIT_SECONDS = 5.0
 ROUND_RESULT_POLL_SECONDS = 0.25
-# Without the banner, keep watching until the 25s course timer runs out and the failure panel appears.
+# Without the banner, keep watching until the 25s course timer runs out; a round with no failure
+# panel by then is counted as cleared.
 ROUND_UNCONFIRMED_EXTRA_SECONDS = 15.0
 LEAVE_AFTER_LAST_ROUND_SECONDS = 30.0
 REENTER_NPC_ON_CONSECUTIVE_FAILURE = 3
@@ -838,6 +839,12 @@ class MinigameBlingRun(Runtime):
         if self._confirm_overworld_main(last_frame):
             return "not_in_course", time.monotonic() - trigger_at, None, None, False
         if self._still_in_dialogue():
+            # The caller checks the minimap next, which the dialogue hides; leave the
+            # dialogue first so that check sees the main screen and can re-enter.
+            self.log("起跑等待超时时仍在「奇米亚」对话中，先退出对话再重新进入。", detail=True)
+            self._dismiss_npc_dialogue(inputs)
+            if self.stopped:
+                return "stopped", 0.0, None, None, False
             return "not_in_course", time.monotonic() - trigger_at, None, None, False
         if self.stopped:
             return "stopped", 0.0, None, None, False
@@ -1123,7 +1130,8 @@ class MinigameBlingRun(Runtime):
         """Watch the screen after the course keys and report whether 「挑战成功」 was seen.
 
         Pressing on through the result screens blindly can land on 「重试」 after a timed-out
-        round and pay again, so success needs the banner and failure needs the failure panel.
+        round and pay again, so failure needs the failure panel; a round without either the
+        banner or the failure panel by the end of the window is counted as cleared.
         """
         started = time.monotonic()
         cleared = False
@@ -1632,12 +1640,20 @@ class MinigameBlingRun(Runtime):
 
     def _enter_via_npc_dialogue(self, inputs: ForegroundInput, stats: dict) -> str:
         """Open Qimiya dialogue, verify entry, then finish menu selection before marking paid."""
-        if not self._wait_for_npc_interact(timeout_s=1.5) and not self._approach_npc_for_interact(inputs):
+        # Right after a route or a scene change the 「对话」 prompt can take a moment to show.
+        if not self._wait_for_npc_interact(timeout_s=3.0) and not self._approach_npc_for_interact(inputs):
             if self.stopped:
                 return "stopped"
-            # Leaving the course can drop Nikki further from Qimiya than the short nudge reaches.
+            if not getattr(self, "_navigate", True):
+                # 「已在 NPC 旁直接开始」: the player chose not to let the task walk.
+                self.log("退出挑战后不在「奇米亚」交互范围内，且起点方式为「已在 NPC 旁」，不自动跑图，任务停止。")
+                return "not_entered"
+            # Leaving the course can drop Nikki further from Qimiya than the short nudge
+            # reaches. The route needs the foreground, so it must not run inside a
+            # background input session.
             self.log("退出挑战后不在「奇米亚」交互范围内，重新走回 NPC…")
-            nav_ok = self._run_route(getattr(self, "_route_name", DEFAULT_ROUTE))
+            with self._temporary_modal_foreground("走回「奇米亚」"):
+                nav_ok = self._run_route(getattr(self, "_route_name", DEFAULT_ROUTE))
             if self.stopped:
                 return "stopped"
             if not self._verify_post_route(inputs, nav_ok):
@@ -2125,12 +2141,12 @@ class MinigameBlingRun(Runtime):
                     continue
 
                 if not info["cleared"]:
-                    _settle_entry(stats)
-                    stats["failed_rounds"] += 1
-                    stats["stop_reason"] = "result_unconfirmed"
-                    self.log("本局跑完后没有看到「挑战成功」，也没有出现失败界面，无法确认结果；"
-                             "为避免误按重试继续扣噗灵，任务停止。本局按失败计。")
-                    return False
+                    # The banner lasts about 2s and the course keys can still be running
+                    # when it shows, so it can be missed on a fast machine. A timed-out
+                    # round always ends on the failure panel within the watch window, so
+                    # no failure panel by then means the round was cleared.
+                    self.log("本局没有看到「挑战成功」横幅，但等到计时结束也没有出现失败界面，按通关计。",
+                             detail=True)
                 stats["completed_rounds"] += 1
                 _settle_entry(stats)
                 consecutive_failures = 0
@@ -2244,6 +2260,7 @@ class MinigameBlingRun(Runtime):
         navigate = bool(settings.get("navigate", True))
         route_name = str(settings.get("route") or DEFAULT_ROUTE).strip()
         self._route_name = route_name
+        self._navigate = navigate
         global_background = self.background_mode()
         allow_background = bool(settings.get("background", True)) or global_background
         if sys.platform == "darwin" and allow_background:
