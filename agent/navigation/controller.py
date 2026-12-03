@@ -163,6 +163,8 @@ class ForegroundInput:
     """Bounded Maa key pulses. Stop/focus loss always releases held keys."""
     window_only = False
     capture_requires_foreground = False
+    # Set to a MacGameWindow on macOS; a class default keeps partly built inputs on the Windows path.
+    mac = None
 
     def __init__(self, controller, stopped, ready=lambda: True, bindings=None):
         self.controller = controller
