@@ -25,9 +25,10 @@ from navigation.models import GameWindowClosed, NavigationError, maps
 from navigation.overlay import RouteMinimapOverlay, resolve_route_overlay_mode
 from navigation.vision import Locator, Pose
 from task_control import TaskStopped, active_session
+from client_config import config_dir
 
 
-RECORDING_FILE = ROOT / "config/route_recording.json"
+RECORDING_FILE = config_dir(ROOT) / "route_recording.json"
 MAX_SAMPLES = 20000
 # Sampling only has to outline the route; the editor simplifies it afterwards.
 SAMPLE_INTERVAL = .2

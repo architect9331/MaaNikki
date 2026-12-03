@@ -1,6 +1,7 @@
 """File-based navigation trials with optional home or bottle actions."""
 from __future__ import annotations
 
+from client_config import config_dir
 from file_io import write_json
 
 import ctypes
@@ -58,7 +59,7 @@ NAVIGATION_ACTIONS = {"", "teleport", "wait"}
 # Actions a user route may run. Others need task-specific setup from their daily task.
 USER_ACTIONS = NAVIGATION_ACTIONS | {"collect", "insect", "fishing", "bottle", "macro", "key", "aoe_gather"}
 USER_MACROS = {"starsea_fall", "zhaoxi_attack"}
-TRIAL_FILE = ROOT / "config/route_trial.json"
+TRIAL_FILE = config_dir(ROOT) / "route_trial.json"
 TRIAL_PUBLISH_INTERVAL = 0.35
 
 
