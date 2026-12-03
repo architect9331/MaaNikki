@@ -5,6 +5,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
+import sys
 import time as wall_time
 import traceback
 from weakref import WeakSet
@@ -189,6 +190,8 @@ class ForegroundSession:
     def ensure_hud(self, hwnd=None, *, refresh=False):
         if self._tasker_key is None or self.context is None:
             return None
+        if sys.platform != "win32":
+            return None  # the task HUD is a Win32 overlay window
         previous = self._hud
         if (not refresh and previous is not None and previous.alive()
                 and (not hwnd or int(hwnd) == previous.game)):
@@ -422,6 +425,9 @@ class ForegroundSession:
     def _bring_to_foreground(adapter):
         if adapter.foreground():
             return True
+        if getattr(adapter, "mac", None) is not None:
+            adapter.focus_game()
+            return adapter.foreground()
         user32 = adapter.user32
         hwnd = adapter.hwnd
         try:
@@ -505,9 +511,9 @@ class ForegroundSession:
             while True:
                 if self.stopped() or adapter.stopped():
                     raise TaskStopped("任务已停止。")
-                if not adapter.user32.IsWindow(adapter.hwnd):
+                if not adapter.window_alive():
                     self.window_closed()
-                if adapter.user32.IsIconic(adapter.hwnd):
+                if adapter.minimized():
                     return "paused"
                 if pause_if_uncapturable and not adapter.capturable():
                     return "paused"
@@ -556,10 +562,10 @@ class ForegroundSession:
             while True:
                 if self.stopped() or adapter.stopped():
                     raise TaskStopped("任务已停止。")
-                if not adapter.user32.IsWindow(adapter.hwnd):
+                if not adapter.window_alive():
                     self.window_closed()
                 now = wall_time.monotonic()
-                is_iconic = bool(adapter.user32.IsIconic(adapter.hwnd))
+                is_iconic = bool(adapter.minimized())
                 if check_hung and not is_iconic and adapter.hung():
                     hung_since = now if hung_since is None else hung_since
                     elapsed_hung = now - hung_since
@@ -615,7 +621,7 @@ class ForegroundSession:
         hud = self.ensure_hud(getattr(adapter, "hwnd", 0))
         if hud is not None and manage_hud:
             hud.set_context(control_mode=self._control_mode())
-        if not adapter.user32.IsWindow(adapter.hwnd):
+        if not adapter.window_alive():
             self.window_closed()
         if not self.started:
             if self.stopped():
@@ -623,12 +629,12 @@ class ForegroundSession:
             self.started = True
             # Keep automatic startup focus only for foreground runs.
             if not bg_active and not adapter.foreground():
-                if not adapter.controller.post_key_up(18).wait().succeeded:
+                if not adapter.focus_game():
                     raise NavigationError("未能自动聚焦游戏，请检查窗口连接。")
         while True:
             if self.stopped():
                 raise TaskStopped("任务已停止。")
-            if not adapter.user32.IsWindow(adapter.hwnd):
+            if not adapter.window_alive():
                 self.window_closed()
             if bg_active and not effective_foreground:
                 window_only = bool(getattr(adapter, "window_only", False))
@@ -645,14 +651,14 @@ class ForegroundSession:
                 if need_capturable and not adapter.capturable():
                     pause_message = (
                         "游戏窗口已最小化，任务暂停；恢复窗口后自动继续。"
-                        if adapter.user32.IsIconic(adapter.hwnd)
+                        if adapter.minimized()
                         else "游戏已离开前台且当前截图方式需要前台画面，任务暂停；切回无限暖暖后自动继续。"
                     )
                     if hud is not None:
                         hud.set_paused(
                             True,
                             reason=("游戏窗口已最小化，请恢复窗口后继续"
-                                    if adapter.user32.IsIconic(adapter.hwnd)
+                                    if adapter.minimized()
                                     else "当前截图方式需要前台画面，切回无限暖暖后继续"),
                         )
                     self._wait_until(
@@ -666,7 +672,7 @@ class ForegroundSession:
                     continue
                 if (
                     not self._background_observation
-                    and not adapter.user32.IsIconic(adapter.hwnd)
+                    and not adapter.minimized()
                     and adapter.hung()
                 ):
                     state = self._wait_for_hung_recovery(

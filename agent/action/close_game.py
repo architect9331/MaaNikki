@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 from client_config import parse_custom_param
 from daily.runtime import Runtime
@@ -37,10 +38,12 @@ class CloseGameAction(CustomAction):
         except ValueError as error:
             runtime.log(f"关闭游戏参数无效：{error}")
             return False
-        if os.name != "nt":
-            runtime.log("关闭游戏任务仅支持 Windows。")
-            return False
         force = options.get("force_on_timeout") is True
+        if sys.platform == "darwin":
+            return self._run_macos(runtime, force, options.get("close_launcher") is True)
+        if os.name != "nt":
+            runtime.log("关闭游戏任务仅支持 Windows 和 macOS。")
+            return False
         close_launcher_too = options.get("close_launcher") is True
         api = Win32Api()
         result = close_connected_game(
@@ -55,6 +58,31 @@ class CloseGameAction(CustomAction):
         self._maybe_close_launcher(runtime, api, result, close_launcher_too)
         if not result.ok and result.status != "cancelled":
             # FailureEvidence never captures; this action keeps no frame either.
+            runtime.diagnostic("close_game", result.message, details={
+                "status": result.status, "force_on_timeout": force, **result.details})
+        runtime.log(result.message)
+        return result.ok
+
+    @staticmethod
+    def _run_macos(runtime, force, close_launcher_too):
+        import game_close_macos as mac
+
+        def bring_forward():
+            outcome = mac.bring_maannikki_forward()
+            runtime.log("MaaNikki 窗口已置前。" if outcome == "activated" else "未能置前 MaaNikki 窗口，继续执行。")
+
+        result = mac.close_connected_game(
+            mac.bound_game_pid(runtime.controller),
+            force_on_timeout=force,
+            stopped=lambda: runtime.stopped,
+            on_countdown=lambda remaining: runtime.log(f"关闭游戏倒计时：{remaining} 秒"),
+            bring_forward=bring_forward,
+            on_window_gone=lambda: runtime.log("游戏窗口已关闭，等待其进程退出…"),
+            log=runtime.log,
+        )
+        if close_launcher_too:
+            runtime.log("macOS 版没有官方启动器，跳过关闭启动器。")
+        if not result.ok and result.status != "cancelled":
             runtime.diagnostic("close_game", result.message, details={
                 "status": result.status, "force_on_timeout": force, **result.details})
         runtime.log(result.message)

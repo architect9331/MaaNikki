@@ -387,8 +387,8 @@
     "roi": [
       25,
       25,
-      170,
-      125
+      210,
+      130
     ],
     "template": "game/daily/group_chat.png",
     "threshold": 0.75,

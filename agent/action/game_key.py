@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from client_config import parse_custom_param
+from client_config import config_dir, parse_custom_param
 from registration import agent_action
 from maa.custom_action import CustomAction
 
@@ -8,7 +8,7 @@ from daily.runtime import Runtime
 
 
 # Read by the desktop client after the task; keep in step with gameKeysReadService.
-RESULT_FILE = "config/game_keys_read.json"
+RESULT_FILE = "game_keys_read.json"
 
 
 @agent_action("nikki.game_key")
@@ -42,7 +42,7 @@ class GameKeysReadAction(CustomAction):
             runtime.log("开始读取游戏键位。")
             complete = reader.open() and reader.scan()
             report = reader.report(complete)
-            write_json(ROOT / RESULT_FILE, report)
+            write_json(config_dir(ROOT) / RESULT_FILE, report)
             written = True
             runtime.log(f"游戏键位读取{'完成' if complete else '结束'}：识别 {len(report['values'])} 项，"
                         f"{len(report['warnings'])} 条提示。")
@@ -55,7 +55,7 @@ class GameKeysReadAction(CustomAction):
                 runtime.log(f"游戏键位读取未完成：{error}。")
             if not written and reader.found:
                 try:
-                    write_json(ROOT / RESULT_FILE, reader.report(False))
+                    write_json(config_dir(ROOT) / RESULT_FILE, reader.report(False))
                 except (OSError, ValueError):
                     pass
             return False

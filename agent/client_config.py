@@ -18,6 +18,17 @@ def parse_custom_param(payload, label: str = "参数") -> dict:
     return value
 
 
+def config_dir(root: Path) -> Path:
+    """Directory where the desktop client keeps user config.
+
+    Windows keeps it portable next to the app (``<root>/config``); the macOS
+    client stores it under ``~/Library/Application Support/MXU/config`` and
+    passes that location through ``MAANIKKI_CONFIG_DIR``.
+    """
+    value = os.environ.get("MAANIKKI_CONFIG_DIR")
+    return Path(value) if value else Path(root) / "config"
+
+
 def node_action_params(context, name: str) -> dict:
     node = context.get_node_data(name) or {}
     action = node.get("action", {})
@@ -27,7 +38,7 @@ def node_action_params(context, name: str) -> dict:
 
 
 def mxu_config(root: Path) -> dict | None:
-    path = root / "config" / "mxu-MaaNikki.json"
+    path = config_dir(root) / "mxu-MaaNikki.json"
     return read_json(path) if path.is_file() else None
 
 
@@ -57,6 +68,10 @@ def active_controller(root: Path) -> dict | None:
 
 
 def supports_foreground_inputs(controller):
+    if isinstance(controller, dict) and controller.get("type") == "MacOS":
+        # GlobalEvent posts real HID events to the frontmost game, like Win32 Seize.
+        macos = controller.get("macos")
+        return isinstance(macos, dict) and macos.get("input", "GlobalEvent") == "GlobalEvent"
     if not isinstance(controller, dict) or controller.get("type") != "Win32":
         return False
     win32 = controller.get("win32")

@@ -5,6 +5,7 @@ import ctypes
 from ctypes import wintypes
 import os
 import re
+import sys
 import time as wall_time
 from task_control import task_time as time
 
@@ -162,6 +163,8 @@ class ForegroundInput:
     """Bounded Maa key pulses. Stop/focus loss always releases held keys."""
     window_only = False
     capture_requires_foreground = False
+    # Set to a MacGameWindow on macOS; a class default keeps partly built inputs on the Windows path.
+    mac = None
 
     def __init__(self, controller, stopped, ready=lambda: True, bindings=None):
         self.controller = controller
@@ -170,6 +173,39 @@ class ForegroundInput:
         self.held = set()
         self.buttons = set()
         self.bindings = bindings or GameKeys()
+        self.mac = None
+        if sys.platform == "darwin":
+            self._bind_macos_window(controller)
+        else:
+            self._bind_win32_window(controller)
+        from task_control import active_session
+        session = active_session()
+        if session is not None:
+            session.register(self)
+
+    def _bind_macos_window(self, controller):
+        """macOS: the client wraps the game window in a custom controller
+        (client/src-tauri/src/macos_window_controller.rs) whose info carries the
+        CGWindowID. Keys, clicks and camera turns go through that controller."""
+        try:
+            info = controller.info
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as error:
+            raise NavigationError("无法读取当前连接的游戏窗口，请重新连接后再试。") from error
+        window_id = info.get("window_id") if isinstance(info, dict) else None
+        if (not isinstance(info, dict) or info.get("controller") != "nikki-macos"
+                or type(window_id) is not int or window_id <= 0):
+            raise NavigationError("当前连接没有有效的 macOS 游戏窗口，导航已停止。")
+        from macos_window import MacGameWindow
+        try:
+            self.mac = MacGameWindow(window_id)
+        except LookupError as error:
+            raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。") from error
+        self.hwnd = window_id
+        self.user32 = None
+        # ScreenCaptureKit captures the window in the background.
+        self.capture_requires_foreground = False
+
+    def _bind_win32_window(self, controller):
         if os.name != "nt":
             raise NavigationError("前台导航仅支持 Windows 游戏窗口。")
         # Controller.info is forwarded by MaaAgentServer; Toolkit enumeration
@@ -235,12 +271,26 @@ class ForegroundInput:
         if (not self.user32.GetWindowTextW(self.hwnd, title, len(title))
                 or not re.fullmatch(r"\s*(Infinity\s*Nikki|无限暖暖|無限暖暖)\s*", title.value)):
             raise NavigationError("当前连接的窗口不是无限暖暖，导航已停止，请检查连接对象。")
-        from task_control import active_session
-        session = active_session()
-        if session is not None:
-            session.register(self)
+
+    def window_alive(self):
+        if self.mac is not None:
+            return self.mac.alive()
+        return bool(self.user32.IsWindow(self.hwnd))
+
+    def minimized(self):
+        if self.mac is not None:
+            return self.mac.minimized()
+        return bool(self.user32.IsIconic(self.hwnd))
+
+    def focus_game(self):
+        """Bring the game to the front (Windows: a Seize key-up focuses the window)."""
+        if self.mac is not None:
+            return self.mac.activate()
+        return self.controller.post_key_up(18).wait().succeeded
 
     def foreground(self):
+        if self.mac is not None:
+            return self.mac.alive() and self.mac.frontmost()
         return bool(
             self.user32.IsWindow(self.hwnd)
             and not self.user32.IsIconic(self.hwnd)
@@ -249,6 +299,8 @@ class ForegroundInput:
 
     def capturable(self):
         """Return whether the bound window exists, is unminimized, and satisfies capture requirements."""
+        if self.mac is not None:
+            return self.mac.alive() and not self.mac.minimized()
         return bool(
             self.user32.IsWindow(self.hwnd)
             and not self.user32.IsIconic(self.hwnd)
@@ -256,6 +308,8 @@ class ForegroundInput:
         )
 
     def focus_details(self):
+        if self.mac is not None:
+            return {"game_window": self.hwnd, "foreground_app": self.mac.frontmost_name()}
         hwnd = self.user32.GetForegroundWindow()
         text = ctypes.create_unicode_buffer(1024)
         if hwnd:
@@ -263,6 +317,8 @@ class ForegroundInput:
         return {"game_hwnd": self.hwnd, "foreground_hwnd": int(hwnd or 0), "foreground_title": text.value}
 
     def hung(self):
+        if self.mac is not None:
+            return False  # no cheap equivalent of IsHungAppWindow
         if not self.user32.IsWindow(self.hwnd):
             return False
         if not self.user32.IsHungAppWindow(self.hwnd):
@@ -285,11 +341,12 @@ class ForegroundInput:
         return True
 
     def hung_details(self):
-        probe = dict(self._last_hung_probe) if isinstance(self._last_hung_probe, dict) else {}
-        exists = bool(self.user32.IsWindow(self.hwnd))
+        last_probe = getattr(self, "_last_hung_probe", None)
+        probe = dict(last_probe) if isinstance(last_probe, dict) else {}
+        exists = self.window_alive()
         probe["game_hwnd"] = self.hwnd
         probe["exists"] = exists
-        probe["iconic"] = bool(exists and self.user32.IsIconic(self.hwnd))
+        probe["iconic"] = bool(exists and self.minimized())
         probe["foreground"] = self.foreground()
         return probe
 
@@ -299,7 +356,7 @@ class ForegroundInput:
             while not ready():
                 if self.stopped():
                     raise NavigationError("任务已停止。")
-                if not self.user32.IsWindow(self.hwnd):
+                if not self.window_alive():
                     raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
                 time.sleep(.05)
 
@@ -324,6 +381,16 @@ class ForegroundInput:
         """Post a key pulse to the connected window without global input/focus."""
         if type(key) is not int or not 0 < key < 256 or not .01 <= seconds <= 1:
             raise NavigationError("后台按键参数无效。")
+        if self.mac is not None:
+            # GlobalEvent keys reach the frontmost app only: press while the game is in front.
+            if self.stopped() or not self.foreground():
+                return False
+            if not self.controller.post_key_down(key).wait().succeeded:
+                raise NavigationError("无法向游戏发送按键。")
+            try:
+                return pause(seconds)
+            finally:
+                self.controller.post_key_up(key).wait()
         if self.stopped() or not self.user32.IsWindow(self.hwnd) or self.user32.IsIconic(self.hwnd):
             return False
         if not self._post_window_key(key, down=True):
@@ -441,10 +508,21 @@ class ForegroundInput:
 
     def force_key_up(self, key):
         # Cleanup only: do not require a working Agent channel or refocus.
+        if self.mac is not None:
+            # macOS GlobalEvent key-up does not activate the window.
+            try:
+                self.controller.post_key_up(key).wait()
+            except (OSError, RuntimeError, ValueError):
+                pass
+            return
         extended = key in {33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 163, 165}
         self.user32.keybd_event(key, 0, 0x0002 | (0x0001 if extended else 0), 0)
 
     def force_mouse_up(self, button):
+        if self.mac is not None:
+            from macos_window import mouse_button
+            mouse_button(button, down=False)
+            return
         self.user32.mouse_event({0: 0x0004, 1: 0x0010, 2: 0x0040, 3: 0x0100, 4: 0x0100}[button],
                                 0, 0, button-2 if button >= 3 else 0, 0)
 
@@ -508,6 +586,11 @@ class ForegroundInput:
         self.buttons.add(button)
         # Maa Seize touch_down relocates the cursor before pressing. Scene
         # buttons must only press, otherwise that warp can turn the camera.
+        if self.mac is not None:
+            from macos_window import mouse_button
+            if not mouse_button(button, down=True):
+                raise NavigationError("鼠标动作输入失败。")
+            return
         flags = {0: 0x0002, 1: 0x0008, 2: 0x0020, 3: 0x0080, 4: 0x0080}[button]
         if not send_mouse(self.user32, flags, data=button-2 if button >= 3 else 0):
             raise NavigationError("鼠标动作输入失败。")
@@ -516,7 +599,12 @@ class ForegroundInput:
         if button not in self.buttons:
             raise NavigationError("鼠标按键尚未按下。")
         self.check()
-        if not self.controller.post_touch_up(button).wait().succeeded:
+        if self.mac is not None:
+            from macos_window import mouse_button
+            released = mouse_button(button, down=False)
+        else:
+            released = self.controller.post_touch_up(button).wait().succeeded
+        if not released:
             raise NavigationError("鼠标动作释放失败。")
         self.buttons.discard(button)
 
@@ -547,6 +635,8 @@ class BackgroundInput(ForegroundInput):
 
     def __init__(self, controller, stopped, ready=lambda: True, bindings=None):
         super().__init__(controller, stopped, ready=ready, bindings=bindings)
+        if self.mac is not None:
+            raise NavigationError("macOS 暂不支持后台模式，请在「切出窗口时」设置中选择暂停。")
         self._restore_keys = set()
         self._synced_generation = self.generation
         self.user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -1259,6 +1349,8 @@ def relative_camera(controller, dx: int, dy: int) -> bool:
         return False
     if controller.post_relative_move(dx, dy).wait().succeeded:
         return True
+    if adapter.mac is not None:
+        return False  # the macOS controller implements relative_move itself; no user32 fallback
     if active_session() is not None:
         adapter.check()
     if not adapter.foreground():

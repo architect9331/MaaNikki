@@ -995,27 +995,27 @@
       "template": "game/ui/areaabilityplan1button.png",
       "roi": [
         21,
-        115,
+        113,
         220,
-        30
+        37
       ]
     },
     "AreaAbilityPlan2Button": {
       "template": "game/ui/areaabilityplan2button.png",
       "roi": [
         21,
-        152,
+        150,
         220,
-        30
+        37
       ]
     },
     "AreaAbilityPlan3Button": {
       "template": "game/ui/areaabilityplan3button.png",
       "roi": [
         21,
-        189,
+        187,
         220,
-        30
+        37
       ]
     },
     "AreaAbilityPlanChangeButton": {

@@ -150,8 +150,8 @@ class SubtaskTests(unittest.TestCase):
             inputs.foreground.return_value = already_focused
             def activate(*args, **kwargs):
                 inputs.foreground.return_value = True
-                return SimpleNamespace(succeeded=True)
-            runtime.controller.post_key_up.return_value.wait.side_effect = activate
+                return True
+            inputs.focus_game.side_effect = activate
             ticks = [0.0]
             def sleep(seconds):
                 ticks[0] += seconds
@@ -159,9 +159,9 @@ class SubtaskTests(unittest.TestCase):
                     patch("daily.startup.time.sleep", side_effect=sleep):
                 focus_game(runtime, inputs)
             if already_focused:
-                runtime.controller.post_key_up.assert_not_called()
+                inputs.focus_game.assert_not_called()
             else:
-                runtime.controller.post_key_up.assert_called_once_with(18)
+                inputs.focus_game.assert_called_once_with()
             runtime.action.assert_not_called()
             self.assertLess(ticks[0], .5)
             inputs.check.assert_called_once()
@@ -174,7 +174,7 @@ class SubtaskTests(unittest.TestCase):
         runtime.action.assert_not_called()
         runtime.stopped = False
         inputs.foreground.return_value = False
-        runtime.controller.post_key_up.return_value.wait.return_value.succeeded = False
+        inputs.focus_game.return_value = False
         with self.assertRaises(NavigationError):
             focus_game(runtime, inputs)
         inputs.check.assert_not_called()

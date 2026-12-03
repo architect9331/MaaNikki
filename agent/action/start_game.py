@@ -155,6 +155,23 @@ _U32 = None
 _K32 = None
 
 
+# How long to wait on the entry page after a click hid its side menu before clicking again.
+ENTRY_LOAD_WAIT_SECONDS = 60.0
+
+
+def _entry_menu_visible(frame) -> bool:
+    """Whether the entry screen's right-side icon column (sound/settings/exit) is shown."""
+    if frame is None or frame.shape[0] < 340 or frame.shape[1] < 1245:
+        return True
+    import cv2
+    # Count only the near-white icon strokes. An edge-density test also fired
+    # on the shop-window entry scene's frames (Canny 10.8 with the column gone),
+    # so the click was repeated until the task gave up while the world loaded.
+    # Column shown: 4.5% white; hidden: 0.1-0.2% on both entry scenes seen.
+    gray = cv2.cvtColor(frame[30:340, 1165:1245], cv2.COLOR_BGR2GRAY)
+    return float((gray > 225).mean()) > .01
+
+
 def _startup_user32():
     global _U32
     if os.name != "nt":
@@ -474,6 +491,7 @@ class StartGameAction(CustomAction):
         auto_login_logged = False
         version_check_logged = False
         unknown_since = None
+        entry_hidden_since = None
         transition_grace_until = 0.0
         account_prompt_since = None
         account_prompt_hits = 0
@@ -574,6 +592,7 @@ class StartGameAction(CustomAction):
                     or st["version_check"]
                     or (kind == "login" and st["enter_box"])
                     or runtime.ui.asset("IconUILoading", image=nxt, threshold=.99)
+                    or (kind == "enter" and not _entry_menu_visible(nxt))
                 )
                 if not still_here and progressed:
                     unknown_since = None
@@ -769,6 +788,10 @@ class StartGameAction(CustomAction):
                 account_prompt_since = None
                 account_prompt_hits = 0
                 account_prompt_modal = False
+            if not enter or _entry_menu_visible(cur_frame):
+                entry_hidden_since = None
+            elif entry_hidden_since is None:
+                entry_hidden_since = time.monotonic()
             if startup_state is not None:
                 startup_state["loading_active"] = bool(
                     loading or updating or update or update_waiting
@@ -813,7 +836,18 @@ class StartGameAction(CustomAction):
                     runtime.log("已进入游戏主页。" if waiting_logged
                                 else "游戏已在主页，跳过启动流程，继续后续任务。")
                     return complete()
+            elif (enter and entered and not _entry_menu_visible(cur_frame)
+                    and time.monotonic() - entry_hidden_since < ENTRY_LOAD_WAIT_SECONDS):
+                # After a successful click the side menu fades out while the
+                # "点击进入游戏" caption lingers until the world loads; slower
+                # machines (macOS) keep it for several seconds. Wait, don't re-click,
+                # but only for so long: a dark entry scene or a lost click would
+                # otherwise wait out the whole startup timeout.
+                if not runtime.pause(.5):
+                    return incomplete()
+                continue
             elif enter:
+                entry_hidden_since = None
                 if entered >= 3:
                     return incomplete("点击进入游戏后仍停留在入口页面")
                 click_box_and_wait_exit(enter_box, "enter")

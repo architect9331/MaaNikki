@@ -38,7 +38,10 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 import time as wall_time
 
@@ -288,6 +291,27 @@ def _window_process_identity(hwnd: int) -> tuple[int, int] | None:
         return None
 
 
+def _macos_game_identity() -> tuple[int, int] | None:
+    """Return (pid, start time) of the macOS game process that has a window.
+
+    The agent restarts for every task, so 开启常驻能力 and a later 朝夕心愿 run in
+    different processes; this identity lets the state file carry over between them.
+    """
+    try:
+        import macos_window as mw
+        for pid in mw.running_pids():
+            if not mw.main_window_id(pid):
+                continue
+            started = subprocess.run(
+                ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                timeout=3, env={**os.environ, "LC_ALL": "C"}).stdout.strip()
+            created = int(wall_time.mktime(wall_time.strptime(started, "%a %b %d %H:%M:%S %Y")))
+            return pid, created
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 def _session_identity(runtime) -> tuple[str, int, int, str]:
     """Identify the connected live game process (falls back to controller UUID)."""
     hwnd = None
@@ -297,6 +321,8 @@ def _session_identity(runtime) -> tuple[str, int, int, str]:
         except Exception:
             hwnd = None
     proc = _window_process_identity(hwnd) if hwnd else None
+    if proc is None and sys.platform == "darwin":
+        proc = _macos_game_identity()
     uid = str(getattr(runtime, "_account_uid", None) or "")
     if proc is not None:
         pid, created = proc

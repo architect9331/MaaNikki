@@ -7,6 +7,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
+import sys
 
 import cv2
 import numpy as np
@@ -37,6 +38,8 @@ CARD_HEIGHT = 90
 ROW_PITCH_EXACT = 170.0 * 2.0 / 3.0
 GRID_TOP = 115
 GRID_BOTTOM_MARGIN = 80
+# Quantity badges within this many px of the grid bottom are covered by the list's fade.
+BADGE_FADE_MARGIN = 40
 
 _SHIFTS = [(dy, dx) for dy in (-2, -1, 0, 1, 2) for dx in (-2, -1, 0, 1, 2)]
 _NEIGHBOR_SHIFTS = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
@@ -725,6 +728,19 @@ def _scan_tab(
     scroll_y = 0
     first_row_y: int | None = None
     seen_slots: set[tuple[int, int]] = set()
+    # Bottom-row cells whose badge sat under the fade and still wait for a re-read.
+    fade_pending: set[tuple[int, int]] = set()
+
+    def finish():
+        # Cells still waiting when the list ends (e.g. a full last row already at the
+        # bottom) were never counted; report them instead of claiming a full scan.
+        unread = fade_pending - seen_slots
+        if unread:
+            stats["unknown"] += len(unread)
+            rt.log(f"背包数量未读出：第 {tab} 页底行 {len(unread)} 格被渐隐遮住，列表已到底。", detail=True)
+        fade_pending.clear()
+        _finalize_tab_stats(stats, deferred_slots)
+
     cat_by_norm = {
         normalize_name(meta.get("name", "")): str(mid)
         for mid, meta in (crafting_catalog.get("materials") or {}).items()
@@ -741,7 +757,7 @@ def _scan_tab(
             # No rows visible on initial top view -> genuine empty tab.
             if _page == 0 and target_slots is None:
                 stats["traversed"] = True
-                _finalize_tab_stats(stats, deferred_slots)
+                finish()
             break
         if first_row_y is None:
             first_row_y = row_ys[0]
@@ -750,7 +766,7 @@ def _scan_tab(
         if not occ_rows:
             if _page == 0 and target_slots is None:
                 stats["traversed"] = True
-                _finalize_tab_stats(stats, deferred_slots)
+                finish()
             break
         occ_anchors = [(cy, max(cols) + 1) for cy, cols in occ_rows]
 
@@ -760,7 +776,7 @@ def _scan_tab(
             capture_width=frame.shape[1],
             margin_px=8,
         )
-        pending_qty: list[tuple[int, int, str]] = []  # (cy, col, storage_key)
+        pending_qty: list[tuple[int, int, str, tuple[int, int]]] = []  # (cy, col, storage_key, slot_key)
         blocked_cy: int | None = None
         cur_panel = frame[80:280, 885:1245]
         max_visible_row = -1
@@ -825,24 +841,37 @@ def _scan_tab(
                         stats["clicked"] = max(0, stats["clicked"] - 1)
                         continue
                     if tb_id is None and cat_fallback is not None:
-                        pending_qty.append((cy, col, cat_fallback))
+                        pending_qty.append((cy, col, cat_fallback, slot_key))
                         continue
                 if tb_id is None:
                     stats["unknown"] += 1
+                    title = ""
+                    try:
+                        title = rt.text(RIGHT_TITLE_ROI) or ""
+                    except Exception:
+                        pass
+                    rt.log(f"背包未识别格子：第 {tab} 页 行 {slot_key[0]} 列 {slot_key[1]}（屏幕 y={cy}），"
+                           f"模板 {tmpl and tmpl.get('names')}，右侧标题「{title}」。", detail=True)
                     continue
                 meta = model.items.get(tb_id) or {}
                 storage_key = meta.get("catalog_id") or tb_id
-                pending_qty.append((cy, col, str(storage_key)))
+                pending_qty.append((cy, col, str(storage_key), slot_key))
 
         if pending_qty:
-            qty_map = batch_read_badge_qtys(rt, frame, [(cy, col) for cy, col, _ in pending_qty])
-            for cy, col, storage_key in pending_qty:
+            qty_map = batch_read_badge_qtys(rt, frame, [(cy, col) for cy, col, _, _ in pending_qty])
+            for cy, col, storage_key, slot_key in pending_qty:
                 qty = qty_map.get((cy, col))
                 if qty is not None:
                     counts[storage_key] = counts.get(storage_key, 0) + int(qty)
                     stats["items"] += 1
+                elif cy + 90 > grid_bottom - BADGE_FADE_MARGIN and not reached_list_end:
+                    # The lowest visible row sits under the list's bottom fade, which hides
+                    # the quantity badge. Re-read the row after the next scroll lifts it.
+                    seen_slots.discard(slot_key)
+                    fade_pending.add(slot_key)
                 else:
                     stats["unknown"] += 1
+                    rt.log(f"背包数量未读出：第 {tab} 页 屏幕 y={cy} 列 {col}，材料 {storage_key}。", detail=True)
 
         remaining_targets = (target_slots - seen_slots - deferred_slots) if target_slots is not None else set()
         if (
@@ -854,7 +883,7 @@ def _scan_tab(
                 stats["traversed"] = (at_bottom_stuck or reached_list_end) and blocked_cy is None
             else:
                 stats["traversed"] = not remaining_targets
-            _finalize_tab_stats(stats, deferred_slots)
+            finish()
             return counts, stats, deferred_slots
 
         if blocked_cy is not None and is_tall:
@@ -872,6 +901,16 @@ def _scan_tab(
                 step_dy = -960
         else:
             step_dy = -4200 if is_tall else -960
+        if sys.platform == "darwin" and not is_tall:
+            # macOS phased trackpad scrolls move inventory grids ~2 px per unit instead of
+            # ~0.21, so the Windows budgets above overshoot the overlap window by ~10x.
+            rate = px_per_unit if px_per_unit is not None else 2.0
+            want_px = 200.0
+            if target_slots is not None and remaining_targets and max_visible_row >= 0:
+                min_target_row = min(r for r, _ in remaining_targets)
+                if min_target_row > max_visible_row + 1:
+                    want_px = min(330.0, max(180.0, (min_target_row - max_visible_row - 1) * ROW_PITCH_EXACT))
+            step_dy = -max(40, min(200, round(want_px / rate)))
 
         moved = False
         for attempt_dy in (step_dy, step_dy // 2, step_dy // 4):
@@ -894,8 +933,10 @@ def _scan_tab(
                         moved = True
                         break
                     stats["traversed"] = True
-                    _finalize_tab_stats(stats, deferred_slots)
+                    finish()
                     return counts, stats, deferred_slots
+            rt.log(f"背包滚动：第 {tab} 页 dy={attempt_dy}，测得位移 {delta}，"
+                   f"累计 {scroll_y}{'（未变化）' if same else ''}。", detail=True)
             if delta is not None and delta > 0:
                 if attempt_dy != 0:
                     px_per_unit = max(0.08, min(2.0, delta / abs(attempt_dy)))

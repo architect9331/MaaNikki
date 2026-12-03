@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
 import { useAccountStateStore } from '@/stores/accountStateStore';
 import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
-import { buildDesktopWindowControllerConfig, getDesktopWindowFilters } from '@/utils/controller';
+import { buildDesktopWindowControllerConfig, findGameWindowController, getDesktopWindowFilters } from '@/utils/controller';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -124,7 +124,7 @@ async function run(signal: AbortSignal, mode: WardrobeReadMode) {
       throw new Error(`请等待当前任务结束后执行${spec.label}。`);
     }
     const pi = state.projectInterface;
-    const controller = pi?.controller.find((item) => item.type === 'Win32');
+    const controller = findGameWindowController(pi?.controller);
     const resource = pi?.resource[0];
     if (!pi || !controller || !resource) throw new Error('请先加载项目资源。');
     if (await maaService.isWorkstationLocked()) throw new Error(`请解锁桌面后执行${spec.label}。`);

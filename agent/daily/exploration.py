@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from pathlib import Path
+import sys
 import time
 
 import cv2
@@ -78,6 +79,10 @@ class Exploration(Runtime):
             ("MapChest", "chest"), ("MapBox", "box"),
         ) if parameters(self.context, "MaaNikki_Assist_" + key).get("value", False)}
         enabled["MapMask"] = bool(map_kinds)
+        if map_kinds and sys.platform == "darwin":
+            # The map overlay is a Windows layered window; there is no macOS version yet.
+            self.log("地图标记暂不支持 macOS，已跳过；其他辅助功能照常运行。")
+            enabled["MapMask"] = False
         if not any(enabled.values()):
             self.log("请至少开启一项辅助功能。")
             return False
@@ -85,8 +90,12 @@ class Exploration(Runtime):
         binding = self.game_keys.get("interact")
         bg_helpers = [key for key in AssistSchedule.BACKGROUND_HELPERS if enabled.get(key)]
         can_background = binding.kind == "key" and not guard.capture_requires_foreground
+        # macOS GlobalEvent keys go to the frontmost app, so there is no background helper.
+        can_background = can_background and guard.mac is None
         has_bg_helper = bool(bg_helpers) and can_background
-        self.log("辅助功能已启动：当前使用前台截图，切出游戏或最小化后暂停。"
+        self.log("辅助功能已启动：macOS 上仅在游戏前台运行，切出游戏后暂停，切回后继续。"
+                 if guard.mac is not None else
+                 "辅助功能已启动：当前使用前台截图，切出游戏或最小化后暂停。"
                  if guard.capture_requires_foreground else
                  ("辅助功能已启动：当前仅开启前台辅助功能（地图标记/钓鱼），切出游戏后自动暂停。"
                   if binding.kind == "key" and not bg_helpers else
@@ -104,8 +113,8 @@ class Exploration(Runtime):
                     and _resource_signature(self.ui) != initial_resources)
 
         def available():
-            return (not self.stopped and guard.user32.IsWindow(guard.hwnd)
-                    and not guard.user32.IsIconic(guard.hwnd)
+            return (not self.stopped and guard.window_alive()
+                    and not guard.minimized()
                     and (guard.foreground() or has_bg_helper))
 
         @measure("input.assist")
@@ -156,7 +165,7 @@ class Exploration(Runtime):
                 except GameWindowClosed:
                     raise
                 except Exception as error:
-                    if not guard.user32.IsWindow(guard.hwnd):
+                    if not guard.window_alive():
                         raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。") from error
                     self.log(f"地图标记启动失败（{type(error).__name__}）。")
                     enabled["MapMask"] = False
@@ -165,10 +174,10 @@ class Exploration(Runtime):
                     schedule = AssistSchedule(enabled, now=time.monotonic())
             while not self.stopped:
                 checkpoint()
-                if not guard.user32.IsWindow(guard.hwnd):
+                if not guard.window_alive():
                     raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
                 foreground = guard.foreground()
-                mode = ("minimized" if guard.user32.IsIconic(guard.hwnd) else
+                mode = ("minimized" if guard.minimized() else
                         "foreground" if foreground else
                         "background" if has_bg_helper
                         else "paused")
@@ -187,7 +196,8 @@ class Exploration(Runtime):
                          if binding.kind != "key" else
                          "当前仅开启前台辅助，切回游戏后继续")
                     )
-                    self.log({"foreground": "辅助功能在游戏前台运行，键盘交互使用 PostMessage。",
+                    self.log({"foreground": ("辅助功能在游戏前台运行，键盘交互使用系统按键事件。" if sys.platform == "darwin"
+                                             else "辅助功能在游戏前台运行，键盘交互使用 PostMessage。"),
                               "background": "辅助功能继续后台识别，交互键通过 PostMessage 发往游戏窗口。",
                               "minimized": "游戏已最小化，辅助功能暂停识别和输入。",
                               "paused": paused_detail}[mode],
@@ -248,7 +258,7 @@ class Exploration(Runtime):
                     except GameWindowClosed:
                         raise
                     except Exception as error:
-                        if not guard.user32.IsWindow(guard.hwnd):
+                        if not guard.window_alive():
                             raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。") from error
                         if resources_replaced(error):
                             raise ResourceReplaced from error
@@ -323,7 +333,7 @@ class Exploration(Runtime):
             # Closure can race a capture or PostMessage after its window check.
             # Recheck the bound HWND; focus loss and errors on a live window
             # retain their ordinary handling.
-            if not guard.user32.IsWindow(guard.hwnd):
+            if not guard.window_alive():
                 raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。") from error
             if resources_replaced(error):
                 raise ResourceReplaced from error

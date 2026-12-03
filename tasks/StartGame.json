@@ -4,8 +4,8 @@
       "name": "start_game",
       "label": "启动游戏",
       "group": ["launch_close"],
-      "description": "通过官方启动器启动游戏，处理更新和重启后进入主页。此任务优先执行，切出窗口时暂停，切回后继续。",
-      "controller": ["nikki_windows"],
+      "description": "通过官方启动器启动游戏（macOS 直接打开 App Store 版），处理更新和重启后进入主页。此任务优先执行，切出窗口时暂停，切回后继续。",
+      "controller": ["nikki_windows", "nikki_macos"],
       "exec": "./python/python.exe",
       "args": ["./agent/start_game.py"],
       "option": ["StartGameProgram", "StartGameTimeout"],
@@ -19,7 +19,7 @@
     "StartGameProgram": {
       "type": "input",
       "label": "官方启动器路径",
-      "description": "留空时自动查找启动器，也可选择安装目录中的 launcher.exe。",
+      "description": "仅 Windows：留空时自动查找启动器，也可选择安装目录中的 launcher.exe。macOS 直接打开 App Store 版，无需设置。",
       "inputs": [
         {"name": "path", "label": "官方启动器", "default": "", "input_type": "file"}
       ]

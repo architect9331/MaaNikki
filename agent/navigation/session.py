@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 from client_config import mxu_config, node_action_params
 from overlay_style import should_exclude_from_capture
@@ -62,7 +63,8 @@ def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: N
             hud_sink=hud,
             allow_background=allow_bg,
         )
-        if hwnd else None
+        # The route minimap overlay is a Win32 layered window; macOS runs without it.
+        if hwnd and sys.platform == "win32" else None
     )
     return Navigator(teleporter.locator, teleporter.inputs, runtime.capture,
         lambda: runtime.stopped, runtime.pause, event,

@@ -94,6 +94,8 @@ export interface Recording {
   pose: { x: number; y: number; heading: number | null } | null;
   samples: [number, number][];
   events: RecordingEvent[];
+  /** Mark keys the agent watches on this machine, as [key label, mark kind] pairs. */
+  hotkeys?: [string, string][];
 }
 
 export const ACTIONS = [

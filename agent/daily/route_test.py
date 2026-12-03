@@ -1,6 +1,7 @@
 """File-based navigation trials with optional home or bottle actions."""
 from __future__ import annotations
 
+from client_config import config_dir
 from file_io import write_json
 
 import ctypes
@@ -27,6 +28,7 @@ from navigation.telemetry import record_route_telemetry
 from navigation.teleport import Teleporter
 from navigation.vision import Locator
 from adventure_report import try_record_adventure_entry
+from client_config import config_dir
 
 
 def _route_teleport_targets(model) -> list[tuple[str, str, str]]:
@@ -57,7 +59,7 @@ NAVIGATION_ACTIONS = {"", "teleport", "wait"}
 # Actions a user route may run. Others need task-specific setup from their daily task.
 USER_ACTIONS = NAVIGATION_ACTIONS | {"collect", "insect", "fishing", "bottle", "macro", "key", "aoe_gather"}
 USER_MACROS = {"starsea_fall", "zhaoxi_attack"}
-TRIAL_FILE = ROOT / "config/route_trial.json"
+TRIAL_FILE = config_dir(ROOT) / "route_trial.json"
 TRIAL_PUBLISH_INTERVAL = 0.35
 
 
@@ -134,7 +136,7 @@ def read_test_document(resource: Path, settings: dict):
             path = ROOT / path
         if not path.is_file() and path.suffix.lower() == ".json":
             for candidate in (
-                ROOT / "config/routes" / path.name,
+                config_dir(ROOT) / "routes" / path.name,
                 resource / "routes/collections" / path.name,
                 resource / "routes/aoe" / path.name,
                 resource / "routes/gingerbread" / path.name,
@@ -154,7 +156,7 @@ def read_test_document(resource: Path, settings: dict):
         if not path.is_file():
             path = resource / "routes" / "gingerbread" / (name+".json")
         if not path.is_file():
-            path = ROOT / "config/routes" / (name+".json")
+            path = config_dir(ROOT) / "routes" / (name+".json")
     if path.suffix.lower() != ".json" or not path.is_file() or path.stat().st_size > 1024*1024:
         raise NavigationError("路线文件不存在、不是 JSON 或超过 1 MB。")
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -333,6 +335,8 @@ def navigation_route(model):
 
 class TestInputs(ForegroundInput):
     def focus_details(self):
+        if self.mac is not None:
+            return super().focus_details()
         hwnd = self.user32.GetForegroundWindow()
         text = ctypes.create_unicode_buffer(1024)
         if hwnd:
@@ -577,7 +581,7 @@ class RouteTest(Runtime):
                 raise NavigationError("路线合集中存在重复路线："+name)
             entry_file = entry.get("file", "")
             if not entry_file and not self.dev_only:
-                user_candidate = ROOT / "config/routes" / f"{name}.json"
+                user_candidate = config_dir(ROOT) / "routes" / f"{name}.json"
                 if user_candidate.is_file():
                     entry_file = str(user_candidate)
             child_settings = {"file": entry_file, "mode": mode} if entry_file else {"route": name, "mode": mode}

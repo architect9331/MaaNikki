@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import re
+import sys
 from typing import Any
 
 import cv2
@@ -354,6 +355,15 @@ def _park_point(rt) -> list[int]:
     return clamp_capture_park_point(hwnd, [640, 36], capture_size=cap_size)
 
 
+
+# The macOS controller scrolls about 6.4x farther per unit than Windows: the
+# renewal scanner steps -75 on macOS for Windows' -480 (one row each).
+MACOS_SCROLL_SCALE = 1 / 6.4 if sys.platform == "darwin" else 1.0
+
+
+def _platform_dy(dy: int) -> int:
+    return int(round(dy * MACOS_SCROLL_SCALE))
+
 class SketchScanner:
     """Scan the in-game 设计图 page to record unlocked & craftable sketches (Copy 1 & Copy 2)."""
 
@@ -436,7 +446,7 @@ class SketchScanner:
         if (
             not self.rt.action("TouchMove", target=SCROLL_POINT)
             or not self.rt.pause(0.08)
-            or not self.rt.action("Scroll", target=SCROLL_POINT, dx=0, dy=dy)
+            or not self.rt.action("Scroll", target=SCROLL_POINT, dx=0, dy=_platform_dy(dy))
             or not self.rt.pause(wait_s)
             or not self.rt.action("TouchMove", target=_park_point(self.rt))
             or not self.rt.pause(0.1)

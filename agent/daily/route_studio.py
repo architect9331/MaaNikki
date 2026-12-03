@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import ctypes
+import sys
 from datetime import datetime
 import json
 import math
@@ -24,9 +25,10 @@ from navigation.models import GameWindowClosed, NavigationError, maps
 from navigation.overlay import RouteMinimapOverlay, resolve_route_overlay_mode
 from navigation.vision import Locator, Pose
 from task_control import TaskStopped, active_session
+from client_config import config_dir
 
 
-RECORDING_FILE = ROOT / "config/route_recording.json"
+RECORDING_FILE = config_dir(ROOT) / "route_recording.json"
 MAX_SAMPLES = 20000
 # Sampling only has to outline the route; the editor simplifies it afterwards.
 SAMPLE_INTERVAL = .2
@@ -37,7 +39,20 @@ LOST_RESET_SECONDS = 1.5
 # Same distance the route teleport step uses to tell a transport from a short walk.
 TELEPORT_DISTANCE = 15
 VK_MOUSE = {0: 0x01, 1: 0x02, 2: 0x04, 3: 0x05, 4: 0x06}
-HOTKEYS = {0x75: "point", 0x76: "collect", 0x77: "wait", 0x78: "fishing", 0x79: "fall"}
+if sys.platform == "darwin":
+    # On a Mac keyboard F6-F10 need fn, F10 is mute without it, and the macOS game binds
+    # F1-F7 to outfit presets and F10 to co-op; use number-row keys the game leaves free.
+    HOTKEYS = {0x39: "point", 0x30: "collect", 0xBD: "wait", 0xBB: "fishing", 0xDB: "fall"}
+    HOTKEY_LABELS = ("9", "0", "-", "=", "[")
+    # The game ignores these keys, so macOS plays its own alert at the press; play the
+    # confirmation a moment later so it is not drowned out.
+    MARK_SOUND = "Glass"
+    MARK_SOUND_DELAY = 0.35
+else:
+    HOTKEYS = {0x75: "point", 0x76: "collect", 0x77: "wait", 0x78: "fishing", 0x79: "fall"}
+    HOTKEY_LABELS = ("F6", "F7", "F8", "F9", "F10")
+    MARK_SOUND = ""
+    MARK_SOUND_DELAY = 0.0
 # Game actions replayed as key points, with how long each was held. Movement,
 # jump and dive stay with the walk itself; a later name sharing a physical key
 # with an earlier one is the same input and is not watched twice.
@@ -54,9 +69,14 @@ class KeyWatcher(threading.Thread):
     def __init__(self, inputs, watched):
         super().__init__(daemon=True)
         self.inputs, self.watched = inputs, watched
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
-        self.user32.GetAsyncKeyState.restype = ctypes.c_short
+        if sys.platform == "darwin":
+            import macos_window
+            self.pressed = macos_window.key_pressed
+        else:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            user32.GetAsyncKeyState.restype = ctypes.c_short
+            self.pressed = lambda code: bool(user32.GetAsyncKeyState(code) & 0x8000)
         self.finished = threading.Event()
         self.lock = threading.Lock()
         self.events = []
@@ -68,7 +88,7 @@ class KeyWatcher(threading.Thread):
             focused = self.inputs.foreground()
             now = wall_time.monotonic()
             for code, kind in self.watched.items():
-                down = focused and bool(self.user32.GetAsyncKeyState(code) & 0x8000)
+                down = focused and self.pressed(code)
                 if down and code not in held:
                     held[code] = now
                     # Game keys are kept on release, once their hold time is known.
@@ -89,6 +109,10 @@ class KeyWatcher(threading.Thread):
     def confirm(kind):
         # Marks are pressed with the game in front, where the editor is not visible.
         if kind in HOTKEYS.values():
+            if sys.platform == "darwin":
+                import macos_window
+                threading.Timer(MARK_SOUND_DELAY, macos_window.beep, (MARK_SOUND,)).start()
+                return
             import winsound
             winsound.Beep(1046, 70)
 
@@ -97,6 +121,11 @@ class KeyWatcher(threading.Thread):
             events, self.events = self.events, []
         return events
 
+
+# Recording start after a big-map fix: the minimap score that confirms the
+# player's position, and how long to keep trying before using the map center.
+START_MIN_SCORE = 0.6
+START_CONFIRM_SECONDS = 3.0
 
 def virtual_key(binding):
     return VK_MOUSE.get(binding.code) if binding.kind == "mouse" else binding.code
@@ -119,6 +148,10 @@ def _load_map_checkpoints(map_id: str) -> list[dict]:
 
 def _beep_confirm(freq=1318, duration=90):
     try:
+        if sys.platform == "darwin":
+            import macos_window
+            macos_window.beep("Glass")
+            return
         import winsound
         winsound.Beep(freq, duration)
     except Exception:
@@ -135,7 +168,8 @@ class RouteRecorder(Runtime):
             return False
         self.document = {"schema_version": 1, "map": spec.id, "state": "starting", "message": "",
                          "started_at": datetime.now().astimezone().isoformat(),
-                         "pose": None, "samples": [], "events": []}
+                         "pose": None, "samples": [], "events": [],
+                         "hotkeys": [[label, kind] for label, kind in zip(HOTKEY_LABELS, HOTKEYS.values())]}
         self.published_at = 0
         self.publish(force=True)
         session = active_session()
@@ -166,7 +200,8 @@ class RouteRecorder(Runtime):
                     hud_sink=hud,
                     allow_background=bool(session is not None and session._background_mode()),
                 )
-                if getattr(inputs, "hwnd", 0) else None
+                # The route minimap overlay is a Win32 layered window; macOS records without it.
+                if getattr(inputs, "hwnd", 0) and sys.platform == "win32" else None
             )
             watched = {virtual_key(self.game_keys.get("jump")): "jump",
                        virtual_key(self.game_keys.get("interact")): "interact", **HOTKEYS}
@@ -270,6 +305,7 @@ class RouteRecorder(Runtime):
         return_hint = "Esc" if map_key == "Esc" else f"{map_key} 或 Esc"
         last, lost_since, gap = None, None, True
         calibrated_seed = None
+        start_wait_since = None
         prev_bigmap_center = None
         prev_tp_match = None
         self.log(f"开始录制 {locator.spec.title} 路线，直接在游戏里走一遍即可。", detail=True)
@@ -291,6 +327,7 @@ class RouteRecorder(Runtime):
             if not is_main:
                 gap = True
                 prev_tp_match = None
+                start_wait_since = None
                 found_map = self.recognize("MaaNikki_Navigation_MapFeature", image=frame)
                 if found_map and found_map.hit:
                     if overlay and calibrated_seed is None:
@@ -353,14 +390,32 @@ class RouteRecorder(Runtime):
             if not samples:
                 if calibrated_seed is not None:
                     bx, by = calibrated_seed
-                    pose = locator.locate(frame, hint=calibrated_seed, search_radius=75, reset_continuity=True)
-                    if not pose.position_reliable or math.hypot(pose.x - bx, pose.y - by) > 60:
+                    # The big map need not be centered on the player (it can open on the
+                    # last teleport point), so its center is only a hint: the start must
+                    # come from a strong minimap match. Weak look-alikes score ~0.2-0.4.
+                    pose = locator.locate(frame, hint=calibrated_seed, search_radius=135,
+                                          commit=False, reset_continuity=True)
+                    start_source = "minimap"
+                    if not (pose.position_reliable and pose.score >= START_MIN_SCORE):
                         cand = minimap_matcher.locate_local(minimap_matcher.sample(frame), calibrated_seed, radius=48, floor=0.45)
-                        if cand is not None and math.hypot(cand[0] - bx, cand[1] - by) <= 42:
+                        if cand is not None and cand[2] >= START_MIN_SCORE:
                             pose = Pose(cand[0], cand[1], cand[2], cand[3], pose.heading, pose.heading_confidence, True)
+                            start_source = "minimap_local"
+                        elif start_wait_since is None or wall_time.monotonic() - start_wait_since < START_CONFIRM_SECONDS:
+                            # Frames right after the map closes are often still fading in.
+                            start_wait_since = start_wait_since or wall_time.monotonic()
+                            self.status("calibrating", "正在用小地图确认起点，请稍候…")
+                            self.pause(.15)
+                            continue
                         else:
                             pose = Pose(bx, by, 0.8, 0.05, pose.heading, pose.heading_confidence, True)
-                        locator.accept(pose)
+                            start_source = "bigmap_seed"
+                    locator.accept(pose)
+                    start_wait_since = None
+                    self.log(f"录制起点来源：{start_source}，大地图 ({bx:.1f}, {by:.1f})，"
+                             f"起点 ({pose.x:.1f}, {pose.y:.1f})，score {pose.score:.3f}", detail=True)
+                    if start_source == "bigmap_seed":
+                        self.log("小地图未能确认起点，暂用大地图中心；若起点不准，请删除第 1 点或重新定位。")
                     # Ignore keys pressed while closing the big map.
                     pressed = []
                 elif configured_tp and not require_bigmap:
@@ -372,7 +427,8 @@ class RouteRecorder(Runtime):
                         pose = tp_pose
                         calibrated_seed = (round(pose.x, 2), round(pose.y, 2))
                         tp_name = (matched_tp or {}).get("name") or "流转之柱"
-                        self.log(f"已确认起点传送点：{tp_name}", detail=True)
+                        self.log(f"已确认起点传送点：{tp_name}，起点 ({pose.x:.1f}, {pose.y:.1f})，"
+                                 f"score {pose.score:.3f}", detail=True)
                     else:
                         tp_title = configured_tp.get("name") or "流转之柱"
                         msg = f"未检测到起点「{tp_title}」，请先传送或按 {map_key} 打开大地图定位起点。"

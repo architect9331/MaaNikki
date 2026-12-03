@@ -5,7 +5,7 @@ import { discardRecording, stopRouteSession, useRouteStudioStore } from '@/servi
 import type { Checkpoint, RouteDocument } from '@/services/routeDocument';
 import { useAppStore } from '@/stores/appStore';
 import type { MapInfo } from './RouteMapCanvas';
-import { HOTKEY_LEGEND, formatGameKeyLabel, recordingStateText } from './routeEditorShared';
+import { formatGameKeyLabel, hotkeyLegend, recordingStateText } from './routeEditorShared';
 
 const card = 'rounded-2xl border border-border bg-bg-secondary/95 shadow-lg backdrop-blur';
 
@@ -56,7 +56,7 @@ export function RouteSessionBar({
       </div>
       <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2 text-xs text-text-secondary">
         <span className="text-text-muted">跳跃、交互、攻击（含朝向）、摇铃和能力键自动记录</span>
-        {HOTKEY_LEGEND.map(([key, label]) => <span key={key}><kbd className="rounded border border-border bg-bg-primary px-1 text-[11px]">{key}</kbd> {label}</span>)}
+        {hotkeyLegend(recording?.hotkeys).map(([key, label]) => <span key={key}><kbd className="rounded border border-border bg-bg-primary px-1 text-[11px]">{key}</kbd> {label}</span>)}
       </p>
     </div>;
   }

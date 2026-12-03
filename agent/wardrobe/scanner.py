@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timezone
 import re
+import sys
 from types import SimpleNamespace
 
 import cv2
@@ -31,6 +32,10 @@ FILTER_CONFIRM = [734, 511]
 FILTER_ACQUIRE_ROI = [300, 200, 680, 280]
 CLOTHES_TAB = [80, 148]
 TAB_X = 203
+# Nudge for the sub-category rail. The macOS controller's trackpad-style scroll
+# moves this rail ~1.7-2 px per unit, so 360 would sweep the whole rail; 40 moves
+# about one tab.
+TAB_NUDGE_DY = 40 if sys.platform == "darwin" else 360
 PEAR_PAL_PREV_PAGE = [55, 345]
 PEAR_PAL_NEXT_PAGE = [711, 345]
 
@@ -585,6 +590,12 @@ class WardrobeScanner(InventoryScanner):
         if self._tall_mode:
             steps = (14400, 9600, 4800, 1920)
             min_step = 1920
+        elif sys.platform == "darwin":
+            # The macOS controller's trackpad-style scroll moves this list ~2.1 px per
+            # unit, so even 480 would overshoot two screens; these move ~85-320 px.
+            last_top = max((b[1] for b in self.cards(before)), default=0)
+            steps = (150, 110, 75, 40) if last_top >= 472 else (110, 75, 40)
+            min_step = 40
         else:
             last_top = max((b[1] for b in self.cards(before)), default=0)
             steps = (1920, 1440, 960, 480) if last_top >= 472 else (1440, 960, 480)
@@ -1104,7 +1115,7 @@ class WardrobeScanner(InventoryScanner):
                 elif pred_y > y_max:
                     if stalled >= 2:
                         self.scroll_tabs(-12000, target=[TAB_X, 110])
-                    self.scroll_tabs(-360, target=[TAB_X, mid_y])
+                    self.scroll_tabs(-TAB_NUDGE_DY, target=[TAB_X, mid_y])
                     if stalled >= 2:
                         probe_y = min(y_max - 6, max(first_slot_y, round(anchor_y + (stalled - 1) * 42)))
                     else:
@@ -1120,7 +1131,7 @@ class WardrobeScanner(InventoryScanner):
                 else:
                     if stalled >= 2:
                         self.scroll_tabs(-12000, target=[TAB_X, 110])
-                    self.scroll_tabs(360, target=[TAB_X, mid_y])
+                    self.scroll_tabs(TAB_NUDGE_DY, target=[TAB_X, mid_y])
                     probe_y = max(first_slot_y, min(y_max - 12, round(pred_y + pitch)))
                     frame, clicked_y = self.click_tab_y(probe_y)
                     actual, _ = self.category(frame)

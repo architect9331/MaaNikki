@@ -1009,13 +1009,40 @@ def prepare_game(timeout, record, options=None):
     raise RuntimeError("启动等待时间已用完，请检查游戏更新或登录提示。")
 
 
+def _main_macos(record):
+    """Launch the App Store game; the pretask entry finishes logging in after connecting."""
+    from start_game_macos import start
+    try:
+        save_record(record)
+        options = json.loads(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].strip() else {}
+        raw_timeout = ((options if isinstance(options, dict) else {}).get("StartGameTimeout") or {}).get("seconds")
+        timeout = 900 if raw_timeout in (None, "") else int(raw_timeout)
+        if not 30 <= timeout <= 900:
+            raise ValueError("启动等待上限应在30至900秒之间。")
+        start(timeout, record, save_record)
+        return 0
+    except (OSError, ValueError, TypeError, RuntimeError) as error:
+        record.update(success=False, reason=str(error))
+        print(record["reason"], file=sys.stderr, flush=True)
+        try:
+            from message_log import write_message
+            write_message(record["reason"], record["reason"])
+        except Exception:
+            pass
+        return 1
+    finally:
+        save_record(record)
+
+
 def main():
     record = {"stage": "launch", "success": False}
     code = 1
     fault_log = None
     try:
+        if sys.platform == "darwin":
+            return _main_macos(record)
         if os.name != "nt":
-            raise RuntimeError("启动游戏任务仅支持 Windows。")
+            raise RuntimeError("启动游戏任务仅支持 Windows 和 macOS。")
         save_record(record)
         import faulthandler
         fault_log = REPORT.with_suffix(".fault.log").open("w", encoding="utf-8")

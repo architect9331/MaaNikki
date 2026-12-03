@@ -35,6 +35,7 @@ from overlay_style import (
     sync_overlay_zorder,
 )
 from vision import read_image
+from client_config import config_dir
 
 
 NAV_ROOT = Path(__file__).resolve().parents[2] / "resource/navigation"
@@ -1499,7 +1500,7 @@ class MinimapHudSurface:
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-MXU_CONFIG_FILE = ROOT_DIR / "config/mxu-MaaNikki.json"
+MXU_CONFIG_FILE = config_dir(ROOT_DIR) / "mxu-MaaNikki.json"
 _CASE_TO_MODE = {
     "Full": "full",
     "MinimapOnly": "minimap",

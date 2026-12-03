@@ -12,6 +12,7 @@ from uuid import uuid4
 from account_state import game_day, read_json
 from data_paths import data_path
 from file_io import write_json
+from client_config import config_dir
 
 MAX_DAYS = 400
 MAX_ENTRIES_PER_DAY = 200
@@ -52,7 +53,7 @@ def resolve_report_owner(root: Path, rt=None, uid: str | None = None) -> tuple[s
             pass
     if resolved is None:
         try:
-            index = read_json(Path(root) / "config/accounts/index.json")
+            index = read_json(config_dir(root) / "accounts/index.json")
             active = index.get("active_game_account") if isinstance(index, dict) else None
             if isinstance(active, str) and active.startswith("CN:"):
                 resolved = _valid_uid(active[3:])
@@ -64,7 +65,7 @@ def resolve_report_owner(root: Path, rt=None, uid: str | None = None) -> tuple[s
 
 
 def report_path(root: Path, account_key: str) -> Path:
-    base = Path(root) / "config/adventure_reports"
+    base = config_dir(root) / "adventure_reports"
     if account_key.startswith("CN:"):
         return base / "CN" / f"{account_key[3:]}.json"
     return base / "default.json"
@@ -72,7 +73,7 @@ def report_path(root: Path, account_key: str) -> Path:
 
 @contextmanager
 def _report_lock(root: Path):
-    path = Path(root) / "config/adventure_reports/store.lock"
+    path = config_dir(root) / "adventure_reports/store.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
         handle.seek(0, 2)

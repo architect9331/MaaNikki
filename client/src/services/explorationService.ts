@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
 import { EXPLORATION_INSTANCE_ID as instanceId, explorationFeatures } from '@/types/exploration';
 import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
-import { buildDesktopWindowControllerConfig, getDesktopWindowFilters } from '@/utils/controller';
+import { buildDesktopWindowControllerConfig, findGameWindowController, getDesktopWindowFilters } from '@/utils/controller';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -110,9 +110,9 @@ async function reconcile() {
   check();
   if (!Object.values(state.explorationSettings).some(Boolean)) throw new Error('请先在辅助功能设置中开启一项功能。');
   const pi = state.projectInterface;
-  const controller = pi?.controller.find((item) => item.type === 'Win32');
+  const controller = findGameWindowController(pi?.controller);
   const resource = pi?.resource[0];
-  if (!pi || !controller || !resource) throw new Error('辅助功能需要 Windows 游戏窗口和已加载的项目资源。');
+  if (!pi || !controller || !resource) throw new Error('辅助功能需要游戏窗口控制器和已加载的项目资源。');
   if (!state.maaInitialized) await maaService.init();
   check();
   // This runs every second while waiting, so nothing visible or costly happens before a window exists.

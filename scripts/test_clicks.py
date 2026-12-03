@@ -249,6 +249,8 @@ class ClickTests(unittest.TestCase):
             state["time"] += .1
             return state["time"]
         rt.controller.post_key_up = Mock(side_effect=activate)
+        # Same as ForegroundInput.focus_game on Windows.
+        inputs.focus_game.side_effect = lambda: rt.controller.post_key_up(18).wait().succeeded
         with patch("daily.startup.time.monotonic", side_effect=tick), \
                 patch("daily.startup.time.sleep"):
             focus_game(rt, inputs)

@@ -25,7 +25,17 @@ export function pointLabel(point: RoutePoint) {
   return `${label} · ${key}${h}${hold >= 0.5 ? ` 长按 ${hold} 秒` : ''}${times > 1 ? ` ×${times}` : ''}`;
 }
 
-export const HOTKEY_LEGEND = [['F6', '关键点'], ['F7', '采集'], ['F8', '等待'], ['F9', '钓鱼'], ['F10', '下落攻击']] as const;
+const HOTKEY_LEGEND = [['F6', '关键点'], ['F7', '采集'], ['F8', '等待'], ['F9', '钓鱼'], ['F10', '下落攻击']] as const;
+
+const HOTKEY_MARK_LABELS: Record<string, string> = {
+  point: '关键点', collect: '采集', wait: '等待', fishing: '钓鱼', fall: '下落攻击',
+};
+
+/** Mark keys for the running recording: the agent reports them (macOS uses other keys), else the Windows set. */
+export function hotkeyLegend(hotkeys?: [string, string][]): readonly (readonly [string, string])[] {
+  if (!hotkeys?.length) return HOTKEY_LEGEND;
+  return hotkeys.map(([key, kind]) => [key, HOTKEY_MARK_LABELS[kind] ?? kind] as const);
+}
 
 /** Editor shortcuts, shown in the help popover. */
 export const EDITOR_SHORTCUTS = [

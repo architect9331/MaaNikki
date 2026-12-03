@@ -1,4 +1,6 @@
 pub mod commands;
+#[cfg(target_os = "macos")]
+pub mod macos_window_controller;
 pub mod mouse_guard;
 mod mxu_actions;
 pub mod screenshot_service;
@@ -264,6 +266,7 @@ pub fn run() {
             commands::task_stats::get_task_statistics,
             commands::user_routes::list_routes,
             commands::user_routes::save_user_route,
+            commands::user_routes::read_user_route,
             commands::user_routes::delete_user_route,
             commands::user_routes::generate_gingerbread_routes,
             commands::user_routes::poll_cursor_lock_delta,

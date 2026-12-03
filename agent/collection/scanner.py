@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 import math
 import re
+import sys
 import time
 
 import cv2
@@ -17,6 +18,20 @@ from .details import COLOR_OCR_THRESHOLD, HEADER, VerifiedVariants, tooltip_fact
 from .policy import reconcile_exclusions
 from .scroll_color import distinguish
 from .scroll_joint import translation as joint_translation
+
+# macOS phased trackpad scrolls move the blessing grid ~2.1 px per unit (120 → 256 px),
+# so the Windows wheel budgets (1440/1800 ≈ 250-320 px there) jump far past the
+# 343 px matching window. Keep each page step near 300 px on macOS.
+MAC_SCROLL_STEP = 140
+# Small retry step after an overshoot: 120 on Windows (~20 px). On macOS 120 is ~86%
+# of the page step above, so it would not be a small step at all.
+MIN_SCROLL_STEP = 20 if sys.platform == "darwin" else 120
+
+
+def platform_scroll_layout(layout):
+    if sys.platform == "darwin":
+        layout["scroll_step"] = MAC_SCROLL_STEP
+    return layout
 
 
 LEVEL = r"(?:等级|[Ll][Vv]|级)[\s.．·:：]*(10|[0-9])(?=\D|$)"
@@ -75,7 +90,7 @@ class IncompleteObservation(RuntimeError):
 class InventoryScanner:
     def __init__(self, runtime, catalog, folder):
         self.rt, self.catalog, self.folder = runtime, catalog, folder
-        self.layout = parameters(runtime.context, "MaaNikki_Blessing_Layout")
+        self.layout = platform_scroll_layout(parameters(runtime.context, "MaaNikki_Blessing_Layout"))
         self.tooltip_initial_wait = float(self.layout.get("tooltip_initial_wait", .14))
         if not math.isfinite(self.tooltip_initial_wait) or not 0 <= self.tooltip_initial_wait <= 1:
             raise ValueError("悬停初始等待必须在 0～1 秒内")
@@ -371,7 +386,7 @@ class InventoryScanner:
                 and self.rt.action("TouchMove", target=[420, 32]) and self.rt.pause(.25))
 
     def scroll_amounts(self):
-        return tuple(dict.fromkeys((self.layout["scroll_step"], 120)))
+        return tuple(dict.fromkeys((self.layout["scroll_step"], MIN_SCROLL_STEP)))
 
     def record_scroll(self, before, after, amount, delta, phase):
         events = self.snapshot["scan"]["scrolls"]

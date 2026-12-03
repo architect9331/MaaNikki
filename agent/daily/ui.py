@@ -1,6 +1,8 @@
 """Shared screenshot-driven page, search and reward operations."""
 from __future__ import annotations
 
+import sys
+
 from file_io import write_json
 
 from functools import lru_cache
@@ -37,6 +39,9 @@ _RE_SAFE_AREA_BODY = re.compile(r"是否返回安全[区區]域")
 DISCONNECT_NOTICE_ROI = [360, 220, 560, 300]
 _RE_DISCONNECT_NOTICE_BODY = re.compile(r"返回登[录錄]界面|尝试重新进入游[戏戲]")
 _RE_UPDATE_RESTART_BODY = re.compile(r"更新完成.*(?:请|請)重[启啟啓]|(?:请|請)重[启啟啓]游[戏戲]")
+# stable() needs four similar frames. A macOS capture takes ~0.5s, so the short
+# remainder of a wait_page deadline cannot hold four of them there.
+STABLE_MIN_SECONDS = 2.5 if sys.platform == "darwin" else .6
 BLESSING_OVERFLOW_MODAL_ROI = [360, 195, 560, 315]
 _RE_BLESSING_OVERFLOW_TITLE = re.compile(r"祝福[闪閃]光[数數]量溢出")
 _RE_BLESSING_OVERFLOW_BODY = re.compile(r"祝福[闪閃]光[数數]量已超[过過]容量上限")
@@ -644,6 +649,19 @@ class GameUI:
             self.last_pickup_diagnostics["method"] = "pickup_text"
         return found
 
+    @staticmethod
+    def next_page_amount(roi, windows_amount=-600):
+        """Wheel amount for one downward page in a list search.
+
+        On Windows a 600-unit wheel step moves these lists roughly half a view.
+        macOS phased trackpad scrolls move ~2 px per unit, so the same amount
+        jumps several views and skips entries; size the step to ~60% of the
+        visible list height instead.
+        """
+        if sys.platform != "darwin":
+            return windows_amount
+        return -max(40, min(abs(windows_amount), round(roi[3] * 0.6 / 2.1)))
+
     def scroll(self, roi, amount, *, paged=False):
         x, y, w, h = roi
         # post_scroll(dx, dy) uses a default target of (0, 0) and moves
@@ -656,8 +674,16 @@ class GameUI:
             amount = 120 if amount > 0 else -120 if amount < 0 else 0
         if not (self.rt.action("TouchMove", target=target) and self.rt.pause(.3 if paged else .15)):
             return False
-        return (self.rt.action("Scroll", target=target, dx=0, dy=amount)
-                and self.rt.pause(.6 if paged else .2))
+        if not (self.rt.action("Scroll", target=target, dx=0, dy=amount)
+                and self.rt.pause(.6 if paged else .2)):
+            return False
+        if sys.platform == "darwin":
+            # The macOS cursor stays where the wheel event landed, and the
+            # hovered list row turns cream, which breaks white-glyph matching
+            # (e.g. the fishing icon in the ability list). Park it before the
+            # caller captures the scrolled list.
+            return self.unhover() and self.rt.pause(.15)
+        return True
 
     def menu(self):
         if self.page_matches("MaaNikki_MenuReady") and self.wait_page("MaaNikki_MenuReady"):
@@ -1262,7 +1288,7 @@ class GameUI:
                 reset = True
                 scroll_steps += 1
                 continue
-            if not self.scroll(scroll_roi, -600, paged=paged):
+            if not self.scroll(scroll_roi, self.next_page_amount(scroll_roi), paged=paged):
                 return False
             self.rt.check_focus()
             next_gen = self.rt._focus_generation
@@ -1388,7 +1414,7 @@ class GameUI:
                 confirmations += 1
                 if confirmations >= 2:
                     if stable:
-                        remaining = max(.6, deadline-time.monotonic())
+                        remaining = max(STABLE_MIN_SECONDS, deadline-time.monotonic())
                         if not self.stable(.98, seconds=remaining, roi=roi):
                             return False
                         if self.rt.stopped:

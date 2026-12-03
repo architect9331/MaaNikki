@@ -9,11 +9,8 @@ import threading
 import time
 
 from message_log import write_message
-from overlay_style import Win32WakeEvent, resolve_overlay_theme
+from overlay_style import PROC, Win32WakeEvent, resolve_overlay_theme
 from .surface import LayeredSurface, bind, checked, split_exploration_hint
-
-
-PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 
 
 class WindowClass(ctypes.Structure):

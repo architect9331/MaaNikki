@@ -21,6 +21,17 @@ export function isDesktopWindowControllerType(
 }
 
 /**
+ * 当前平台的游戏窗口控制器（Windows 为 Win32，macOS 为 MacOS）。
+ * interfaceLoader 已按平台过滤掉不适用的控制器，因此取第一个匹配项即可。
+ */
+export function findGameWindowController(
+  controllers: ControllerItem[] | undefined,
+): ControllerItem | undefined {
+  return controllers?.find((item) => item.type === 'Win32')
+    ?? controllers?.find((item) => item.type === 'MacOS');
+}
+
+/**
  * 返回 MaaToolkit 窗口发现所需的筛选条件。
  * PI V2 的 macOS 控制器只有 title_regex，不支持 Win32 的 class_regex。
  */

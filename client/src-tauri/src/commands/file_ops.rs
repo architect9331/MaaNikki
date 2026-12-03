@@ -531,6 +531,17 @@ pub fn resolve_local_file_path(filename: &str) -> Result<PathBuf, String> {
     if let Some(overlay) = super::data_update::resolve_overlay_file(filename) {
         return Ok(overlay);
     }
+    // macOS keeps user config outside the read-only app bundle; the agent writes
+    // its result files there too (MAANIKKI_CONFIG_DIR).
+    #[cfg(target_os = "macos")]
+    if let Some(rest) = filename.replace('\\', "/").strip_prefix("config/") {
+        let config_dir = get_app_data_dir()?.join("config");
+        let file_path = normalize_path(&config_dir.join(rest).to_string_lossy());
+        if !file_path.starts_with(&config_dir) {
+            return Err(format!("非法文件路径: {}", filename));
+        }
+        return Ok(file_path);
+    }
     let exe_dir = get_exe_directory()?;
     let file_path = normalize_path(&exe_dir.join(filename).to_string_lossy());
     // 防止路径穿越，确保仍在 exe 目录下

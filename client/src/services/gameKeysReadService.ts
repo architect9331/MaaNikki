@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
 import { normalizeAgentConfigs, type InputOption, type SelectedTask } from '@/types/interface';
-import { buildDesktopWindowControllerConfig, getDesktopWindowFilters } from '@/utils/controller';
+import { buildDesktopWindowControllerConfig, findGameWindowController, getDesktopWindowFilters } from '@/utils/controller';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -157,7 +157,7 @@ async function run(signal: AbortSignal) {
     const busy = '请等待当前任务结束后再读取游戏键位。';
     if (wardrobeBusy() || fishingBusy() || dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) throw new Error(busy);
     const pi = state.projectInterface;
-    const controller = pi?.controller.find((item) => item.type === 'Win32');
+    const controller = findGameWindowController(pi?.controller);
     const resource = pi?.resource[0];
     if (!pi || !controller || !resource) throw new Error('请先加载项目资源。');
     if (await maaService.isWorkstationLocked()) throw new Error('请解锁桌面后再读取游戏键位。');
