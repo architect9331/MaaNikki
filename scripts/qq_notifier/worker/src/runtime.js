@@ -19,6 +19,10 @@ import {
 
 const seconds = () => Math.floor(Date.now() / 1000);
 const fatalGroupCodes = new Set([40034101, 40034105, 40054003, 40054002]);
+const DEFAULT_CONTEXT_LIMIT = 14;
+const MIN_CONTEXT_LIMIT = 5;
+const MAX_CONTEXT_LIMIT = 100;
+const MAX_CONTEXT_CHARS = 12000;
 const REDEEM_TTL_SEC = 1800;
 const MEM_REDEEM_TTL_SEC = 300;
 const REDEEM_CACHE_URL = 'https://qqbot.maanikki.cn/__cache/v1/redeem-codes';
@@ -311,10 +315,19 @@ function extractMessageInfo(event, isExplicitAt, strictAtMention = false) {
 async function recordGroupMessage(env, group, msgId, info, isBot = 0) {
   const now = seconds();
   let quoteText = '';
+  let quoteImageUrls = [];
   if (info.refMsgIdx) {
-    const quoted = await env.DB.prepare('SELECT sender_name, content FROM group_messages WHERE group_id=? AND msg_idx=? ORDER BY id DESC LIMIT 1')
+    const quoted = await env.DB.prepare('SELECT sender_name, content, image_urls FROM group_messages WHERE group_id=? AND msg_idx=? ORDER BY id DESC LIMIT 1')
       .bind(group, info.refMsgIdx).first().catch(() => null);
-    if (quoted) quoteText = `${quoted.sender_name || '群友'}: ${String(quoted.content || '').slice(0, 120)}`;
+    if (quoted) {
+      quoteText = `${quoted.sender_name || '群友'}: ${String(quoted.content || '').slice(0, 160)}`;
+      if (quoted.image_urls) {
+        try {
+          const parsed = JSON.parse(quoted.image_urls);
+          if (Array.isArray(parsed)) quoteImageUrls = parsed.filter(u => typeof u === 'string' && u).slice(0, 2);
+        } catch {}
+      }
+    }
   }
   await env.DB.prepare(`INSERT INTO group_messages(group_id,msg_id,msg_idx,sender_id,sender_name,role,is_bot,mentioned,content,quote_text,image_urls,created)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
@@ -331,7 +344,13 @@ async function recordGroupMessage(env, group, msgId, info, isBot = 0) {
     info.imageUrls?.length ? JSON.stringify(info.imageUrls) : null,
     now,
   ).run().catch(() => {});
-  return quoteText;
+  return { quoteText, quoteImageUrls };
+}
+
+function clampContextLimit(value, fallback = DEFAULT_CONTEXT_LIMIT) {
+  const n = Number.parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(MAX_CONTEXT_LIMIT, Math.max(MIN_CONTEXT_LIMIT, n));
 }
 
 async function getAssistantState(env, group) {
@@ -344,7 +363,50 @@ async function getAssistantState(env, group) {
     last_reply_at: 0,
     last_reply_sender: '',
     auto_reply_times: '[]',
+    context_limit: DEFAULT_CONTEXT_LIMIT,
   };
+}
+
+function parseContextRequest(text, defaultLimit = DEFAULT_CONTEXT_LIMIT) {
+  const t = String(text ?? '').trim();
+  const baseLimit = clampContextLimit(defaultLimit, DEFAULT_CONTEXT_LIMIT);
+  const now = seconds();
+  if (!t) return { limit: baseLimit, sinceSec: 0, explicit: false, label: `最近 ${baseLimit} 条` };
+
+  const halfHour = /(?:最近|过去|前|这)?半个?小时/.test(t);
+  if (halfHour) return { limit: MAX_CONTEXT_LIMIT, sinceSec: now - 1800, explicit: true, label: '最近半小时' };
+
+  const hoursMatch = t.match(/(?:最近|过去|前|这)\s*(\d{1,2})\s*个?小时/);
+  if (hoursMatch) {
+    const hours = Math.min(72, Math.max(1, Number.parseInt(hoursMatch[1], 10) || 1));
+    return { limit: MAX_CONTEXT_LIMIT, sinceSec: now - hours * 3600, explicit: true, label: `最近 ${hours} 小时` };
+  }
+
+  const minsMatch = t.match(/(?:最近|过去|前|这)\s*(\d{1,3})\s*分钟/);
+  if (minsMatch) {
+    const mins = Math.min(360, Math.max(5, Number.parseInt(minsMatch[1], 10) || 30));
+    return { limit: MAX_CONTEXT_LIMIT, sinceSec: now - mins * 60, explicit: true, label: `最近 ${mins} 分钟` };
+  }
+
+  if (/今天(?:的)?(?:聊天|消息|记录|讨论|反馈|内容|都聊了|说了|大家)|(?:总结|汇总|看看|梳理)一下?今天/.test(t)) {
+    const bjNowMs = Date.now() + 8 * 3600_000;
+    const bjDayStartSec = Math.floor((bjNowMs - (bjNowMs % 86400_000) - 8 * 3600_000) / 1000);
+    return { limit: MAX_CONTEXT_LIMIT, sinceSec: bjDayStartSec, explicit: true, label: '今天聊天记录' };
+  }
+
+  const countMatch = t.match(/(?:最近|往前|往上|前|上|多?看|读|翻|拉|取)\s*(\d{1,3})\s*(?:条|句|楼)/i)
+    || t.match(/(?:上下文|context)\s*[:：]?\s*(\d{1,3})(?!\s*(?:小时|分钟|天|次|竿|级|星))/i);
+  if (countMatch) {
+    const limit = clampContextLimit(countMatch[1], baseLimit);
+    return { limit, sinceSec: 0, explicit: true, label: `最近 ${limit} 条` };
+  }
+
+  if (/(?:多看点|多翻点|往前多看|往上多翻|看多一点|全部上下文|完整上下文|所有聊天记录|全部记录)/.test(t)) {
+    const limit = Math.max(baseLimit, 60);
+    return { limit, sinceSec: 0, explicit: true, label: `最近 ${limit} 条` };
+  }
+
+  return { limit: baseLimit, sinceSec: 0, explicit: false, label: `最近 ${baseLimit} 条` };
 }
 
 function canConsiderAutonomous(text, imageUrls, state, senderId, hasOtherAtTag = false) {
@@ -376,69 +438,45 @@ async function fetchImageAsDataUrl(url) {
   }
 }
 
-function cleanAssistantReply(raw) {
-  let text = String(raw ?? '').trim();
+function cleanAssistantReply(raw, maxLen = 450) {
+  let text = String(raw ?? '').replace(/\[\[NEED_CONTEXT:\d{1,3}\]\]/gi, '').trim();
   if (!text || text.includes('[[QQ_SILENT]]')) return '';
   text = text.replace(/```[\s\S]*?```/g, m => m.replace(/```\w*\n?/g, '')).replace(/^#{1,6}\s+/gm, '').replace(/\*\*|__/g, '').replace(/`([^`]+)`/g, '$1').trim();
   text = sanitizeUrls(text);
-  if (text.length > 450) text = `${text.slice(0, 445).trimEnd()}…`;
+  if (text.length > maxLen) text = `${text.slice(0, maxLen - 5).trimEnd()}…`;
   return text;
 }
 
-async function callAssistantLLM(env, group, info, quoteText, mode, project = null) {
-  const activeProject = project || getDefaultProject(env);
-  const { knowledgePrompt } = getProjectAssistantConfig(activeProject.id);
-  const apiKey = String(env.LLM_API_KEY || '').trim();
-  const endpoints = String(env.LLM_API_BASE || '').split(',')
-    .map(s => s.trim())
-    .filter(Boolean)
-    .map(base => `${base.replace(/\/+$/, '')}/chat/completions`);
-  if (!apiKey || !endpoints.length) {
-    return mode === 'explicit' ? '助手问答服务暂未配置，可先发送「@我 帮助」查看常用指令。' : '';
-  }
-
-  const rows = await env.DB.prepare('SELECT sender_name,is_bot,content,quote_text,image_urls,created FROM group_messages WHERE group_id=? ORDER BY created DESC LIMIT 14')
-    .bind(group).all().catch(() => ({ results: [] }));
-  const history = (rows.results || []).slice().reverse();
-  const contextLines = history.map(r => {
+async function fetchGroupHistory(env, group, limit, sinceSec = 0) {
+  const safeLimit = clampContextLimit(limit, DEFAULT_CONTEXT_LIMIT);
+  const query = sinceSec > 0
+    ? env.DB.prepare('SELECT sender_name,is_bot,content,quote_text,image_urls,created FROM group_messages WHERE group_id=? AND created>=? ORDER BY created DESC LIMIT ?')
+      .bind(group, sinceSec, safeLimit + 1)
+    : env.DB.prepare('SELECT sender_name,is_bot,content,quote_text,image_urls,created FROM group_messages WHERE group_id=? ORDER BY created DESC LIMIT ?')
+      .bind(group, safeLimit + 1);
+  const rows = await query.all().catch(() => ({ results: [] }));
+  const rawResults = rows.results || [];
+  const hasMore = rawResults.length > safeLimit;
+  const history = rawResults.slice(0, safeLimit).reverse();
+  const formatted = history.map(r => {
     const who = r.is_bot ? '[机器人]' : `[${r.sender_name || '群友'}]`;
     const q = r.quote_text ? ` (引用 ${r.quote_text})` : '';
     const img = r.image_urls ? ' [含图片]' : '';
     return `${who}${q}: ${r.content || ''}${img}`;
   });
-  const candidateUrls = [...(info.imageUrls || [])];
-  if (!candidateUrls.length) {
-    for (let i = history.length - 1; i >= 0 && candidateUrls.length < 2; i--) {
-      if (history[i].image_urls) {
-        try {
-          for (const u of JSON.parse(history[i].image_urls)) if (candidateUrls.length < 2) candidateUrls.push(u);
-        } catch {}
-      }
-    }
+  const trimmedLines = [];
+  let totalChars = 0;
+  for (let i = formatted.length - 1; i >= 0; i--) {
+    const line = formatted[i];
+    if (trimmedLines.length && totalChars + line.length + 1 > MAX_CONTEXT_CHARS) break;
+    trimmedLines.push(line);
+    totalChars += line.length + 1;
   }
-  const dataUrls = [];
-  for (const u of candidateUrls.slice(0, 2)) {
-    const d = await fetchImageAsDataUrl(u);
-    if (d) dataUrls.push(d);
-  }
-  const modeRule = mode === 'explicit'
-    ? '当前模式：用户主动 @ 了你（或对你的回复追问）。请结合上方最近群聊上下文、引用内容及附图，直接给出准确、干练的解答。如果用户说「看看上面」「帮他解答」，请针对上下文里群友遇到的问题作答。'
-    : '当前模式：群聊旁听自动触发（用户未 @ 你）。请严格判断：只有当该消息确实是在询问 MaaNikki 或无限暖暖活动/兑换码/自动化相关问题、求助报错、且上下文里还没有人给出准确解答时，才简短解答；如果是群友之间闲聊、开玩笑、与本工具及暖暖活动无关、已有人解答、或你拿不准，请只输出 [[QQ_SILENT]] 不要输出任何其他字符！';
-  const userPrompt = [
-    '【最近群聊上下文】',
-    contextLines.join('\n') || '（无历史消息）',
-    '',
-    `【当前触发消息】发送者：${info.senderName}`,
-    quoteText ? `引用内容：${quoteText}` : '',
-    `消息内容：${info.cleanText || '（用户仅 @ 了你或发送了图片，请结合上下文与图片解答）'}`,
-  ].filter(Boolean).join('\n');
-  const contentParts = dataUrls.length
-    ? [{ type: 'text', text: userPrompt }, ...dataUrls.map(url => ({ type: 'image_url', image_url: { url } }))]
-    : userPrompt;
-  const recentUpdates = await getRecentProjectUpdates(env, activeProject);
-  const systemPrompt = [knowledgePrompt, recentUpdates, modeRule].filter(Boolean).join('\n\n');
-  const model = env.LLM_MODEL || 'gpt-6.1-sol';
+  trimmedLines.reverse();
+  return { history, contextLines: trimmedLines, hasMore };
+}
 
+async function callLLMEndpoints(endpoints, apiKey, model, systemPrompt, contentParts, maxTokens = 450) {
   let lastErr = null;
   for (const url of endpoints) {
     try {
@@ -448,7 +486,7 @@ async function callAssistantLLM(env, group, info, quoteText, mode, project = nul
         body: JSON.stringify({
           model,
           temperature: 0.3,
-          max_tokens: 450,
+          max_tokens: maxTokens,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: contentParts },
@@ -462,13 +500,111 @@ async function callAssistantLLM(env, group, info, quoteText, mode, project = nul
       }
       const data = await res.json();
       const reply = data?.choices?.[0]?.message?.content;
-      if (typeof reply === 'string') return cleanAssistantReply(reply);
+      if (typeof reply === 'string') return { ok: true, raw: reply };
     } catch (e) {
       lastErr = e.message;
     }
   }
-  console.warn(JSON.stringify({ event: 'llm_call_failed', error: lastErr }));
-  return mode === 'explicit' ? '抱歉，模型服务暂时响应超时，请稍后再试或先输入「@我 帮助」查看常见问题。' : '';
+  return { ok: false, error: lastErr };
+}
+
+async function callAssistantLLM(env, group, info, quoteInfo, mode, project = null) {
+  const activeProject = project || getDefaultProject(env);
+  const { knowledgePrompt } = getProjectAssistantConfig(activeProject.id);
+  const quoteText = typeof quoteInfo === 'string' ? quoteInfo : (quoteInfo?.quoteText || '');
+  const quoteImageUrls = typeof quoteInfo === 'string' ? [] : (quoteInfo?.quoteImageUrls || []);
+  const apiKey = String(env.LLM_API_KEY || '').trim();
+  const endpoints = String(env.LLM_API_BASE || '').split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(base => `${base.replace(/\/+$/, '')}/chat/completions`);
+  if (!apiKey || !endpoints.length) {
+    return mode === 'explicit' ? '助手问答服务暂未配置，可先发送「@我 帮助」查看常用指令。' : '';
+  }
+
+  const state = await getAssistantState(env, group);
+  const defaultLimit = clampContextLimit(state.context_limit, DEFAULT_CONTEXT_LIMIT);
+  const ctxReq = mode === 'explicit'
+    ? parseContextRequest(info.cleanText, defaultLimit)
+    : { limit: defaultLimit, sinceSec: 0, explicit: false, label: `最近 ${defaultLimit} 条` };
+
+  const recentUpdates = await getRecentProjectUpdates(env, activeProject);
+  const model = env.LLM_MODEL || 'gpt-6.1-sol';
+
+  const buildAndRun = async (limit, sinceSec, label, allowExpand) => {
+    const { history, contextLines, hasMore } = await fetchGroupHistory(env, group, limit, sinceSec);
+    const seenUrls = new Set();
+    const candidateUrls = [];
+    for (const u of [...(info.imageUrls || []), ...quoteImageUrls]) {
+      if (u && !seenUrls.has(u) && candidateUrls.length < 2) {
+        seenUrls.add(u);
+        candidateUrls.push(u);
+      }
+    }
+    if (candidateUrls.length < 2) {
+      for (let i = history.length - 1; i >= 0 && candidateUrls.length < 2; i--) {
+        if (history[i].image_urls) {
+          try {
+            for (const u of JSON.parse(history[i].image_urls)) {
+              if (u && !seenUrls.has(u) && candidateUrls.length < 2) {
+                seenUrls.add(u);
+                candidateUrls.push(u);
+              }
+            }
+          } catch {}
+        }
+      }
+    }
+    const dataUrls = [];
+    for (const u of candidateUrls.slice(0, 2)) {
+      const d = await fetchImageAsDataUrl(u);
+      if (d) dataUrls.push(d);
+    }
+
+    const canExpand = allowExpand && mode === 'explicit' && hasMore && limit < MAX_CONTEXT_LIMIT;
+    const expandHint = canExpand
+      ? `\n注意：当前仅附带了 ${history.length} 条群聊记录，群里还有更早的记录。如果你从用户语义判断需要看更早的聊天（如总结前面的讨论、查找更早提到的报错或建议）而当前记录不够，请只输出 [[NEED_CONTEXT:60]]（数字可填 ${Math.min(MAX_CONTEXT_LIMIT, Math.max(limit + 20, 40))}~${MAX_CONTEXT_LIMIT}）不要输出任何其他字符，系统会自动补充更早记录后让你重新作答。`
+      : '';
+    const modeRule = mode === 'explicit'
+      ? `当前模式：用户主动 @ 了你（或对你的回复追问）。请结合上方群聊上下文（当前范围：${label}，共 ${contextLines.length} 条）、引用内容及附图，直接给出准确、干练的解答。如果用户说「看看上面」「帮他解答」，请针对上下文里群友遇到的问题作答。${expandHint}`
+      : '当前模式：群聊旁听自动触发（用户未 @ 你）。请严格判断：只有当该消息确实是在询问 MaaNikki 或无限暖暖活动/兑换码/自动化相关问题、求助报错、且上下文里还没有人给出准确解答时，才简短解答；如果是群友之间闲聊、开玩笑、与本工具及暖暖活动无关、已有人解答、或你拿不准，请只输出 [[QQ_SILENT]] 不要输出任何其他字符！';
+    const userPrompt = [
+      `【群聊上下文（${label}，按时间从旧到新，共 ${contextLines.length} 条）】`,
+      contextLines.join('\n') || '（无历史消息）',
+      '',
+      `【当前触发消息】发送者：${info.senderName}`,
+      quoteText ? `引用内容：${quoteText}` : '',
+      `消息内容：${info.cleanText || '（用户仅 @ 了你或发送了图片，请结合上下文与图片解答）'}`,
+    ].filter(Boolean).join('\n');
+    const contentParts = dataUrls.length
+      ? [{ type: 'text', text: userPrompt }, ...dataUrls.map(url => ({ type: 'image_url', image_url: { url } }))]
+      : userPrompt;
+    const systemPrompt = [knowledgePrompt, recentUpdates, modeRule].filter(Boolean).join('\n\n');
+    const isLargeContext = limit >= 30 || sinceSec > 0;
+    const res = await callLLMEndpoints(endpoints, apiKey, model, systemPrompt, contentParts, isLargeContext ? 600 : 450);
+    return { res, canExpand, isLargeContext };
+  };
+
+  const first = await buildAndRun(ctxReq.limit, ctxReq.sinceSec, ctxReq.label, !ctxReq.explicit);
+  if (!first.res.ok) {
+    console.warn(JSON.stringify({ event: 'llm_call_failed', error: first.res.error }));
+    return mode === 'explicit' ? '抱歉，模型服务暂时响应超时，请稍后再试或先输入「@我 帮助」查看常见问题。' : '';
+  }
+
+  if (first.canExpand) {
+    const needMatch = first.res.raw.match(/\[\[NEED_CONTEXT:(\d{1,3})\]\]/i);
+    if (needMatch) {
+      const requested = clampContextLimit(needMatch[1], 60);
+      const expandedLimit = Math.min(MAX_CONTEXT_LIMIT, Math.max(ctxReq.limit + 20, requested));
+      console.log(JSON.stringify({ event: 'llm_context_expanded', project: activeProject.id, from: ctxReq.limit, to: expandedLimit }));
+      const second = await buildAndRun(expandedLimit, 0, `自动扩展最近 ${expandedLimit} 条`, false);
+      if (second.res.ok) return cleanAssistantReply(second.res.raw, 650);
+      console.warn(JSON.stringify({ event: 'llm_call_failed', stage: 'expanded', error: second.res.error }));
+      return '抱歉，扩展上下文后模型响应超时，请稍后再试。';
+    }
+  }
+
+  return cleanAssistantReply(first.res.raw, first.isLargeContext ? 650 : 450);
 }
 
 async function sendAndRecordBotReply(env, group, messageId, text, senderId, isAuto = false) {
@@ -533,6 +669,13 @@ async function setGroupMute(env, group, minutes) {
   const mutedUntil = minutes > 0 ? seconds() + minutes * 60 : 0;
   await env.DB.prepare(`INSERT INTO group_assistant_state(group_id,muted_until) VALUES(?,?)
     ON CONFLICT(group_id) DO UPDATE SET muted_until=excluded.muted_until`).bind(group, mutedUntil).run().catch(() => {});
+}
+
+async function setGroupContextLimit(env, group, limit) {
+  const clamped = clampContextLimit(limit, DEFAULT_CONTEXT_LIMIT);
+  await env.DB.prepare(`INSERT INTO group_assistant_state(group_id,context_limit) VALUES(?,?)
+    ON CONFLICT(group_id) DO UPDATE SET context_limit=excluded.context_limit`).bind(group, clamped).run().catch(() => {});
+  return clamped;
 }
 
 async function qqWebhook(request, env, ctx) {
@@ -657,7 +800,7 @@ async function qqWebhook(request, env, ctx) {
 
     const dup = await env.DB.prepare('SELECT 1 AS found FROM group_messages WHERE group_id=? AND msg_id=? LIMIT 1').bind(group, String(event.id)).first().catch(() => null);
     if (dup) return Response.json({ op: 12 });
-    const quoteText = await recordGroupMessage(env, group, event.id, info, 0);
+    const quoteInfo = await recordGroupMessage(env, group, event.id, info, 0);
     const assistantConfig = getProjectAssistantConfig(groupProject.id);
     if (info.mentioned) {
       const lowerCmd = command.toLowerCase();
@@ -676,16 +819,25 @@ async function qqWebhook(request, env, ctx) {
       } else if (groupProject.autonomous && ['说话', '活跃', '解除静音', '恢复'].includes(lowerCmd) && args.length === 0) {
         await setGroupMute(env, group, 0);
         ctx.waitUntil(sendAndRecordBotReply(env, group, event.id, '已恢复自动接话模式。', info.senderId, false));
+      } else if (['上下文', 'context'].includes(lowerCmd) && (args.length === 0 || (args.length === 1 && /^\d+$/.test(args[0])))) {
+        if (args.length === 0) {
+          const state = await getAssistantState(env, group);
+          const current = clampContextLimit(state.context_limit, DEFAULT_CONTEXT_LIMIT);
+          ctx.waitUntil(sendReply(env, group, event.id, `本群当前默认读取最近 ${current} 条上下文（支持 ${MIN_CONTEXT_LIMIT}～${MAX_CONTEXT_LIMIT} 条；提问时也可直接说「最近50条」「最近2小时」临时扩大，发送「@我 上下文 30」可修改默认值）。`));
+        } else {
+          const updated = await setGroupContextLimit(env, group, args[0]);
+          ctx.waitUntil(sendReply(env, group, event.id, `已将本群默认上下文条数设为 ${updated} 条（范围 ${MIN_CONTEXT_LIMIT}～${MAX_CONTEXT_LIMIT} 条；单次提问仍可直接说「最近80条」「最近2小时」临时扩大）。`));
+        }
       } else if (['重置', '清空', '清空上下文', 'reset', 'clear'].includes(lowerCmd) && args.length === 0) {
         await env.DB.prepare('DELETE FROM group_messages WHERE group_id=?').bind(group).run().catch(() => {});
         ctx.waitUntil(sendReply(env, group, event.id, '已清空本群的近期对话上下文记忆。'));
       } else {
-        ctx.waitUntil(handleAssistantTurn(env, group, event.id, info, quoteText, 'explicit', groupProject));
+        ctx.waitUntil(handleAssistantTurn(env, group, event.id, info, quoteInfo, 'explicit', groupProject));
       }
     } else if (groupProject.autonomous) {
       const state = await getAssistantState(env, group);
       if (canConsiderAutonomous(info.cleanText, info.imageUrls, state, info.senderId, info.hasOtherAtTag)) {
-        ctx.waitUntil(handleAutonomousMessage(env, group, event.id, info, quoteText, groupProject));
+        ctx.waitUntil(handleAutonomousMessage(env, group, event.id, info, quoteInfo, groupProject));
       }
     }
   }

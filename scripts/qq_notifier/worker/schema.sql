@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS group_assistant_state (
   last_auto_reply_at INTEGER NOT NULL DEFAULT 0,
   last_reply_at INTEGER NOT NULL DEFAULT 0,
   last_reply_sender TEXT,
-  auto_reply_times TEXT
+  auto_reply_times TEXT,
+  context_limit INTEGER NOT NULL DEFAULT 14
 );
 CREATE TABLE IF NOT EXISTS redeem_codes (
   code TEXT PRIMARY KEY,
