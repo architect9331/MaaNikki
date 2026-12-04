@@ -303,6 +303,13 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
     info!("apply_full_update called");
     info!("extract_dir: {}, target_dir: {}", extract_dir, target_dir);
 
+    // The macOS archive wraps the program in MaaNikki.app; the running program
+    // lives in that bundle's Contents/Resources/app, so install from there.
+    let payload = macos_bundle_payload(std::path::Path::new(&extract_dir));
+    let extract_dir = payload
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(extract_dir);
     let extract_path = std::path::Path::new(&extract_dir);
     let target_path = std::path::Path::new(&target_dir);
     let mut move_errors: Vec<String> = Vec::new();
@@ -353,6 +360,23 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
         info!("apply_full_update success");
     }
     Ok(())
+}
+
+/// Return `<X>.app/Contents/Resources/app` when the extracted archive is a macOS app bundle.
+#[cfg(target_os = "macos")]
+fn macos_bundle_payload(extract: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(extract)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "app"))
+        .map(|p| p.join("Contents").join("Resources").join("app"))
+        .find(|p| p.is_dir())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_bundle_payload(_extract: &std::path::Path) -> Option<std::path::PathBuf> {
+    None
 }
 
 /// 复制单个文件，先尝试将目标文件移动到 old 目录再复制
