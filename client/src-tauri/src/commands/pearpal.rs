@@ -644,7 +644,7 @@ pub async fn pearpal_complete_login(
 }
 
 async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepAliveOutcome {
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "macos")) {
         return KeepAliveOutcome::Skipped;
     }
     let _run_guard = keepalive_mutex().lock().await;
@@ -773,6 +773,8 @@ async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepA
         .title("美鸭梨会话保活")
         .inner_size(1024.0, 720.0)
         .visible(false)
+        // WebKit suspends timers in hidden views; the keep-alive script polls with setInterval.
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .focused(false)
         .skip_taskbar(true)
         .data_directory(data)
@@ -838,8 +840,8 @@ pub async fn pearpal_keepalive(
     window: WebviewWindow,
 ) -> Result<Value, String> {
     desktop(&window)?;
-    if !cfg!(windows) {
-        return Err("美鸭梨会话保活仅支持 Windows。".into());
+    if !cfg!(any(windows, target_os = "macos")) {
+        return Err("美鸭梨会话保活仅支持 Windows 和 macOS。".into());
     }
     let folder = directory()?;
     if !folder.join("login.dat").is_file() {
@@ -879,7 +881,7 @@ pub async fn pearpal_keepalive(
 }
 
 pub fn start_keepalive_worker(app: tauri::AppHandle) {
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "macos")) {
         return;
     }
     tauri::async_runtime::spawn(async move {
