@@ -312,39 +312,84 @@ function extractMessageInfo(event, isExplicitAt, strictAtMention = false) {
   return { cleanText, mentioned, hasOtherAtTag, senderId, senderName, msgIdx, refMsgIdx, imageUrls };
 }
 
-async function recordGroupMessage(env, group, msgId, info, isBot = 0) {
-  const now = seconds();
-  let quoteText = '';
-  let quoteImageUrls = [];
-  if (info.refMsgIdx) {
-    const quoted = await env.DB.prepare('SELECT sender_name, content, image_urls FROM group_messages WHERE group_id=? AND msg_idx=? ORDER BY id DESC LIMIT 1')
-      .bind(group, info.refMsgIdx).first().catch(() => null);
-    if (quoted) {
-      quoteText = `${quoted.sender_name || '群友'}: ${String(quoted.content || '').slice(0, 160)}`;
-      if (quoted.image_urls) {
-        try {
-          const parsed = JSON.parse(quoted.image_urls);
-          if (Array.isArray(parsed)) quoteImageUrls = parsed.filter(u => typeof u === 'string' && u).slice(0, 2);
-        } catch {}
+async function traceQuoteChain(env, group, startRefIdx, maxDepth = 5) {
+  if (!startRefIdx) return { directQuoteText: '', quoteChainText: '', quoteImageUrls: [] };
+  const visited = new Set();
+  const nodes = [];
+  let legacyRoot = '';
+  let currentIdx = String(startRefIdx);
+  for (let depth = 0; depth < maxDepth && currentIdx && !visited.has(currentIdx); depth++) {
+    visited.add(currentIdx);
+    const row = await env.DB.prepare(
+      'SELECT msg_idx, ref_msg_idx, sender_name, content, quote_text, image_urls FROM group_messages WHERE group_id=? AND msg_idx=? ORDER BY id DESC LIMIT 1',
+    ).bind(group, currentIdx).first().catch(() => null);
+    if (!row) break;
+    let imgs = [];
+    if (row.image_urls) {
+      try {
+        const parsed = JSON.parse(row.image_urls);
+        if (Array.isArray(parsed)) imgs = parsed.filter(u => typeof u === 'string' && u);
+      } catch {}
+    }
+    nodes.push({
+      who: row.sender_name || '群友',
+      content: String(row.content || '').slice(0, 200),
+      imgs,
+    });
+    if (row.ref_msg_idx) {
+      currentIdx = String(row.ref_msg_idx);
+    } else {
+      if (row.quote_text) legacyRoot = String(row.quote_text).slice(0, 160);
+      break;
+    }
+  }
+  if (!nodes.length) return { directQuoteText: '', quoteChainText: '', quoteImageUrls: [] };
+
+  const directQuoteText = `${nodes[0].who}: ${nodes[0].content.slice(0, 160)}`;
+  const quoteImageUrls = [];
+  const seenImgs = new Set();
+  for (const node of nodes) {
+    for (const u of node.imgs) {
+      if (!seenImgs.has(u) && quoteImageUrls.length < 2) {
+        seenImgs.add(u);
+        quoteImageUrls.push(u);
       }
     }
   }
-  await env.DB.prepare(`INSERT INTO group_messages(group_id,msg_id,msg_idx,sender_id,sender_name,role,is_bot,mentioned,content,quote_text,image_urls,created)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+
+  const ordered = nodes.slice().reverse();
+  const lines = [];
+  if (legacyRoot) lines.push(`[更早引用] ${legacyRoot}`);
+  for (let i = 0; i < ordered.length; i++) {
+    const n = ordered[i];
+    const imgTag = n.imgs.length ? ' [含图片]' : '';
+    const prefix = lines.length ? '↳ ' : '';
+    lines.push(`${prefix}${n.who}: ${n.content}${imgTag}`);
+  }
+  const quoteChainText = lines.length > 1 ? `\n${lines.join('\n')}` : directQuoteText;
+  return { directQuoteText, quoteChainText, quoteImageUrls };
+}
+
+async function recordGroupMessage(env, group, msgId, info, isBot = 0) {
+  const now = seconds();
+  const traced = await traceQuoteChain(env, group, info.refMsgIdx, 5);
+  await env.DB.prepare(`INSERT INTO group_messages(group_id,msg_id,msg_idx,ref_msg_idx,sender_id,sender_name,role,is_bot,mentioned,content,quote_text,image_urls,created)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
     group,
     String(msgId || crypto.randomUUID()),
     info.msgIdx || null,
+    info.refMsgIdx || null,
     info.senderId,
     info.senderName,
     isBot ? 'assistant' : 'user',
     isBot ? 1 : 0,
     info.mentioned ? 1 : 0,
     info.cleanText || (info.imageUrls?.length ? '[图片]' : ''),
-    quoteText || null,
+    traced.directQuoteText || null,
     info.imageUrls?.length ? JSON.stringify(info.imageUrls) : null,
     now,
   ).run().catch(() => {});
-  return { quoteText, quoteImageUrls };
+  return { quoteText: traced.quoteChainText, quoteImageUrls: traced.quoteImageUrls };
 }
 
 function clampContextLimit(value, fallback = DEFAULT_CONTEXT_LIMIT) {

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS group_messages (
   group_id TEXT NOT NULL,
   msg_id TEXT NOT NULL,
   msg_idx TEXT,
+  ref_msg_idx TEXT,
   sender_id TEXT NOT NULL,
   sender_name TEXT,
   role TEXT,
