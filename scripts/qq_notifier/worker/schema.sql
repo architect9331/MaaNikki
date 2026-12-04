@@ -1,9 +1,12 @@
 CREATE TABLE IF NOT EXISTS subscriptions (
-  group_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1
+  group_id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  project TEXT NOT NULL DEFAULT 'maanikki'
 );
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, parts TEXT NOT NULL,
-  created INTEGER NOT NULL, enqueued INTEGER NOT NULL DEFAULT 0
+  created INTEGER NOT NULL, enqueued INTEGER NOT NULL DEFAULT 0,
+  project TEXT NOT NULL DEFAULT 'maanikki'
 );
 CREATE TABLE IF NOT EXISTS notifications (
   id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES events(id),
@@ -38,6 +41,8 @@ CREATE INDEX IF NOT EXISTS idx_group_messages_msg_id
   ON group_messages(group_id, msg_id);
 CREATE INDEX IF NOT EXISTS idx_events_kind_created
   ON events(kind, created DESC);
+CREATE INDEX IF NOT EXISTS idx_events_project_kind_created
+  ON events(project, kind, created DESC);
 CREATE TABLE IF NOT EXISTS group_assistant_state (
   group_id TEXT PRIMARY KEY,
   muted_until INTEGER NOT NULL DEFAULT 0,

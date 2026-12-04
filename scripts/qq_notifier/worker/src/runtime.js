@@ -9,6 +9,13 @@ import {
 } from './feeds.js';
 import { formatEvent, sanitizeUrls, splitAnnouncement } from './format.js';
 import { HELP_TEXT, KNOWLEDGE_PROMPT, WELCOME_TEXT } from './knowledge.js';
+import {
+  getDefaultProject,
+  getProjectById,
+  getProjectByRepo,
+  getProjects,
+  resolveProjectSelector,
+} from './projects.js';
 
 const seconds = () => Math.floor(Date.now() / 1000);
 const fatalGroupCodes = new Set([40034101, 40034105, 40054003, 40054002]);
@@ -122,15 +129,15 @@ async function qqAccessToken(env) {
   return data.access_token;
 }
 
-async function enqueue(env, key, kind, parts, groupId = null, replyMsgId = null, changes = []) {
+async function enqueue(env, key, kind, parts, groupId = null, replyMsgId = null, changes = [], projectId = 'maanikki') {
   const now = seconds();
   const encoded = JSON.stringify(parts);
   await env.DB.batch([
     ...changes,
-    env.DB.prepare('INSERT OR IGNORE INTO events(id,kind,parts,created) VALUES(?,?,?,?)').bind(key, kind, encoded, now),
+    env.DB.prepare('INSERT OR IGNORE INTO events(id,kind,parts,created,project) VALUES(?,?,?,?,?)').bind(key, kind, encoded, now, projectId),
     env.DB.prepare(`INSERT OR IGNORE INTO notifications(id,event_id,group_id,parts,created,due,reply_msg_id)
       SELECT e.id || ':' || s.group_id,e.id,s.group_id,e.parts,?,?,? FROM events e CROSS JOIN subscriptions s
-      WHERE e.id=? AND e.enqueued=0 AND s.enabled=1 AND (? IS NULL OR s.group_id=?)`)
+      WHERE e.id=? AND e.enqueued=0 AND s.enabled=1 AND s.project=e.project AND (? IS NULL OR s.group_id=?)`)
       .bind(now, now, replyMsgId, key, groupId, groupId),
     env.DB.prepare('UPDATE events SET enqueued=1 WHERE id=?').bind(key),
   ]);
@@ -196,17 +203,18 @@ async function githubWebhook(request, env, ctx) {
   const payload = parseBody(body);
   const type = request.headers.get('x-github-event');
   if (type === 'ping') return Response.json({ ok: true });
-  if (String(payload.repository?.full_name ?? '').toLowerCase() !== env.REPOSITORY.toLowerCase()) return new Response('Repository not allowed', { status: 403 });
+  const project = getProjectByRepo(payload.repository?.full_name, env);
+  if (!project) return new Response('Repository not allowed', { status: 403 });
   const delivery = request.headers.get('x-github-delivery');
   if (!delivery || delivery.length > 100) return new Response('Invalid delivery ID', { status: 400 });
-  const message = formatEvent(type, payload, env);
+  const message = formatEvent(type, payload, env, project);
   if (!message) return Response.json({ ok: true });
   let key = `delivery:${delivery}`;
   if (type === 'release') {
     if (!Number.isSafeInteger(payload.release?.id) || payload.release.id <= 0) return new Response('Invalid release ID', { status: 400 });
     key = `release:${payload.release.id}`;
   }
-  await enqueue(env, key, type, type === 'release' ? splitAnnouncement(message) : [message]);
+  await enqueue(env, key, type, type === 'release' ? splitAnnouncement(message) : [message], null, null, [], project.id);
   ctx.waitUntil(dispatch(env));
   return Response.json({ ok: true });
 }
@@ -232,10 +240,10 @@ async function sendReply(env, group, messageId, content, msgSeq = 1) {
   return true;
 }
 
-async function getRecentProjectUpdates(env) {
+async function getRecentProjectUpdates(env, projectId = 'maanikki') {
   try {
-    const rels = await env.DB.prepare("SELECT parts FROM events WHERE kind='release' ORDER BY created DESC LIMIT 2").all();
-    const evs = await env.DB.prepare("SELECT parts FROM events WHERE kind IN ('push','issues','pull_request') ORDER BY created DESC LIMIT 3").all();
+    const rels = await env.DB.prepare("SELECT parts FROM events WHERE project=? AND kind='release' ORDER BY created DESC LIMIT 2").bind(projectId).all();
+    const evs = await env.DB.prepare("SELECT parts FROM events WHERE project=? AND kind IN ('push','issues','pull_request') ORDER BY created DESC LIMIT 3").bind(projectId).all();
     const sections = [];
     const relTexts = (rels?.results || []).map(r => {
       try {
@@ -544,55 +552,102 @@ async function qqWebhook(request, env, ctx) {
   } else if (['GROUP_MSG_RECEIVE', 'GROUP_MSG_REJECT'].includes(payload.t)) {
     await env.DB.prepare('UPDATE subscriptions SET enabled=? WHERE group_id=?').bind(Number(payload.t === 'GROUP_MSG_RECEIVE'), group).run();
   } else if (['GROUP_ADD_ROBOT', 'GROUP_MEMBER_ADD'].includes(payload.t)) {
-    const state = await getAssistantState(env, group);
-    const now = seconds();
-    if (now - (state.last_welcome_at || 0) >= 300) {
-      await env.DB.prepare('INSERT INTO group_assistant_state(group_id,last_welcome_at) VALUES(?,?) ON CONFLICT(group_id) DO UPDATE SET last_welcome_at=excluded.last_welcome_at')
-        .bind(group, now).run().catch(() => {});
-      ctx.waitUntil(sendReply(env, group, event.id || null, WELCOME_TEXT));
+    const groupSub = await env.DB.prepare('SELECT project FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
+    const groupProject = groupSub ? getProjectById(groupSub.project, env) : null;
+    if (groupProject?.assistant) {
+      const state = await getAssistantState(env, group);
+      const now = seconds();
+      if (now - (state.last_welcome_at || 0) >= 300) {
+        await env.DB.prepare('INSERT INTO group_assistant_state(group_id,last_welcome_at) VALUES(?,?) ON CONFLICT(group_id) DO UPDATE SET last_welcome_at=excluded.last_welcome_at')
+          .bind(group, now).run().catch(() => {});
+        ctx.waitUntil(sendReply(env, group, event.id || null, WELCOME_TEXT));
+      }
     }
   } else if (payload.t === 'GROUP_AT_MESSAGE_CREATE' || payload.t === 'GROUP_MESSAGE_CREATE') {
     if (!event.id) return Response.json({ op: 12 });
-    const dup = await env.DB.prepare('SELECT 1 AS found FROM group_messages WHERE group_id=? AND msg_id=? LIMIT 1').bind(group, String(event.id)).first().catch(() => null);
-    if (dup) return Response.json({ op: 12 });
     const isExplicitAt = payload.t === 'GROUP_AT_MESSAGE_CREATE';
     const info = extractMessageInfo(event, isExplicitAt);
+    const [rawCmd, ...args] = info.cleanText.replace(/^\//, '').split(/\s+/);
+    const command = rawCmd || '';
+    const isGitHubCommand = info.mentioned && ['绑定GitHub', '取消GitHub', 'GitHub状态', 'GitHub帮助'].includes(command);
+    const groupSub = await env.DB.prepare('SELECT project, enabled FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
+    const groupProject = groupSub ? getProjectById(groupSub.project, env) : null;
+
+    if (isGitHubCommand) {
+      const cmdGuard = await env.DB.prepare("INSERT OR IGNORE INTO runtime_state(key,value,expires_at) VALUES(?,'1',?)")
+        .bind(`qq-cmd:${event.id}`, seconds() + 300).run();
+      if (!cmdGuard.meta.changes) return Response.json({ op: 12 });
+
+      const projectListText = getProjects(env).map(p => p.id).join('、');
+      let response;
+      const changes = [];
+      let enqueueProjectId = groupProject?.id || getDefaultProject(env).id;
+      if (command === '绑定GitHub') {
+        let targetProject = null;
+        let code = '';
+        if (args.length === 1) {
+          targetProject = getDefaultProject(env);
+          code = args[0];
+        } else if (args.length >= 2) {
+          const firstMatch = resolveProjectSelector(args[0], env);
+          const lastMatch = resolveProjectSelector(args[args.length - 1], env);
+          if (firstMatch) {
+            targetProject = firstMatch;
+            code = args.slice(1).join(' ');
+          } else if (lastMatch) {
+            targetProject = lastMatch;
+            code = args.slice(0, -1).join(' ');
+          }
+        }
+        if (!targetProject) {
+          response = `未识别的项目名称，可选项目：${projectListText}。\n用法：@机器人 绑定GitHub maapetit 绑定码`;
+        } else if (!equalSecret(code, env.BINDING_CODE)) {
+          response = '绑定码不正确，请联系机器人管理员。';
+        } else if (await env.DB.prepare('SELECT 1 AS found FROM subscriptions WHERE project=? AND group_id<>? LIMIT 1').bind(targetProject.id, group).first()) {
+          response = `项目 ${targetProject.name} 已绑定其他群，请联系机器人管理员先在原群取消绑定。`;
+        } else {
+          enqueueProjectId = targetProject.id;
+          changes.push(env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project) SELECT ?,1,? WHERE NOT EXISTS(SELECT 1 FROM subscriptions WHERE project=? AND group_id<>?)
+            ON CONFLICT(group_id) DO UPDATE SET enabled=1,project=excluded.project`).bind(group, targetProject.id, targetProject.id, group));
+          response = targetProject.feeds
+            ? `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布、工作流异常以及无限暖暖活动/兑换码推送。请在机器人资料中开启主动消息。`
+            : `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布和工作流异常。请在机器人资料中开启主动消息。`;
+        }
+      } else if (command === '取消GitHub') {
+        if (!equalSecret(args.join(' '), env.BINDING_CODE)) {
+          response = '绑定码不正确，请联系机器人管理员。';
+        } else {
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM notifications WHERE group_id=?').bind(group),
+            env.DB.prepare('DELETE FROM subscriptions WHERE group_id=?').bind(group),
+          ]);
+          ctx.waitUntil(sendReply(env, group, event.id, '本群已取消 GitHub 通知。'));
+          return Response.json({ op: 12 });
+        }
+      } else if (command === 'GitHub状态') {
+        if (!groupSub) {
+          response = `当前群未绑定任何项目。\n可选项目：${projectListText}\n绑定方式：@机器人 绑定GitHub maapetit 绑定码`;
+        } else {
+          const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed FROM notifications WHERE group_id=?').bind(group).first();
+          const repoLabel = groupProject?.repository || groupSub.project;
+          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
+        }
+      } else {
+        response = `GitHub 通知指令：\n绑定GitHub [项目名] 绑定码\nGitHub状态\n取消GitHub 绑定码\n可选项目：${projectListText}\n请先 @机器人，再发送指令。`;
+      }
+      if (changes.length) {
+        await enqueue(env, `qq:${event.id}`, 'reply', [response], group, event.id, changes, enqueueProjectId);
+        ctx.waitUntil(dispatch(env));
+      } else ctx.waitUntil(sendReply(env, group, event.id, response));
+      return Response.json({ op: 12 });
+    }
+
+    if (!groupProject?.assistant) return Response.json({ op: 12 });
+
+    const dup = await env.DB.prepare('SELECT 1 AS found FROM group_messages WHERE group_id=? AND msg_id=? LIMIT 1').bind(group, String(event.id)).first().catch(() => null);
+    if (dup) return Response.json({ op: 12 });
     const quoteText = await recordGroupMessage(env, group, event.id, info, 0);
     if (info.mentioned) {
-      const [rawCmd, ...args] = info.cleanText.replace(/^\//, '').split(/\s+/);
-      const command = rawCmd || '';
-      if (['绑定GitHub', '取消GitHub', 'GitHub状态', 'GitHub帮助'].includes(command)) {
-        let response;
-        const changes = [];
-        if (command === '绑定GitHub' || command === '取消GitHub') {
-          if (!equalSecret(args.join(' '), env.BINDING_CODE)) response = '绑定码不正确，请联系机器人管理员。';
-          else if (command === '绑定GitHub') {
-            if (await env.DB.prepare('SELECT 1 AS found FROM subscriptions WHERE group_id<>? LIMIT 1').bind(group).first()) {
-              response = '机器人已绑定其他群，请联系机器人管理员更换。';
-            } else {
-              changes.push(env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled) SELECT ?,1 WHERE NOT EXISTS(SELECT 1 FROM subscriptions WHERE group_id<>?)
-                ON CONFLICT(group_id) DO UPDATE SET enabled=1`).bind(group, group));
-              response = `已订阅 ${env.REPOSITORY} 的提交、Issue、PR、版本发布、工作流异常以及无限暖暖活动/兑换码推送。请在机器人资料中开启主动消息。`;
-            }
-          } else {
-            await env.DB.batch([
-              env.DB.prepare('DELETE FROM notifications WHERE group_id=?').bind(group),
-              env.DB.prepare('DELETE FROM subscriptions WHERE group_id=?').bind(group),
-            ]);
-            ctx.waitUntil(sendReply(env, group, event.id, '本群已取消 GitHub 通知。'));
-            return Response.json({ op: 12 });
-          }
-        } else if (command === 'GitHub状态') {
-          const subscription = await env.DB.prepare('SELECT enabled FROM subscriptions WHERE group_id=?').bind(group).first();
-          const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed FROM notifications WHERE group_id=?').bind(group).first();
-          response = `${env.REPOSITORY}\n通知状态：${!subscription ? '未绑定' : subscription.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
-        } else response = 'GitHub 通知指令：\n绑定GitHub 绑定码\nGitHub状态\n取消GitHub 绑定码\n请先 @机器人，再发送指令。';
-        if (changes.length) {
-          await enqueue(env, `qq:${event.id}`, 'reply', [response], group, event.id, changes);
-          ctx.waitUntil(dispatch(env));
-        } else ctx.waitUntil(sendReply(env, group, event.id, response));
-        return Response.json({ op: 12 });
-      }
       const lowerCmd = command.toLowerCase();
       if (['帮助', 'help', '菜单', '功能', '指令'].includes(lowerCmd) && args.length === 0) {
         ctx.waitUntil(sendAndRecordBotReply(env, group, event.id, HELP_TEXT, info.senderId, false));
@@ -678,6 +733,12 @@ async function pollExternalFeeds(env) {
 async function status(env) {
   const groups = await env.DB.prepare('SELECT count(*) AS count FROM subscriptions WHERE enabled=1').first();
   const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed,SUM(sent=1) AS sent FROM notifications').first();
+  const subRows = await env.DB.prepare('SELECT project, count(*) AS count FROM subscriptions WHERE enabled=1 GROUP BY project').all().catch(() => ({ results: [] }));
+  const notifRows = await env.DB.prepare(`SELECT e.project AS project,
+    SUM(n.sent=0 AND n.attempts<12) AS pending,
+    SUM(n.sent=0 AND n.attempts>=12) AS failed,
+    SUM(n.sent=1) AS sent
+    FROM notifications n JOIN events e ON e.id=n.event_id GROUP BY e.project`).all().catch(() => ({ results: [] }));
   const msgCount = await env.DB.prepare('SELECT count(*) AS count FROM group_messages').first().catch(() => ({ count: 0 }));
   const codeCount = await env.DB.prepare('SELECT count(*) AS count FROM redeem_codes').first().catch(() => ({ count: 0 }));
   const actCache = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='sra-activity-cache'").first().catch(() => null);
@@ -696,12 +757,30 @@ async function status(env) {
   try { if (actCache?.value) parsedCache = JSON.parse(actCache.value); } catch {}
   try { if (lastSync?.value) parsedSync = JSON.parse(lastSync.value); } catch {}
 
+  const subByProject = new Map((subRows.results || []).map(r => [r.project, Number(r.count || 0)]));
+  const notifByProject = new Map((notifRows.results || []).map(r => [r.project, r]));
+  const projectSummary = getProjects(env).map(p => {
+    const n = notifByProject.get(p.id);
+    return {
+      id: p.id,
+      name: p.name,
+      repository: p.repository,
+      assistant: p.assistant,
+      feeds: p.feeds,
+      groups: subByProject.get(p.id) ?? 0,
+      pending: Number(n?.pending ?? 0),
+      failed: Number(n?.failed ?? 0),
+      sent: Number(n?.sent ?? 0),
+    };
+  });
+
   return Response.json({
     delivery_enabled: env.DELIVERY_ENABLED === 'true',
     groups: groups.count,
     pending: counts.pending ?? 0,
     failed: counts.failed ?? 0,
     sent: counts.sent ?? 0,
+    projects: projectSummary,
     context_messages: msgCount?.count ?? 0,
     feeds: {
       version: parsedCache?.version ?? null,
@@ -717,7 +796,9 @@ export default {
   async fetch(request, env, ctx) {
     try {
       const url = new URL(request.url);
-      if (request.method === 'GET' && url.pathname === '/health') return Response.json({ ok: true, service: 'maanikki-qq-notifier', assistant: true, feeds: true });
+      if (request.method === 'GET' && url.pathname === '/health') {
+        return Response.json({ ok: true, service: 'maanikki-qq-notifier', assistant: true, feeds: true, projects: getProjects(env).map(p => p.id) });
+      }
       if (request.method === 'GET' && url.pathname === '/v1/redeem-codes') {
         return await handlePublicRedeemCodes(env, ctx);
       }
@@ -740,6 +821,7 @@ export default {
         env.DB.prepare('DELETE FROM notifications WHERE sent=1 AND created<?').bind(seconds() - 30 * 86400),
         env.DB.prepare("DELETE FROM events WHERE kind NOT IN ('release','legacy_release','activity','redeem') AND created<? AND id NOT IN (SELECT event_id FROM notifications)").bind(seconds() - 7 * 86400),
         env.DB.prepare('DELETE FROM group_messages WHERE created<?').bind(seconds() - 7 * 86400),
+        env.DB.prepare("DELETE FROM runtime_state WHERE key LIKE 'qq-cmd:%' AND expires_at<?").bind(seconds()),
       ]));
     }
   },

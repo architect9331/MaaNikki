@@ -42,12 +42,14 @@ export function splitAnnouncement(message) {
   return chunks.map((part, index) => `${header}（${index + 1}/${chunks.length}）\n${part}`);
 }
 
-export function formatEvent(type, payload, env) {
+export function formatEvent(type, payload, env, project = null) {
   const showLinks = env.SHOW_LINKS === 'true';
   const text = (value, limit = 160) => clean(value, limit, showLinks);
   const actor = text(payload.sender?.login ?? 'GitHub', 50);
   const action = payload.action;
-  const header = `【GitHub · ${env.REPOSITORY}】`;
+  const repo = project?.repository || env.REPOSITORY;
+  const appName = project?.name || 'MaaNikki';
+  const header = `【GitHub · ${repo}】`;
   let lines;
   let url;
   if (type === 'push') {
@@ -66,9 +68,9 @@ export function formatEvent(type, payload, env) {
     url = item.html_url;
   } else if (type === 'release') {
     if (action !== 'published' || payload.release?.draft) return null;
-    lines = [`【MaaNikki 更新 · ${text(payload.release?.tag_name, 60)}】`,
+    lines = [`【${appName} 更新 · ${text(payload.release?.tag_name, 60)}】`,
       releaseNotes(payload.release?.body, showLinks) || '新版本已发布。',
-      '更新方式：打开 MaaNikki，检查更新。'];
+      `更新方式：打开 ${appName}，检查更新。`];
     if (showLinks && payload.release?.html_url) lines.push(payload.release.html_url);
     return lines.join('\n');
   } else if (type === 'workflow_run') {

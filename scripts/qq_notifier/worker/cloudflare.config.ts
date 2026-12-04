@@ -11,6 +11,7 @@ export default defineConfig({
     env: {
       DB: bindings.d1({ id: '15439779-61ad-4ac0-af92-997212d4590d', name: 'maanikki-qq-notifier' }),
       REPOSITORY: bindings.text('architect9331/MaaNikki'),
+      MAAPETIT_REPOSITORY: bindings.text('architect9331/MaaPetit'),
       SHOW_LINKS: bindings.text('false'),
       DELIVERY_ENABLED: bindings.text('true'),
       LLM_MODEL: bindings.text('gpt-6.1-sol'),
