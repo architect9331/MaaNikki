@@ -64,13 +64,14 @@ def _few_threads(pid) -> bool:
 
 
 def _engine_stopped(pid, stopped) -> bool:
-    """True when the process stays alive with only a handful of threads for a while."""
+    """True when the process stays alive with a visible window and only a handful of threads."""
     deadline = time.monotonic() + ENGINE_STOPPED_SECONDS
     while time.monotonic() < deadline:
-        if not mw.process_alive(pid) or not _few_threads(pid) or stopped():
+        if (not mw.process_alive(pid) or mw.main_window_id(pid) is None
+                or not _few_threads(pid) or stopped()):
             return False
         time.sleep(.25)
-    return mw.process_alive(pid) and _few_threads(pid)
+    return mw.process_alive(pid) and mw.main_window_id(pid) is not None and _few_threads(pid)
 
 
 def _end_stuck_process(pid, details, log):
@@ -127,23 +128,39 @@ def close_connected_game(pid, *, force_on_timeout=False, stopped=lambda: False,
     window_gone = _wait(gone, QUIT_REQUEST_SECONDS, stopped)
     if not window_gone and not stopped() and _engine_stopped(pid, stopped):
         return _end_stuck_process(pid, details, log)
+    window_gone = gone()
     if not window_gone and not stopped():
         # The game can ignore the terminate request; ⌘Q quits it like the menu does.
         log("游戏没有响应退出请求，改为按 ⌘Q 退出。")
         details["command_q"] = mw.send_command_q(pid)
         # The engine can take longer than the first check to wind down after the quit
-        # request, so keep watching for the stuck state while waiting for the window.
-        _wait(lambda: gone() or _few_threads(pid), GRACE_SECONDS, stopped)
-        window_gone = gone()
-        if not window_gone and not stopped() and _engine_stopped(pid, stopped):
-            return _end_stuck_process(pid, details, log)
+        # request, so keep watching for the stuck state across the full grace window.
+        deadline = time.monotonic() + GRACE_SECONDS
+        while not stopped():
+            remaining = max(0.0, deadline - time.monotonic())
+            _wait(lambda: gone() or _few_threads(pid), remaining, stopped)
+            window_gone = gone()
+            if window_gone or stopped():
+                break
+            if _few_threads(pid):
+                if _engine_stopped(pid, stopped):
+                    return _end_stuck_process(pid, details, log)
+                window_gone = gone()
+                if window_gone or stopped():
+                    break
+            if time.monotonic() >= deadline:
+                break
     if not mw.process_alive(pid):
         return CloseResult("closed", "游戏已正常退出。", details)
+    if stopped():
+        return CloseResult("cancelled", "任务已停止；已请求游戏退出，未强制结束。", details)
     if window_gone:
         if had_window and on_window_gone is not None:
             on_window_gone()
         if _wait(lambda: not mw.process_alive(pid), LINGER_SECONDS, stopped):
             return CloseResult("closed", "游戏已正常退出。", details)
+        if stopped():
+            return CloseResult("cancelled", "任务已停止；已请求游戏退出，未强制结束。", details)
         # Known macOS behaviour: the window closes but the process stays behind.
         log("游戏窗口已关闭但进程未退出（macOS 版的已知现象），正在结束残留进程。")
         details["lingering_killed"] = True
