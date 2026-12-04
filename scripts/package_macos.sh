@@ -76,7 +76,26 @@ for item in agent ai resource tasks options licenses interface.json LICENSE THIR
   [[ -e "$item" ]] && cp -R "$item" "$bin_dir/"
 done
 find "$bin_dir/agent" -name '__pycache__' -type d -prune -exec rm -rf {} +
-cp client/src-tauri/icons/icon.icns "$app/Contents/Resources/MaaNikki.icns" 2>/dev/null || true
+if [[ -f client/src-tauri/icons/icon.icns ]]; then
+  cp client/src-tauri/icons/icon.icns "$app/Contents/Resources/MaaNikki.icns"
+else
+  icon_src=""
+  for cand in resource/icon.png client/src-tauri/icons/icon.png; do
+    [[ -f "$cand" ]] && { icon_src="$cand"; break; }
+  done
+  [[ -n "$icon_src" ]] || { echo "Missing app icon source PNG" >&2; exit 1; }
+  iconset="$out/MaaNikki.iconset"
+  rm -rf "$iconset"
+  mkdir -p "$iconset"
+  for sz in 16 32 128 256 512; do
+    sips -s format png -z "$sz" "$sz" "$icon_src" --out "$iconset/icon_${sz}x${sz}.png" >/dev/null
+    sz2=$((sz * 2))
+    sips -s format png -z "$sz2" "$sz2" "$icon_src" --out "$iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$app/Contents/Resources/MaaNikki.icns"
+  rm -rf "$iconset"
+fi
+[[ -s "$app/Contents/Resources/MaaNikki.icns" ]] || { echo "Missing $app/Contents/Resources/MaaNikki.icns" >&2; exit 1; }
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
