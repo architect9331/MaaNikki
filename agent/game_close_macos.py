@@ -58,17 +58,34 @@ def thread_count(pid: int) -> int | None:
                           "little")
 
 
+def _few_threads(pid) -> bool:
+    count = thread_count(pid)
+    return count is not None and count <= ENGINE_STOPPED_THREADS
+
+
 def _engine_stopped(pid, stopped) -> bool:
     """True when the process stays alive with only a handful of threads for a while."""
-    def few_threads():
-        count = thread_count(pid)
-        return count is not None and count <= ENGINE_STOPPED_THREADS
     deadline = time.monotonic() + ENGINE_STOPPED_SECONDS
     while time.monotonic() < deadline:
-        if not mw.process_alive(pid) or not few_threads() or stopped():
+        if not mw.process_alive(pid) or not _few_threads(pid) or stopped():
             return False
         time.sleep(.25)
-    return mw.process_alive(pid) and few_threads()
+    return mw.process_alive(pid) and _few_threads(pid)
+
+
+def _end_stuck_process(pid, details, log):
+    log("游戏已结束运行，但卡在退出确认上（macOS 版的已知现象），正在结束残留进程。")
+    details["stuck_after_exit"] = True
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return CloseResult("closed", "游戏已正常退出。", details)
+    if _wait(lambda: not mw.process_alive(pid), FORCE_WAIT_SECONDS, lambda: False):
+        return CloseResult("closed", "游戏已退出，残留进程已结束。", details)
+    mw.terminate(pid, force=True)
+    if _wait(lambda: not mw.process_alive(pid), FORCE_WAIT_SECONDS, lambda: False):
+        return CloseResult("closed", "游戏已退出，残留进程已结束。", details)
+    return CloseResult("error", "强制结束后游戏进程仍未退出，请在「强制退出」里手动结束。", details)
 
 
 def _wait(predicate, seconds, stopped):
@@ -109,23 +126,17 @@ def close_connected_game(pid, *, force_on_timeout=False, stopped=lambda: False,
     gone = lambda: not mw.process_alive(pid) or mw.main_window_id(pid) is None  # noqa: E731
     window_gone = _wait(gone, QUIT_REQUEST_SECONDS, stopped)
     if not window_gone and not stopped() and _engine_stopped(pid, stopped):
-        log("游戏已结束运行，但卡在退出确认上（macOS 版的已知现象），正在结束残留进程。")
-        details["stuck_after_exit"] = True
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return CloseResult("closed", "游戏已正常退出。", details)
-        if _wait(lambda: not mw.process_alive(pid), FORCE_WAIT_SECONDS, lambda: False):
-            return CloseResult("closed", "游戏已退出，残留进程已结束。", details)
-        mw.terminate(pid, force=True)
-        if _wait(lambda: not mw.process_alive(pid), FORCE_WAIT_SECONDS, lambda: False):
-            return CloseResult("closed", "游戏已退出，残留进程已结束。", details)
-        return CloseResult("error", "强制结束后游戏进程仍未退出，请在「强制退出」里手动结束。", details)
+        return _end_stuck_process(pid, details, log)
     if not window_gone and not stopped():
         # The game can ignore the terminate request; ⌘Q quits it like the menu does.
         log("游戏没有响应退出请求，改为按 ⌘Q 退出。")
         details["command_q"] = mw.send_command_q(pid)
-        window_gone = _wait(gone, GRACE_SECONDS, stopped)
+        # The engine can take longer than the first check to wind down after the quit
+        # request, so keep watching for the stuck state while waiting for the window.
+        _wait(lambda: gone() or _few_threads(pid), GRACE_SECONDS, stopped)
+        window_gone = gone()
+        if not window_gone and not stopped() and _engine_stopped(pid, stopped):
+            return _end_stuck_process(pid, details, log)
     if not mw.process_alive(pid):
         return CloseResult("closed", "游戏已正常退出。", details)
     if window_gone:
