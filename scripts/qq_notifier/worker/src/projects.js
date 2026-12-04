@@ -8,15 +8,21 @@ export function getProjects(env) {
       repository: maanikkiRepo,
       aliases: ['maanikki', 'nikki', '无限暖暖', maanikkiRepo.toLowerCase()],
       assistant: true,
+      autonomous: true,
+      welcome: true,
       feeds: true,
+      strictAtMention: false,
     },
     {
       id: 'maapetit',
       name: 'MaaPetit',
       repository: maapetitRepo,
       aliases: ['maapetit', 'petit', '星布谷地', maapetitRepo.toLowerCase()],
-      assistant: false,
+      assistant: true,
+      autonomous: false,
+      welcome: false,
       feeds: false,
+      strictAtMention: true,
     },
   ];
 }

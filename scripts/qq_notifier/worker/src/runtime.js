@@ -8,7 +8,7 @@ import {
   syncRedeemCodes,
 } from './feeds.js';
 import { formatEvent, sanitizeUrls, splitAnnouncement } from './format.js';
-import { HELP_TEXT, KNOWLEDGE_PROMPT, WELCOME_TEXT } from './knowledge.js';
+import { getProjectAssistantConfig } from './knowledge.js';
 import {
   getDefaultProject,
   getProjectById,
@@ -240,8 +240,10 @@ async function sendReply(env, group, messageId, content, msgSeq = 1) {
   return true;
 }
 
-async function getRecentProjectUpdates(env, projectId = 'maanikki') {
+async function getRecentProjectUpdates(env, project = null) {
   try {
+    const projectId = project?.id || 'maanikki';
+    const includeFeeds = project ? Boolean(project.feeds) : true;
     const rels = await env.DB.prepare("SELECT parts FROM events WHERE project=? AND kind='release' ORDER BY created DESC LIMIT 2").bind(projectId).all();
     const evs = await env.DB.prepare("SELECT parts FROM events WHERE project=? AND kind IN ('push','issues','pull_request') ORDER BY created DESC LIMIT 3").bind(projectId).all();
     const sections = [];
@@ -259,21 +261,25 @@ async function getRecentProjectUpdates(env, projectId = 'maanikki') {
       } catch { return ''; }
     }).filter(Boolean);
     if (recent.length) sections.push(`【近期仓库提交与动态】\n${recent.join('\n---\n').slice(0, 500)}`);
-    const feedsSummary = await getFeedsContextSummary(env);
-    if (feedsSummary) sections.push(feedsSummary);
+    if (includeFeeds) {
+      const feedsSummary = await getFeedsContextSummary(env);
+      if (feedsSummary) sections.push(feedsSummary);
+    }
     return sections.join('\n\n');
   } catch {
     return '';
   }
 }
 
-function extractMessageInfo(event, isExplicitAt) {
+function extractMessageInfo(event, isExplicitAt, strictAtMention = false) {
   const raw = String(event.content ?? '').replace(/<faceType=[^>]+>/g, '[表情]');
   const hasBotAtTag = /<@!?(?:\d+|7165D8ED90FF2AE58C3E181A57B5CF42)>/i.test(raw);
   const hasOtherAtTag = !hasBotAtTag && !isExplicitAt && /<@!?[0-9A-Za-z_]+>/.test(raw);
   let cleanText = raw.replace(/<@!?[0-9A-Za-z_]+>/g, '').replace(/^[“"'「『\s]+|[”"'」』\s]+$/g, '').trim();
-  const prefixMatch = cleanText.match(/^@(?:Arc9332|MaaNikki|机器人|小助手)\s*/i)
-    || cleanText.match(/^(?:Arc9332|MaaNikki|机器人|小助手)(?:[，,：:\s]+|$)/i);
+  const prefixMatch = strictAtMention
+    ? cleanText.match(/^@Arc9332(?:[，,：:\s]+|$)/i)
+    : (cleanText.match(/^@(?:Arc9332|MaaNikki|机器人|小助手)\s*/i)
+      || cleanText.match(/^(?:Arc9332|MaaNikki|机器人|小助手)(?:[，,：:\s]+|$)/i));
   if (prefixMatch) cleanText = cleanText.slice(prefixMatch[0].length).replace(/^[“"'「『\s]+|[”"'」』\s]+$/g, '').trim();
   const mentioned = Boolean(isExplicitAt || hasBotAtTag || prefixMatch);
   const senderId = String(event.author?.member_openid ?? event.author?.id ?? 'unknown');
@@ -379,7 +385,9 @@ function cleanAssistantReply(raw) {
   return text;
 }
 
-async function callAssistantLLM(env, group, info, quoteText, mode) {
+async function callAssistantLLM(env, group, info, quoteText, mode, project = null) {
+  const activeProject = project || getDefaultProject(env);
+  const { knowledgePrompt } = getProjectAssistantConfig(activeProject.id);
   const apiKey = String(env.LLM_API_KEY || '').trim();
   const endpoints = String(env.LLM_API_BASE || '').split(',')
     .map(s => s.trim())
@@ -427,8 +435,8 @@ async function callAssistantLLM(env, group, info, quoteText, mode) {
   const contentParts = dataUrls.length
     ? [{ type: 'text', text: userPrompt }, ...dataUrls.map(url => ({ type: 'image_url', image_url: { url } }))]
     : userPrompt;
-  const recentUpdates = await getRecentProjectUpdates(env);
-  const systemPrompt = [KNOWLEDGE_PROMPT, recentUpdates, modeRule].filter(Boolean).join('\n\n');
+  const recentUpdates = await getRecentProjectUpdates(env, activeProject);
+  const systemPrompt = [knowledgePrompt, recentUpdates, modeRule].filter(Boolean).join('\n\n');
   const model = env.LLM_MODEL || 'gpt-6.1-sol';
 
   let lastErr = null;
@@ -495,13 +503,13 @@ async function sendAndRecordBotReply(env, group, messageId, text, senderId, isAu
   ).run().catch(() => {});
 }
 
-async function handleAssistantTurn(env, group, msgId, info, quoteText, mode) {
-  const reply = await callAssistantLLM(env, group, info, quoteText, mode);
+async function handleAssistantTurn(env, group, msgId, info, quoteText, mode, project = null) {
+  const reply = await callAssistantLLM(env, group, info, quoteText, mode, project);
   if (!reply) return;
   await sendAndRecordBotReply(env, group, msgId, reply, info.senderId, mode === 'autonomous');
 }
 
-async function handleAutonomousMessage(env, group, msgId, info, quoteText) {
+async function handleAutonomousMessage(env, group, msgId, info, quoteText, project = null) {
   await new Promise(r => setTimeout(r, 1800));
   const now = seconds();
   const state = await getAssistantState(env, group);
@@ -518,7 +526,7 @@ async function handleAutonomousMessage(env, group, msgId, info, quoteText) {
   for (const r of newer.results || []) {
     if (r.is_bot || r.mentioned || r.sender_id === info.senderId) return;
   }
-  await handleAssistantTurn(env, group, msgId, info, quoteText, isFollowUp ? 'explicit' : 'autonomous');
+  await handleAssistantTurn(env, group, msgId, info, quoteText, isFollowUp ? 'explicit' : 'autonomous', project);
 }
 
 async function setGroupMute(env, group, minutes) {
@@ -554,24 +562,27 @@ async function qqWebhook(request, env, ctx) {
   } else if (['GROUP_ADD_ROBOT', 'GROUP_MEMBER_ADD'].includes(payload.t)) {
     const groupSub = await env.DB.prepare('SELECT project FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
     const groupProject = groupSub ? getProjectById(groupSub.project, env) : null;
-    if (groupProject?.assistant) {
-      const state = await getAssistantState(env, group);
-      const now = seconds();
-      if (now - (state.last_welcome_at || 0) >= 300) {
-        await env.DB.prepare('INSERT INTO group_assistant_state(group_id,last_welcome_at) VALUES(?,?) ON CONFLICT(group_id) DO UPDATE SET last_welcome_at=excluded.last_welcome_at')
-          .bind(group, now).run().catch(() => {});
-        ctx.waitUntil(sendReply(env, group, event.id || null, WELCOME_TEXT));
+    if (groupProject?.welcome) {
+      const { welcomeText } = getProjectAssistantConfig(groupProject.id);
+      if (welcomeText) {
+        const state = await getAssistantState(env, group);
+        const now = seconds();
+        if (now - (state.last_welcome_at || 0) >= 300) {
+          await env.DB.prepare('INSERT INTO group_assistant_state(group_id,last_welcome_at) VALUES(?,?) ON CONFLICT(group_id) DO UPDATE SET last_welcome_at=excluded.last_welcome_at')
+            .bind(group, now).run().catch(() => {});
+          ctx.waitUntil(sendReply(env, group, event.id || null, welcomeText));
+        }
       }
     }
   } else if (payload.t === 'GROUP_AT_MESSAGE_CREATE' || payload.t === 'GROUP_MESSAGE_CREATE') {
     if (!event.id) return Response.json({ op: 12 });
+    const groupSub = await env.DB.prepare('SELECT project, enabled FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
+    const groupProject = groupSub ? getProjectById(groupSub.project, env) : null;
     const isExplicitAt = payload.t === 'GROUP_AT_MESSAGE_CREATE';
-    const info = extractMessageInfo(event, isExplicitAt);
+    const info = extractMessageInfo(event, isExplicitAt, Boolean(groupProject?.strictAtMention));
     const [rawCmd, ...args] = info.cleanText.replace(/^\//, '').split(/\s+/);
     const command = rawCmd || '';
     const isGitHubCommand = info.mentioned && ['绑定GitHub', '取消GitHub', 'GitHub状态', 'GitHub帮助'].includes(command);
-    const groupSub = await env.DB.prepare('SELECT project, enabled FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
-    const groupProject = groupSub ? getProjectById(groupSub.project, env) : null;
 
     if (isGitHubCommand) {
       const cmdGuard = await env.DB.prepare("INSERT OR IGNORE INTO runtime_state(key,value,expires_at) VALUES(?,'1',?)")
@@ -647,33 +658,34 @@ async function qqWebhook(request, env, ctx) {
     const dup = await env.DB.prepare('SELECT 1 AS found FROM group_messages WHERE group_id=? AND msg_id=? LIMIT 1').bind(group, String(event.id)).first().catch(() => null);
     if (dup) return Response.json({ op: 12 });
     const quoteText = await recordGroupMessage(env, group, event.id, info, 0);
+    const assistantConfig = getProjectAssistantConfig(groupProject.id);
     if (info.mentioned) {
       const lowerCmd = command.toLowerCase();
       if (['帮助', 'help', '菜单', '功能', '指令'].includes(lowerCmd) && args.length === 0) {
-        ctx.waitUntil(sendAndRecordBotReply(env, group, event.id, HELP_TEXT, info.senderId, false));
-      } else if (['迎新', '新手', '新人', '上手', '教程'].includes(lowerCmd) && args.length === 0) {
-        ctx.waitUntil(sendAndRecordBotReply(env, group, event.id, WELCOME_TEXT, info.senderId, false));
-      } else if (['活动', '当前活动', '活动日历', '日历', '版本活动'].includes(lowerCmd) && args.length === 0) {
+        ctx.waitUntil(sendAndRecordBotReply(env, group, event.id, assistantConfig.helpText, info.senderId, false));
+      } else if (groupProject.welcome && assistantConfig.welcomeText && ['迎新', '新手', '新人', '上手', '教程'].includes(lowerCmd) && args.length === 0) {
+        ctx.waitUntil(sendAndRecordBotReply(env, group, event.id, assistantConfig.welcomeText, info.senderId, false));
+      } else if (groupProject.feeds && ['活动', '当前活动', '活动日历', '日历', '版本活动'].includes(lowerCmd) && args.length === 0) {
         ctx.waitUntil(formatActivitiesReply(env).then(reply => sendAndRecordBotReply(env, group, event.id, reply, info.senderId, false)));
-      } else if (['兑换码', '礼包码', '福利码', '最新兑换码'].includes(lowerCmd) && args.length === 0) {
+      } else if (groupProject.feeds && ['兑换码', '礼包码', '福利码', '最新兑换码'].includes(lowerCmd) && args.length === 0) {
         ctx.waitUntil(formatRedeemCodesReply(env).then(reply => sendAndRecordBotReply(env, group, event.id, reply, info.senderId, false)));
-      } else if (['安静', '闭嘴', '潜水', '静音'].includes(lowerCmd)) {
+      } else if (groupProject.autonomous && ['安静', '闭嘴', '潜水', '静音'].includes(lowerCmd)) {
         const mins = Math.min(1440, Math.max(1, Number.parseInt(args[0] || '60', 10) || 60));
         await setGroupMute(env, group, mins);
         ctx.waitUntil(sendAndRecordBotReply(env, group, event.id, `好的，未来 ${mins} 分钟内我只响应 @ 消息，暂停自动接话（发送「@我 说话」可随时恢复）。`, info.senderId, false));
-      } else if (['说话', '活跃', '解除静音', '恢复'].includes(lowerCmd) && args.length === 0) {
+      } else if (groupProject.autonomous && ['说话', '活跃', '解除静音', '恢复'].includes(lowerCmd) && args.length === 0) {
         await setGroupMute(env, group, 0);
         ctx.waitUntil(sendAndRecordBotReply(env, group, event.id, '已恢复自动接话模式。', info.senderId, false));
       } else if (['重置', '清空', '清空上下文', 'reset', 'clear'].includes(lowerCmd) && args.length === 0) {
         await env.DB.prepare('DELETE FROM group_messages WHERE group_id=?').bind(group).run().catch(() => {});
         ctx.waitUntil(sendReply(env, group, event.id, '已清空本群的近期对话上下文记忆。'));
       } else {
-        ctx.waitUntil(handleAssistantTurn(env, group, event.id, info, quoteText, 'explicit'));
+        ctx.waitUntil(handleAssistantTurn(env, group, event.id, info, quoteText, 'explicit', groupProject));
       }
-    } else {
+    } else if (groupProject.autonomous) {
       const state = await getAssistantState(env, group);
       if (canConsiderAutonomous(info.cleanText, info.imageUrls, state, info.senderId, info.hasOtherAtTag)) {
-        ctx.waitUntil(handleAutonomousMessage(env, group, event.id, info, quoteText));
+        ctx.waitUntil(handleAutonomousMessage(env, group, event.id, info, quoteText, groupProject));
       }
     }
   }
@@ -766,6 +778,7 @@ async function status(env) {
       name: p.name,
       repository: p.repository,
       assistant: p.assistant,
+      autonomous: Boolean(p.autonomous),
       feeds: p.feeds,
       groups: subByProject.get(p.id) ?? 0,
       pending: Number(n?.pending ?? 0),

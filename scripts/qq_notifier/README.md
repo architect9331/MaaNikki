@@ -29,11 +29,11 @@
 
 ```text
 @机器人 绑定GitHub 绑定码                # 默认绑定 maanikki（含活动/兑换码与 AI 群助手）
-@机器人 绑定GitHub maapetit 绑定码       # 绑定 maapetit（仅 GitHub 仓库更新/动态通知）
+@机器人 绑定GitHub maapetit 绑定码       # 绑定 maapetit（GitHub 通知 + 仅 @ 触发上下文答疑）
 @机器人 GitHub状态
 ```
 
-绑定码使用 Worker 的 `BINDING_CODE`。每个项目独立绑定一个群，按项目隔离 GitHub 通知、外源推送与群助手（`maapetit` 群仅接收 GitHub 通知，不触发 MaaNikki 活动/兑换码推送与 AI 群助手）。QQ 官方使用 `group_openid` 标识群，群号用于人工核对。更换群时先在原群发送 `@机器人 取消GitHub 绑定码`，再到新群绑定。
+绑定码使用 Worker 的 `BINDING_CODE`。每个项目独立绑定一个群，按项目隔离 GitHub 通知、外源推送与群助手知识库（`maapetit` 群不触发 MaaNikki 活动/兑换码、入群迎新或主动插话，仅在被 `@` 时结合本群上下文与 MaaPetit 项目资料回复）。QQ 官方使用 `group_openid` 标识群，群号用于人工核对。更换群时先在原群发送 `@机器人 取消GitHub 绑定码`，再到新群绑定。
 
 默认公告提供客户端内检查更新的入口。QQ 开放平台配置好对应域名的 URL 权限后，可将 `SHOW_LINKS` 改为 `true`。
 
