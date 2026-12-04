@@ -25,7 +25,7 @@
    - **辅助功能**（「系统设置 → 隐私与安全性 → 辅助功能」）：用来向游戏发送键盘和鼠标操作。
 4. 美鸭梨登录信息保存在 macOS 钥匙串里。第一次同步时钥匙串会询问是否允许，选「始终允许」即可。
 
-可以用 `shasum -a 256 MaaNikki-v<版本>-macos-arm64.zip` 核对下载文件，结果应与同名 `SHA256SUMS.txt` 一致。
+可以用 `shasum -a 256 MaaNikki-v<版本>-macos-arm64.zip` 核对下载文件，结果应与同版本 `SHA256SUMS.txt` 一致。
 
 ## 与 Windows 版的区别
 

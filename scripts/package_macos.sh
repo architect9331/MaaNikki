@@ -39,14 +39,16 @@ if [[ -z "$python_home" ]]; then
   # The development venv records the standalone interpreter it was made from.
   home_line="$(grep '^home = ' python/pyvenv.cfg 2>/dev/null || true)"
   [[ -n "$home_line" ]] || { echo "Pass --python <CPython 3.12 dir>; ./python/pyvenv.cfg has no home." >&2; exit 1; }
-  python_home="$(cd "${home_line#home = }/.." && pwd)"
+  python_home="$(cd "${home_line#home = }/.." && pwd -P)"
+else
+  python_home="$(cd "$python_home" && pwd -P)"
 fi
 [[ -x "$python_home/bin/python3" ]] || { echo "No bin/python3 under $python_home" >&2; exit 1; }
 "$python_home/bin/python3" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version' \
   || { echo "CPython 3.12 required." >&2; exit 1; }
 
-version="$(python3 -c 'import json; print(json.load(open("interface.json"))["version"])')"
-client_version="$(python3 -c 'import json; print(json.load(open("client/src-tauri/tauri.conf.json"))["version"])')"
+version="$("$python_home/bin/python3" -c 'import json; print(json.load(open("interface.json", encoding="utf-8-sig"))["version"])')"
+client_version="$("$python_home/bin/python3" -c 'import json; print(json.load(open("client/src-tauri/tauri.conf.json", encoding="utf-8-sig"))["version"])')"
 out="artifacts"
 app="$out/MaaNikki.app"
 bin_dir="$app/Contents/Resources/app"
@@ -54,7 +56,7 @@ zip_name="MaaNikki-v${version}-macos-arm64.zip"
 
 if [[ $skip_build -eq 0 ]]; then
   echo "== Building the client (release)"
-  (cd client && pnpm install --frozen-lockfile && pnpm tauri build --no-bundle)
+  (cd client && pnpm install --frozen-lockfile && pnpm build:app)
 fi
 client_bin="client/src-tauri/target/release/mxu"
 [[ -x "$client_bin" ]] || { echo "Missing $client_bin" >&2; exit 1; }
@@ -70,7 +72,7 @@ dir="$(cd "$(dirname "$0")/../Resources/app" && pwd -P)"
 exec "$dir/MaaNikki" "$@"
 LAUNCH
 chmod +x "$app/Contents/MacOS/MaaNikki"
-for item in agent resource tasks options licenses interface.json LICENSE THIRD_PARTY_NOTICES.md; do
+for item in agent ai resource tasks options licenses interface.json LICENSE THIRD_PARTY_NOTICES.md; do
   [[ -e "$item" ]] && cp -R "$item" "$bin_dir/"
 done
 find "$bin_dir/agent" -name '__pycache__' -type d -prune -exec rm -rf {} +
@@ -100,7 +102,14 @@ cp -R "$python_home" "$bin_dir/python"
 # The copy is ours: drop the uv/PEP 668 marker so pip may install into it.
 rm -f "$bin_dir"/python/lib/python3.*/EXTERNALLY-MANAGED
 py="$bin_dir/python/bin/python3"
-"$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location -r requirements.txt
+if "$py" -m pip --version >/dev/null 2>&1; then
+  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location -r requirements.txt
+elif command -v uv >/dev/null 2>&1; then
+  uv pip install --quiet --system --python "$py" -r requirements.txt
+else
+  "$py" -m ensurepip --upgrade
+  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location -r requirements.txt
+fi
 find "$bin_dir/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
 
 echo "== MaaFramework dylibs"

@@ -1,4 +1,4 @@
-name: Build Windows x64
+name: Build Release Packages
 
 on:
   workflow_dispatch:
@@ -79,8 +79,42 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
+  build-macos:
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: astral-sh/setup-uv@v6
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Install standalone CPython 3.12.10
+        run: |
+          uv python install 3.12.10 --managed-python
+          py_bin="$(uv python find 3.12.10 --managed-python)"
+          py_home="$(cd "$(dirname "$py_bin")/.." && pwd -P)"
+          echo "MACOS_PYTHON_HOME=$py_home" >> "$GITHUB_ENV"
+      - name: Build and verify macOS arm64 package
+        run: bash scripts/package_macos.sh --python "$MACOS_PYTHON_HOME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MaaNikki-macOS-arm64
+          path: |
+            artifacts/MaaNikki-v*-macos-arm64.zip
+            artifacts/MaaNikki-v*-macos-arm64-SHA256SUMS.txt
+          if-no-files-found: error
+
   publish:
-    needs: [prepare, build]
+    needs: [prepare, build, build-macos]
     if: >-
       needs.prepare.outputs.should_build == 'true' &&
       github.event_name == 'workflow_dispatch' &&
@@ -101,6 +135,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: MaaNikki-Windows-x64
+          path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: MaaNikki-macOS-arm64
           path: artifacts
       - name: Publish a new project version
         id: publish

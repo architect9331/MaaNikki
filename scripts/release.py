@@ -28,7 +28,7 @@ SOURCE_DIRS = ("agent", "ai", "client", "resource", "tasks", "options", "docs/im
 SOURCE_FILES = ("interface.json", ".gitignore", ".gitattributes", ".node-version",
                 "rust-toolchain.toml", "requirements.txt", "requirements.lock",
                 "README.md", "CHANGELOG.md", "BUILDING.md", "docs/manual.md",
-                "docs/architecture.md",
+                "docs/architecture.md", "docs/macos.md",
                 "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE.md")
 RUNTIME_DIRS = ("agent", "ai", "resource", "tasks", "options")
 GENERATED_DIRS = {"node_modules", "target", "dist", "__pycache__", ".git", "schemas", ".cloudflare", ".wrangler"}

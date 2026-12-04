@@ -141,6 +141,25 @@ def verify_packages(version: str) -> dict[str, str]:
     for name in names:
         if digest(ROOT / "artifacts" / name) != entries[name]:
             raise ValueError(f"Package checksum mismatch: {name}")
+
+    mac_name = f"{prefix}-macos-arm64.zip"
+    mac_sums = ROOT / "artifacts" / f"{prefix}-macos-arm64-SHA256SUMS.txt"
+    mac_zip = ROOT / "artifacts" / mac_name
+    if mac_zip.is_file() or mac_sums.is_file():
+        if not (mac_zip.is_file() and mac_sums.is_file()):
+            raise ValueError("macOS archive and checksum file must both be present")
+        mac_entries = {}
+        for line in mac_sums.read_text(encoding="utf-8").splitlines():
+            match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+            if match is None or match[2] in mac_entries:
+                raise ValueError("Invalid or duplicate macOS SHA256SUMS entry")
+            mac_entries[match[2]] = match[1]
+        if set(mac_entries) != {mac_name}:
+            raise ValueError("macOS SHA256SUMS must contain exactly the macOS archive")
+        if digest(mac_zip) != mac_entries[mac_name]:
+            raise ValueError(f"Package checksum mismatch: {mac_name}")
+        entries[mac_name] = mac_entries[mac_name]
+
     entries[sums.name] = digest(sums)
     return entries
 
