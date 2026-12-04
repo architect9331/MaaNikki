@@ -126,41 +126,70 @@ class Gameplay:
         record = re.sub(r"\s+", "", self.rt.text([740, 310, 360, 60], image=image) or "")
         return bool(re.search(r"最佳[时時][间間][记記][录錄][：:]?暂无", record))
 
+    # Accordion header cards in 魔物试炼幻境 contain a second subtitle line
+    # ("产出：无畏心芒提升素材" etc.) ~30px below the title inside the same ~70px
+    # header card; exclude subtitles and sibling group headers when looking for
+    # expanded child trial rows.
+    _REALM_SUBTITLE_RE = re.compile(r"产出[：:]|提升素材|制衣素材|焕新素材")
+    _REALM_OTHER_GROUP_RE = re.compile(
+        r"巨石岩仔|贪婪囚鸟|魔气怪群|地缚狼首|艺变怪潮|艺蚀魔影|心愿原野|[伊尹]赞之土|西西亚"
+    )
+
     def _find_fearless_child_box(self, frame, header_box):
         """Locate the clickable trial row directly below a 无畏心芒 accordion header."""
         hx, hy, hw, hh = header_box
-        # First prefer an explicit child row mentioning 无畏心芒 or 今日剩余 below the header.
+        # A 2-line accordion header card spans ~65-75px; child rows sit below
+        # the header card (typically ~80-95px below the title y).
+        min_child_y = hy + max(55, hh + 24)
+        # First prefer an explicit child row mentioning 无畏心芒 or 今日剩余 below the header card.
         child_res = self.rt.recognize(
             "MaaNikki_Daily_OCR",
             {"roi": self.REALM_HEADER_ROI, "expected": r"无畏心芒|今日剩[余餘]"},
             image=frame,
         )
         child_items = list(getattr(child_res, "filtered_results", None) or []) if child_res and child_res.hit else []
-        below_explicit = sorted(
-            (list(item.box) for item in child_items if item.box[1] >= hy + max(24, hh)),
-            key=lambda b: (b[1], b[0]),
-        )
+        below_explicit = []
+        for item in child_items:
+            txt = re.sub(r"\s+", "", getattr(item, "text", "") or "")
+            if not txt or self._REALM_SUBTITLE_RE.search(txt) or self._REALM_OTHER_GROUP_RE.search(txt):
+                continue
+            if item.box[1] >= min_child_y:
+                below_explicit.append(list(item.box))
+        below_explicit.sort(key=lambda b: (b[1], b[0]))
         if below_explicit:
             return below_explicit[0]
-        # Otherwise pick the first non-header trial label directly below the header
-        # in the level column (above the next region header / boss group).
-        scan_top = min(670, hy + hh + 6)
+        # Otherwise scan the full left column below the header card (unclipped at
+        # x=REALM_HEADER_ROI[0] so sibling group titles like 巨石岩仔 are read intact
+        # instead of sliced in half at x=145) and pick the first indented child row
+        # strictly above the next boss/region group header.
+        scan_top = min(670, min_child_y)
         scan_h = max(0, min(140, 685 - scan_top))
         if scan_h < 20:
             return None
         below_res = self.rt.recognize(
             "MaaNikki_Daily_OCR",
-            {"roi": [self.REALM_LEVEL_ROI[0], scan_top, self.REALM_LEVEL_ROI[2], scan_h], "expected": ".+"},
+            {"roi": [self.REALM_HEADER_ROI[0], scan_top, self.REALM_HEADER_ROI[2], scan_h], "expected": ".+"},
             image=frame,
         )
         below_items = list(getattr(below_res, "filtered_results", None) or []) if below_res and below_res.hit else []
-        region_pat = re.compile(r"产出[：:]|心愿原野|[伊尹]赞之土|西西亚")
+        next_group_y = None
+        for item in below_items:
+            txt = re.sub(r"\s+", "", getattr(item, "text", "") or "")
+            if txt and self._REALM_OTHER_GROUP_RE.search(txt):
+                y = item.box[1]
+                if next_group_y is None or y < next_group_y:
+                    next_group_y = y
         candidates = []
         for item in below_items:
             txt = re.sub(r"\s+", "", getattr(item, "text", "") or "")
-            if not txt or region_pat.search(txt):
+            if not txt or self._REALM_SUBTITLE_RE.search(txt) or self._REALM_OTHER_GROUP_RE.search(txt):
                 continue
-            candidates.append(list(item.box))
+            bx, by, bw, bh = item.box
+            if next_group_y is not None and by >= next_group_y - 4:
+                continue
+            if bx < 140:
+                continue
+            candidates.append([bx, by, bw, bh])
         candidates.sort(key=lambda b: (b[1], b[0]))
         return candidates[0] if candidates else None
 
@@ -195,26 +224,28 @@ class Gameplay:
             image=frame,
         )
         items = list(getattr(res, "filtered_results", None) or []) if res and res.hit else []
-        fearless_boxes = sorted(
-            (
-                list(item.box)
-                for item in items
-                if "无畏心芒" in re.sub(r"\s+", "", getattr(item, "text", "") or "")
-            ),
-            key=lambda b: (b[1], b[0]),
-        )
+        fearless_boxes = []
+        for item in items:
+            txt = re.sub(r"\s+", "", getattr(item, "text", "") or "")
+            if "无畏心芒" not in txt or self._REALM_SUBTITLE_RE.search(txt):
+                continue
+            fearless_boxes.append(list(item.box))
+        fearless_boxes.sort(key=lambda b: (b[1], b[0]))
         if not fearless_boxes:
             if items:
                 return "not_unlocked"
             return "failed"
 
-        # If both a group header and an expanded child row contain "无畏心芒",
-        # always click the lower child row rather than toggling the top header.
-        if len(fearless_boxes) >= 2 and fearless_boxes[-1][1] - fearless_boxes[0][1] >= 24:
+        # If both a group header and an expanded child row below the header card
+        # contain "无畏心芒", click the lower child row rather than toggling the header.
+        if len(fearless_boxes) >= 2 and fearless_boxes[-1][1] - fearless_boxes[0][1] >= 55:
             if not self.ui.click_box(fearless_boxes[-1]) or not self.rt.pause(0.35):
                 return "failed"
             if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
                 return "selected"
+            frame = self.rt.capture()
+            if frame is None:
+                return "failed"
 
         header_box = fearless_boxes[0]
         chevron = self._realm_chevron_state(frame, header_box[1] - 12, header_box[1] + header_box[3] + 24)
