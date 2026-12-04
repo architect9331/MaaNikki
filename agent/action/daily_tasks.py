@@ -225,6 +225,7 @@ class DailyRun(Executors):
     def score(self):
         from daily.score import (
             SCORE_COLUMN_ROI,
+            active_milestone_y,
             locate_score_pointer,
             reward_track_unlit,
             score_digit_roi,
@@ -235,6 +236,30 @@ class DailyRun(Executors):
         previous = None
         last_image = None
         last_roi = list(SCORE_COLUMN_ROI)
+
+        def _read_digits_at(attempt_idx, anchor_y, prefix, pointer_val):
+            nonlocal last_roi
+            dx, dy, dw, dh = score_digit_roi(anchor_y, image.shape[:2])
+            last_roi = [dx, dy, dw, dh]
+            crop = image[dy:dy + dh, dx:dx + dw]
+            for method, frame in ((f"{prefix}_glyphs", score_image(crop)), (f"{prefix}_original", crop)):
+                if frame is None:
+                    continue
+                result = self.recognize(node, {"roi": [0, 0, frame.shape[1], frame.shape[0]],
+                                               "only_rec": True, "threshold": .8}, image=frame)
+                text = getattr(getattr(result, "best_result", None), "text", "").strip()
+                self.score_reads.append({
+                    "attempt": attempt_idx + 1, "method": method,
+                    "pointer": list(pointer_val) if pointer_val else None,
+                    "anchor_y": anchor_y, "roi": last_roi, "text": text,
+                    "hit": bool(result and result.hit),
+                    "raw": [getattr(item, "text", "") for item in
+                            (getattr(result, "all_results", None) or [])],
+                })
+                if result and result.hit and re.fullmatch(r"[1-5]00", text):
+                    return int(text)
+            return None
+
         for attempt in range(5):
             image = self.capture()
             if image is None:
@@ -243,24 +268,11 @@ class DailyRun(Executors):
             value = None
             pointer = locate_score_pointer(image)
             if pointer is not None:
-                dx, dy, dw, dh = score_digit_roi(pointer[1], image.shape[:2])
-                last_roi = [dx, dy, dw, dh]
-                crop = image[dy:dy + dh, dx:dx + dw]
-                for method, frame in (("pointer_glyphs", score_image(crop)), ("pointer_original", crop)):
-                    if frame is None:
-                        continue
-                    result = self.recognize(node, {"roi": [0, 0, frame.shape[1], frame.shape[0]],
-                                                   "only_rec": True, "threshold": .8}, image=frame)
-                    text = getattr(getattr(result, "best_result", None), "text", "").strip()
-                    self.score_reads.append({
-                        "attempt": attempt + 1, "method": method, "pointer": list(pointer),
-                        "roi": last_roi, "text": text, "hit": bool(result and result.hit),
-                        "raw": [getattr(item, "text", "") for item in
-                                (getattr(result, "all_results", None) or [])],
-                    })
-                    if result and result.hit and re.fullmatch(r"[1-5]00", text):
-                        value = int(text)
-                        break
+                value = _read_digits_at(attempt, pointer[1], "pointer", pointer)
+            if value is None:
+                track_y = active_milestone_y(image)
+                if track_y is not None and (pointer is None or abs(track_y - pointer[1]) > 8):
+                    value = _read_digits_at(attempt, track_y, "track", pointer)
             if value is None:
                 col_roi = list(SCORE_COLUMN_ROI)
                 result = self.recognize(node, {"roi": col_roi, "only_rec": False, "threshold": .8}, image=image)
@@ -280,10 +292,12 @@ class DailyRun(Executors):
                 })
                 if len(matches) == 1:
                     value = matches[0]
-            if value is None and pointer is None:
+            if value is None:
                 # In v3.0 每日灵感, 0 points omits the `<score> ★` badge completely.
                 # Only conclude 0 when the target tab, right-side refresh header, and
                 # all 5 unlit milestone circles are confirmed on the same frame.
+                # Do not gate on `pointer is None` because a reward preview tooltip
+                # hovering over SCORE_POINTER_ROI can contain a 4-point star icon.
                 tab_ok = bool(getattr(self.recognize(ready, image=image), "hit", False))
                 hint_ok = bool(getattr(self.recognize("MaaNikki_Daily_RefreshHint", image=image), "hit", False))
                 unlit = reward_track_unlit(image)

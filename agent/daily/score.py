@@ -5,13 +5,17 @@ import cv2
 import numpy as np
 
 # In v3.0 每日灵感 (both 朝夕心愿 and 星海拾光), the right-side vertical reward track
-# hosts 5 milestone circles at x~1196, y~160..465. When score is 100..500, the game
-# draws `<score> ★` directly to the left of the active milestone circle (digits in
-# x~1092..1142, 4-point golden star pointer in x~1140..1172). When score is 0, no
-# pointer or digit label is drawn and all 5 reward circles remain dark/unlit.
+# hosts 5 milestone circles at x~1196, y~175..463 (spaced ~70px apart inside y=140..490).
+# When score is 100..500, the game draws `<score> ★` directly to the left of the active
+# milestone circle (digits in x~1092..1142, 4-point golden star pointer in x~1144..1172).
+# Keeping SCORE_POINTER_ROI at x>=1144 avoids merging the pointer with the glowing rim of
+# the rightmost Zhaoxi star bottle behind the 400-point badge. When score is 0, no pointer
+# or digit label is drawn and all 5 reward circles remain dark/unlit.
 SCORE_COLUMN_ROI = (1085, 140, 62, 350)
-SCORE_POINTER_ROI = (1138, 140, 36, 350)
+SCORE_POINTER_ROI = (1144, 140, 30, 350)
 REWARD_TRACK_ROI = (1174, 140, 48, 350)
+REWARD_TRACK_SLOTS = 5
+REWARD_SLOT_LIT_GOLD_PX = 120
 
 
 def locate_score_pointer(frame: np.ndarray) -> tuple[int, int] | None:
@@ -31,7 +35,7 @@ def locate_score_pointer(frame: np.ndarray) -> tuple[int, int] | None:
     candidates = []
     for index in range(1, count):
         bx, by, bw, bh, area = stats[index]
-        if area < 60 or not (12 <= bw <= 38 and 12 <= bh <= 42):
+        if area < 60 or not (12 <= bw <= 32 and 12 <= bh <= 52):
             continue
         gold_px = int((gold_mask[by:by + bh, bx:bx + bw] > 0).sum())
         core_px = int((core_mask[by:by + bh, bx:bx + bw] > 0).sum())
@@ -43,6 +47,27 @@ def locate_score_pointer(frame: np.ndarray) -> tuple[int, int] | None:
         return None
     _, cx, cy = candidates[0]
     return cx, cy
+
+
+def active_milestone_y(frame: np.ndarray) -> int | None:
+    """Return the center Y of the topmost lit reward circle on the right track, or None."""
+    if frame is None or frame.size == 0:
+        return None
+    h, w = frame.shape[:2]
+    rx, ry, rw, rh = REWARD_TRACK_ROI
+    if ry + rh > h or rx + rw > w:
+        return None
+    hsv = cv2.cvtColor(frame[ry:ry + rh, rx:rx + rw], cv2.COLOR_BGR2HSV)
+    gold_mask = cv2.inRange(hsv, (10, 40, 130), (35, 255, 255))
+    slot_h = rh // REWARD_TRACK_SLOTS
+    for slot in range(REWARD_TRACK_SLOTS):
+        y0 = slot * slot_h
+        y1 = rh if slot == REWARD_TRACK_SLOTS - 1 else (slot + 1) * slot_h
+        band = gold_mask[y0:y1, :]
+        ys = np.nonzero(band)[0]
+        if len(ys) >= REWARD_SLOT_LIT_GOLD_PX:
+            return ry + y0 + round(float(ys.mean()))
+    return None
 
 
 def score_digit_roi(pointer_y: int, frame_shape: tuple[int, int]) -> list[int]:
