@@ -56,10 +56,28 @@ fn extract_zip_file(zip_path: &str, dest_dir: &str) -> Result<(), String> {
                         .map_err(|e| format!("无法创建父目录 [{}]: {}", p.display(), e))?;
                 }
             }
+            #[cfg(unix)]
+            if file.is_symlink() {
+                use std::io::Read;
+                let mut target = String::new();
+                file.read_to_string(&mut target)
+                    .map_err(|e| format!("无法读取链接 [{}]: {}", outpath.display(), e))?;
+                let _ = std::fs::remove_file(&outpath);
+                std::os::unix::fs::symlink(&target, &outpath)
+                    .map_err(|e| format!("无法创建链接 [{}]: {}", outpath.display(), e))?;
+                continue;
+            }
             let mut outfile = std::fs::File::create(&outpath)
                 .map_err(|e| format!("无法创建文件 [{}]: {}", outpath.display(), e))?;
             std::io::copy(&mut file, &mut outfile)
                 .map_err(|e| format!("无法写入文件 [{}]: {}", outpath.display(), e))?;
+            // The macOS package carries executables (app binary, python, maafw); keep their mode bits.
+            #[cfg(unix)]
+            if let Some(mode) = file.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&outpath, std::fs::Permissions::from_mode(mode & 0o7777))
+                    .map_err(|e| format!("无法设置权限 [{}]: {}", outpath.display(), e))?;
+            }
         }
     }
 
