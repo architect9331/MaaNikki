@@ -433,19 +433,37 @@ class Ability:
     def plan_name(self, roi):
         return re.sub(r"\s+", "", self.ui.text(roi))
 
+    def _plan_name_upscaled(self, roi, frame=None):
+        """Re-read a 720p plan-label ROI at 2x scale so thin strokes like '一'/'二' are preserved."""
+        image = self.rt.frame() if frame is None else frame
+        if image is None or not roi or len(roi) != 4:
+            return ""
+        x, y, w, h = roi
+        x0, y0 = max(0, x - 4), max(0, y - 4)
+        x1, y1 = min(image.shape[1], x + w + 4), min(image.shape[0], y + h + 4)
+        if x1 <= x0 or y1 <= y0:
+            return ""
+        patch = image[y0:y1, x0:x1]
+        up = cv2.resize(patch, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        if up.shape[0] + 100 > 720 or up.shape[1] + 100 > 1280:
+            return ""
+        canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
+        canvas[100:100 + up.shape[0], 100:100 + up.shape[1]] = up
+        return re.sub(r"\s+", "", self.ui.text([95, 95, up.shape[1] + 10, up.shape[0] + 10], image=canvas))
+
     def _header_plan_name(self):
         return self.plan_name(PLAN_HEADER_TEXT_ROI)
 
     def _header_plan_name_upscaled(self):
         """Re-read the plan header at 2x scale so thin trailing strokes like '一' are preserved."""
-        frame = self.rt.frame()
-        if frame is None or frame.shape[0] < 112 or frame.shape[1] < 204:
-            return ""
-        patch = frame[72:112, 16:204]
-        up = cv2.resize(patch, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
-        canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
-        canvas[100:100 + up.shape[0], 100:100 + up.shape[1]] = up
-        return re.sub(r"\s+", "", self.ui.text([95, 95, up.shape[1] + 10, up.shape[0] + 10], image=canvas))
+        return self._plan_name_upscaled(PLAN_HEADER_TEXT_ROI)
+
+    def _read_plan_names(self, entries):
+        """Read all dropdown rows from one 720p frame at 2x scale to preserve thin trailing strokes."""
+        frame = self.rt.capture()
+        if frame is None:
+            return ["" for _ in entries]
+        return [self._plan_name_upscaled(roi, frame=frame) for roi in entries]
 
     def plan_selected(self, *, strict=False):
         if not self.plan_label:
@@ -499,7 +517,7 @@ class Ability:
         entries = [self.ui.roi(f"AreaAbilityPlan{index}Button") for index in (1, 2, 3)]
         last_names = []
         def plan_list_visible():
-            names = [self.plan_name(roi) for roi in entries]
+            names = self._read_plan_names(entries)
             self.rt.evidence.observe("ability_plan", requested=plan, roi=entry, names=names)
             # The list slides down when it opens. A fast capture mid-slide can
             # cut a thin final glyph (方案二 read as 方案), so accept the names
@@ -515,7 +533,7 @@ class Ability:
                                     "header_roi": header, "entry_roi": entry})
         if not open_plan_list():
             raise NavigationError("未能确认能力方案列表，未更改能力轮盘。")
-        names = [self.plan_name(roi) for roi in entries]
+        names = self._read_plan_names(entries)
         cleaned = [_normalize_plan_name(name) for name in names]
         if not cleaned[plan-1] or cleaned.count(cleaned[plan-1]) > 1:
             # A shared name could not tell the permitted plan from another one.
