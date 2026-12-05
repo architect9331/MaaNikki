@@ -1361,9 +1361,23 @@ class Runtime:
 # Chat panel, 1280x720: the friend list column and its bottom 「跳转至好友」 button.
 CHAT_LIST_ROI = [90, 40, 265, 580]
 CHAT_FRIENDS_BUTTON_ROI = [120, 650, 220, 50]
-PROMPTS = {"music": "更改音乐", "bottle": "漂流瓶|查看", "delivery": "投递",
+PROMPTS = {"music": "编辑歌单|更改音乐", "bottle": "漂流瓶|查看", "delivery": "投递",
            "animal": "变身", "chat": "坐下", "bell": "召唤摇铃|摇动星之铃|摇铃"}
 INTERACTION_ROI = [265, 97, 897, 534]
+# v3.0 Sea of Stars gramophone (留声机 / 唱片详情) 1280x720 ROIs calibrated on live captures.
+GRAMOPHONE_TITLE_ROI = [50, 8, 130, 48]
+GRAMOPHONE_CENTER_TRACK_ROI = [165, 326, 385, 48]
+GRAMOPHONE_TRACK_CANDIDATE_YS = (444, 254, 539, 159)
+GRAMOPHONE_TRACK_CLICK_X = 350
+GRAMOPHONE_MAIN_ACTION_ROI = [25, 598, 200, 56]
+GRAMOPHONE_SWITCH_BTN_ROI = [545, 598, 165, 56]
+GRAMOPHONE_MODAL_TITLE_ROI = [540, 96, 200, 62]
+GRAMOPHONE_MODAL_ACTION_ROI = [385, 526, 240, 62]
+GRAMOPHONE_MODAL_ALBUM_BADGE_ROI = [255, 422, 785, 42]
+GRAMOPHONE_ALBUM_SLOTS = (
+    (327, 474), (455, 474), (583, 474),
+    (711, 474), (839, 474), (967, 474),
+)
 
 
 class Executors(Runtime):
@@ -1516,17 +1530,138 @@ class Executors(Runtime):
     def interaction(self, kind):
         if not self._wait_world_prompt(PROMPTS[kind]):
             return False
+        if kind == "music":
+            return self.music_change()
         scope = (
             self.foreground_task("鼠标绑定交互操作")
             if self.game_keys.get("interact").kind == "mouse" else nullcontext()
         )
         with scope:
-            if kind == "music":
-                # No dedicated music-page marker is available; submit only once.
-                return self.key("interact", 1)
             if kind == "delivery":
                 return self.delivery_page() and self.delivery_confirm()
         return False
+
+    def music_page(self):
+        source = self.ui.feature(text=PROMPTS["music"], roi=INTERACTION_ROI)
+        destination = self.ui.feature(text="^留声机$", roi=GRAMOPHONE_TITLE_ROI)
+        scope = (
+            self.foreground_task("鼠标绑定交互操作")
+            if self.game_keys.get("interact").kind == "mouse" else nullcontext()
+        )
+        with scope:
+            return self.ui.enter_page(
+                lambda: self.key("interact", 0), destination, source=source,
+                recover=lambda: self.main() and self.ui.wait_page(source),
+            )
+
+    def _gramophone_center_track(self, image=None):
+        return re.sub(r"\s+", "", self.ui.text(GRAMOPHONE_CENTER_TRACK_ROI, image=image))
+
+    def _gramophone_unlocked_track_ys(self, frame=None):
+        """Return candidate adjacent track row Y centers that contain an unlocked track title."""
+        image = self.capture() if frame is None else frame
+        if image is None:
+            return []
+        unlocked = []
+        for cy in GRAMOPHONE_TRACK_CANDIDATE_YS:
+            x0 = 196 if cy in (539, 159) else 165
+            roi = [x0, cy - 23, 550 - x0, 48]
+            result = self.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": r".+"}, image=image)
+            if not result or not result.hit or not result.best_result:
+                continue
+            bx, by, bw, bh = result.best_result.box
+            patch = image[by:by + bh, bx:bx + bw]
+            # Unlocked track titles render bright white (~249..251), whereas locked rows render dim gray (~190).
+            if patch.size and int(patch.max()) >= 215:
+                unlocked.append(cy)
+        return unlocked
+
+    def _gramophone_set_playing(self, action_roi):
+        return bool(
+            self.ui.find(roi=action_roi, text="设为当前播放", exact=True, scroll=False)
+            and self.ui.wait_text(r"^取消当前播放$", action_roi, attempts=6)
+        )
+
+    def _gramophone_toggle_replay(self, action_roi):
+        return bool(
+            self.text(action_roi, r"^取消当前播放$")
+            and self.ui.find(roi=action_roi, text="取消当前播放", exact=True, scroll=False)
+            and self.ui.wait_text(r"^设为当前播放$", action_roi, attempts=6)
+            and self._gramophone_set_playing(action_roi)
+        )
+
+    def music_change(self):
+        # Legacy direct-switch prompt (pre-3.0) has no gramophone panel.
+        prompt_text = self.ui.text(INTERACTION_ROI)
+        if "更改音乐" in prompt_text and "编辑歌单" not in prompt_text:
+            scope = (
+                self.foreground_task("鼠标绑定交互操作")
+                if self.game_keys.get("interact").kind == "mouse" else nullcontext()
+            )
+            with scope:
+                return self.key("interact", 1)
+        if not self.music_page():
+            return False
+        self.ui.wait_text(r"设为当前播放|取消当前播放|切换歌单", [25, 598, 690, 56], attempts=4)
+        # Priority 1: switch to another unlocked track directly on the main 留声机 screen,
+        # then click 设为当前播放 if the album/track is not yet active.
+        frame = self.capture()
+        before_track = self._gramophone_center_track(frame)
+        switched_track = False
+        for cy in self._gramophone_unlocked_track_ys(frame):
+            if self.stopped:
+                return False
+            if not self.action("Click", target=[GRAMOPHONE_TRACK_CLICK_X, cy]) or not self.pause(.35):
+                return False
+            for _ in range(4):
+                after_track = self._gramophone_center_track()
+                if after_track and after_track != before_track:
+                    switched_track = True
+                    break
+                if not self.pause(.25):
+                    return False
+            if switched_track:
+                break
+        if switched_track:
+            if self.ui.wait_text(r"^设为当前播放$", GRAMOPHONE_MAIN_ACTION_ROI, attempts=2):
+                return self._gramophone_set_playing(GRAMOPHONE_MAIN_ACTION_ROI)
+            if self.text(GRAMOPHONE_MAIN_ACTION_ROI, r"^取消当前播放$"):
+                return True
+        if self.text(GRAMOPHONE_MAIN_ACTION_ROI, r"^设为当前播放$"):
+            return self._gramophone_set_playing(GRAMOPHONE_MAIN_ACTION_ROI)
+        # Priority 2: switch to another unlocked album via 切换歌单 -> 唱片详情.
+        gramophone_ready = self.ui.feature(text="^留声机$", roi=GRAMOPHONE_TITLE_ROI)
+        modal_ready = self.ui.feature(text="^唱片详情$", roi=GRAMOPHONE_MODAL_TITLE_ROI)
+        if self.ui.enter_page(
+            lambda: self.ui.find(roi=GRAMOPHONE_SWITCH_BTN_ROI, text="切换歌单", exact=True, scroll=False),
+            modal_ready, source=gramophone_ready, recover=self.music_page,
+        ):
+            self.ui.wait_text(r"设为当前播放|取消当前播放", GRAMOPHONE_MODAL_ACTION_ROI, attempts=4)
+            playing = self.recognize(
+                "MaaNikki_Daily_OCR",
+                {"roi": GRAMOPHONE_MODAL_ALBUM_BADGE_ROI, "expected": r"^正在播放$"},
+            )
+            playing_x = (
+                playing.box[0] + playing.box[2] / 2
+                if (playing and playing.hit and playing.box) else None
+            )
+            candidates = [
+                pt for pt in GRAMOPHONE_ALBUM_SLOTS
+                if playing_x is None or abs(pt[0] - playing_x) >= 64
+            ]
+            if not self.text(GRAMOPHONE_MODAL_ACTION_ROI, r"^设为当前播放$"):
+                for cx, cy in candidates:
+                    if self.stopped:
+                        return False
+                    if not self.action("Click", target=[cx, cy]) or not self.pause(.35):
+                        return False
+                    if self.ui.wait_text(r"^设为当前播放$", GRAMOPHONE_MODAL_ACTION_ROI, attempts=3):
+                        break
+            if self.text(GRAMOPHONE_MODAL_ACTION_ROI, r"^设为当前播放$"):
+                return self._gramophone_set_playing(GRAMOPHONE_MODAL_ACTION_ROI)
+            # Priority 3: fallback when only one unlocked song & album exist — cancel then re-enable playback.
+            return self._gramophone_toggle_replay(GRAMOPHONE_MODAL_ACTION_ROI)
+        return self._gramophone_toggle_replay(GRAMOPHONE_MAIN_ACTION_ROI)
 
     def delivery_page(self):
         source = self.ui.feature(text=PROMPTS["delivery"], roi=INTERACTION_ROI)
