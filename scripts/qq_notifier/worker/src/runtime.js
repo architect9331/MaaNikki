@@ -802,12 +802,10 @@ async function qqWebhook(request, env, ctx) {
           response = `未识别的项目名称，可选项目：${projectListText}。\n用法：@机器人 绑定GitHub maapetit 绑定码`;
         } else if (!equalSecret(code, env.BINDING_CODE)) {
           response = '绑定码不正确，请联系机器人管理员。';
-        } else if (await env.DB.prepare('SELECT 1 AS found FROM subscriptions WHERE project=? AND group_id<>? LIMIT 1').bind(targetProject.id, group).first()) {
-          response = `项目 ${targetProject.name} 已绑定其他群，请联系机器人管理员先在原群取消绑定。`;
         } else {
           enqueueProjectId = targetProject.id;
-          changes.push(env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project) SELECT ?,1,? WHERE NOT EXISTS(SELECT 1 FROM subscriptions WHERE project=? AND group_id<>?)
-            ON CONFLICT(group_id) DO UPDATE SET enabled=1,project=excluded.project`).bind(group, targetProject.id, targetProject.id, group));
+          changes.push(env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project) VALUES(?,1,?)
+            ON CONFLICT(group_id) DO UPDATE SET enabled=1,project=excluded.project`).bind(group, targetProject.id));
           response = targetProject.feeds
             ? `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布、工作流异常以及无限暖暖活动/兑换码推送。请在机器人资料中开启主动消息。`
             : `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布和工作流异常。请在机器人资料中开启主动消息。`;

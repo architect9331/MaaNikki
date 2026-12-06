@@ -25,15 +25,15 @@
 
 依赖版本见 `worker/package-lock.json`，配置字段见 `worker/cloudflare.config.ts`。QQ 凭据、GitHub Webhook Secret、绑定码、管理令牌及 LLM 接口配置通过 Worker Secrets 配置。
 
-将机器人加入目标 QQ 群（MaaNikki 群 **654174255** / MaaPetit 群 **1131051992**），在机器人资料中开启主动消息，然后在群内发送：
+将机器人加入目标 QQ 群（MaaNikki 群 **654174255** / MaaPetit 用户 1 群 **1131051992**、用户 2 群 **1139251633**、开发群 **1136899996**），在机器人资料中开启主动消息，然后在群内发送：
 
 ```text
 @机器人 绑定GitHub 绑定码                # 默认绑定 maanikki（含活动/兑换码与 AI 群助手）
-@机器人 绑定GitHub maapetit 绑定码       # 绑定 maapetit（GitHub 通知 + 仅 @ 触发上下文答疑）
+@机器人 绑定GitHub maapetit 绑定码       # 绑定 maapetit（支持多群同时订阅 GitHub 通知；@ 答疑暂关）
 @机器人 GitHub状态
 ```
 
-绑定码使用 Worker 的 `BINDING_CODE`。每个项目独立绑定一个群，按项目隔离 GitHub 通知、外源推送与群助手知识库（`maapetit` 群不触发 MaaNikki 活动/兑换码、入群迎新或主动插话，仅在被 `@` 时结合本群上下文与 MaaPetit 项目资料回复）。QQ 官方使用 `group_openid` 标识群，群号用于人工核对。更换群时先在原群发送 `@机器人 取消GitHub 绑定码`，再到新群绑定。
+绑定码使用 Worker 的 `BINDING_CODE`。每个项目支持绑定一个或多个群，按项目隔离 GitHub 通知、外源推送与群助手知识库（`maapetit` 群仅接收 MaaPetit GitHub 通知，不触发 MaaNikki 活动/兑换码、入群迎新，且 `@` 上下文答疑当前暂时关闭）。QQ 官方使用 `group_openid` 标识群，群号用于人工核对。需要退订时在对应群发送 `@机器人 取消GitHub 绑定码`。
 
 默认公告提供客户端内检查更新的入口。QQ 开放平台配置好对应域名的 URL 权限后，可将 `SHOW_LINKS` 改为 `true`。
 

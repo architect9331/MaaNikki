@@ -18,7 +18,7 @@ export function getProjects(env) {
       name: 'MaaPetit',
       repository: maapetitRepo,
       aliases: ['maapetit', 'petit', '星布谷地', maapetitRepo.toLowerCase()],
-      assistant: true,
+      assistant: false,
       autonomous: false,
       welcome: false,
       feeds: false,
