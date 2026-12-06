@@ -506,6 +506,24 @@ pub async fn pearpal_complete_login(
     momo_token: String,
     momo_nid: String,
 ) -> Result<(), String> {
+    let is_keepalive = window.label() == "pearpal-keepalive";
+    let result = complete_login(app, window, momo_token, momo_nid).await;
+    if let Err(err) = &result {
+        // The keep-alive page swallows the error and keeps polling, so this is the only trace of
+        // why a renewal ran into its timeout.
+        if is_keepalive {
+            log::warn!("PearPal keep-alive credential handover rejected: {}", err);
+        }
+    }
+    result
+}
+
+async fn complete_login(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    momo_token: String,
+    momo_nid: String,
+) -> Result<(), String> {
     let label = window.label().to_string();
     let is_keepalive = label == "pearpal-keepalive";
     let generation = LOGIN_GENERATION.load(Ordering::SeqCst);
@@ -789,6 +807,11 @@ async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepA
     let map_url: tauri::Url = MAP_URL.parse().unwrap();
     let built = WebviewWindowBuilder::new(app, "pearpal-keepalive", WebviewUrl::External(map_url))
         .title("美鸭梨会话保活")
+        .on_page_load(|_, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                log::debug!("PearPal keep-alive page loaded: {}", payload.url());
+            }
+        })
         .inner_size(1024.0, 720.0)
         .visible(false)
         // WebKit suspends timers in hidden views; the keep-alive script polls with setInterval.
