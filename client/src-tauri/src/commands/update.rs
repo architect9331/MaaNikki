@@ -62,6 +62,9 @@ fn extract_zip_file(zip_path: &str, dest_dir: &str) -> Result<(), String> {
                 let mut target = String::new();
                 file.read_to_string(&mut target)
                     .map_err(|e| format!("无法读取链接 [{}]: {}", outpath.display(), e))?;
+                if !link_stays_inside(std::path::Path::new(dest_dir), &outpath, &target) {
+                    return Err(format!("更新包链接指向包外：{} -> {}", file.name(), target));
+                }
                 let _ = std::fs::remove_file(&outpath);
                 std::os::unix::fs::symlink(&target, &outpath)
                     .map_err(|e| format!("无法创建链接 [{}]: {}", outpath.display(), e))?;
@@ -83,6 +86,33 @@ fn extract_zip_file(zip_path: &str, dest_dir: &str) -> Result<(), String> {
 
     info!("extract_zip success");
     Ok(())
+}
+
+/// True when a relative link at `link` pointing to `target` resolves inside `root`.
+#[cfg(unix)]
+fn link_stays_inside(root: &std::path::Path, link: &std::path::Path, target: &str) -> bool {
+    use std::path::Component;
+    let target = std::path::Path::new(target);
+    if target.is_absolute() {
+        return false;
+    }
+    let Some(parent) = link.parent() else { return false };
+    let Ok(rel) = parent.strip_prefix(root) else { return false };
+    let mut depth: Vec<std::ffi::OsString> =
+        rel.components().map(|c| c.as_os_str().to_owned()).collect();
+    for component in target.components() {
+        match component {
+            Component::Normal(name) => depth.push(name.to_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth.pop().is_none() {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 /// 解压 tar.gz/tgz 文件
@@ -168,7 +198,7 @@ pub fn move_file_to_old(file_path: String) -> Result<(), String> {
 
 /// 将文件或目录移动到程序目录下的 cache/old 文件夹，处理重名冲突（内部函数）
 pub fn move_to_old_folder(source: &std::path::Path) -> Result<(), String> {
-    if !source.exists() {
+    if std::fs::symlink_metadata(source).is_err() {
         return Ok(());
     }
 
@@ -400,6 +430,9 @@ fn macos_bundle_payload(_extract: &std::path::Path) -> Option<std::path::PathBuf
 /// 复制单个文件，先尝试将目标文件移动到 old 目录再复制
 /// 如果移动失败，直接尝试覆盖（确保新文件能被复制）
 fn copy_file_with_move_old(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = std::fs::remove_file(dst);
+    }
     // 如果目标文件存在，先尝试移动到 old 目录
     if dst.exists() {
         if let Err(e) = move_to_old_folder(dst) {
@@ -422,6 +455,52 @@ fn copy_file_with_move_old(src: &std::path::Path, dst: &std::path::Path) -> Resu
     })?;
 
     Ok(())
+}
+
+/// Copy one directory entry without following symlinks: links are recreated as links.
+fn copy_entry(
+    entry: &std::fs::DirEntry,
+    src: &std::path::Path,
+    dst: &std::path::Path,
+) -> Result<(), String> {
+    let file_type = entry
+        .file_type()
+        .map_err(|e| format!("无法读取文件类型 [{}]: {}", src.display(), e))?;
+    if file_type.is_symlink() {
+        return copy_symlink(src, dst);
+    }
+    if file_type.is_dir() {
+        copy_dir_recursive(src, dst)
+    } else {
+        copy_file_with_move_old(src, dst)
+    }
+}
+
+#[cfg(unix)]
+fn copy_symlink(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    let target = std::fs::read_link(src)
+        .map_err(|e| format!("无法读取链接 [{}]: {}", src.display(), e))?;
+    if let Ok(meta) = std::fs::symlink_metadata(dst) {
+        if meta.is_dir() {
+            if let Err(e) = move_to_old_folder(dst) {
+                warn!("移动旧目录失败，将直接删除: {}", e);
+                let _ = std::fs::remove_dir_all(dst);
+            }
+        } else {
+            let _ = std::fs::remove_file(dst);
+        }
+    }
+    std::os::unix::fs::symlink(&target, dst)
+        .map_err(|e| format!("无法创建链接 [{}]: {}", dst.display(), e))
+}
+
+#[cfg(not(unix))]
+fn copy_symlink(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    if src.is_dir() {
+        copy_dir_recursive(src, dst)
+    } else {
+        copy_file_with_move_old(src, dst)
+    }
 }
 
 /// 递归复制目录内容（不包含根目录本身）
@@ -448,12 +527,7 @@ fn copy_dir_contents(src: &str, dst: &str, skip_files: Option<&[&str]>) -> Resul
 
         let src_item = entry.path();
         let dst_item = dst_path.join(&file_name);
-
-        if src_item.is_dir() {
-            copy_dir_recursive(&src_item, &dst_item)?;
-        } else {
-            copy_file_with_move_old(&src_item, &dst_item)?;
-        }
+        copy_entry(&entry, &src_item, &dst_item)?;
     }
 
     Ok(())
@@ -469,12 +543,7 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()
         let entry = entry.map_err(|e| format!("无法读取目录条目: {}", e))?;
         let src_item = entry.path();
         let dst_item = dst.join(entry.file_name());
-
-        if src_item.is_dir() {
-            copy_dir_recursive(&src_item, &dst_item)?;
-        } else {
-            copy_file_with_move_old(&src_item, &dst_item)?;
-        }
+        copy_entry(&entry, &src_item, &dst_item)?;
     }
 
     Ok(())
@@ -584,4 +653,21 @@ pub fn fallback_update(
     info!("fallback_update success: {}", result_path);
 
     Ok(result_path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::link_stays_inside;
+    use std::path::Path;
+
+    #[test]
+    fn links_must_stay_inside_the_extract_dir() {
+        let root = Path::new("/x");
+        let link = Path::new("/x/python/bin/python3");
+        assert!(link_stays_inside(root, link, "python3.12"));
+        assert!(link_stays_inside(root, link, "../lib/libpython.dylib"));
+        assert!(link_stays_inside(root, link, "../../python/bin/python3.12"));
+        assert!(!link_stays_inside(root, link, "../../../etc/passwd"));
+        assert!(!link_stays_inside(root, link, "/usr/bin/python3"));
+    }
 }
