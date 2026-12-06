@@ -83,6 +83,25 @@ function equalSecret(actual, expected) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+function matchBindingCode(candidate, expected) {
+  if (!expected) return false;
+  const raw = String(candidate ?? '').trim();
+  if (!raw) return false;
+  if (equalSecret(raw, expected)) return true;
+  if ((raw.startsWith('<') && raw.endsWith('>')) || (raw.startsWith('「') && raw.endsWith('」'))) {
+    const inner = raw.slice(1, -1).trim();
+    if (inner && equalSecret(inner, expected)) return true;
+  }
+  return false;
+}
+
+async function recordDiag(env, key, data) {
+  const payload = JSON.stringify({ at: seconds(), ...data }).slice(0, 1500);
+  await env.DB.prepare(
+    'INSERT INTO runtime_state(key,value,expires_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at',
+  ).bind(key, payload, seconds() + 3600).run().catch(() => {});
+}
+
 async function readBody(request) {
   const reader = request.body?.getReader();
   if (!reader) throw Object.assign(new Error('Missing body'), { status: 400 });
@@ -245,6 +264,7 @@ async function sendReply(env, group, messageId, content, msgSeq = 1) {
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
     console.warn(JSON.stringify({ event: 'qq_reply_failed', status: response.status, detail: errText.slice(0, 200) }));
+    await recordDiag(env, 'last-qq-reply-error', { group, status: response.status, detail: errText.slice(0, 300) });
     return false;
   }
   return true;
@@ -755,6 +775,13 @@ async function qqWebhook(request, env, ctx) {
     await env.DB.prepare('UPDATE subscriptions SET enabled=? WHERE group_id=?').bind(Number(payload.t === 'GROUP_MSG_RECEIVE'), group).run();
   } else if (['GROUP_ADD_ROBOT', 'GROUP_MEMBER_ADD'].includes(payload.t)) {
     const groupSub = await env.DB.prepare('SELECT project, dev_verify FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
+    await recordDiag(env, 'last-qq-event', {
+      t: payload.t,
+      group,
+      hasMember: Boolean(event.member_openid),
+      devVerify: Boolean(groupSub?.dev_verify),
+      project: groupSub?.project ?? null,
+    });
     if (payload.t === 'GROUP_MEMBER_ADD' && groupSub?.dev_verify && event.member_openid) {
       ctx.waitUntil(handleDevGroupMemberJoin(env, { qqAccessToken }, group, String(event.member_openid), Number(event.timestamp || 0)));
       return Response.json({ op: 12 });
@@ -797,84 +824,122 @@ async function qqWebhook(request, env, ctx) {
 
       const projectListText = getProjects(env).map(p => p.id).join('、');
       let response;
+      let branch = command;
       const changes = [];
       let enqueueProjectId = groupProject?.id || getDefaultProject(env).id;
       if (command === '绑定GitHub') {
+        const alsoEnableDevVerify = info.cleanText.includes('开启开发群验证');
+        const firstLineArgs = info.cleanText.split(/\r?\n/)[0].replace(/^\//, '').trim().split(/\s+/).slice(1);
+        const effArgs = alsoEnableDevVerify ? firstLineArgs : args;
         let targetProject = null;
         let code = '';
-        if (args.length === 1) {
+        if (effArgs.length === 1) {
           targetProject = getDefaultProject(env);
-          code = args[0];
-        } else if (args.length >= 2) {
-          const firstMatch = resolveProjectSelector(args[0], env);
-          const lastMatch = resolveProjectSelector(args[args.length - 1], env);
+          code = effArgs[0];
+        } else if (effArgs.length >= 2) {
+          const firstMatch = resolveProjectSelector(effArgs[0], env);
+          const lastMatch = resolveProjectSelector(effArgs[effArgs.length - 1], env);
           if (firstMatch) {
             targetProject = firstMatch;
-            code = args.slice(1).join(' ');
+            code = effArgs.slice(1).join(' ');
           } else if (lastMatch) {
             targetProject = lastMatch;
-            code = args.slice(0, -1).join(' ');
+            code = effArgs.slice(0, -1).join(' ');
           }
         }
         if (!targetProject) {
+          branch = 'bind_unknown_project';
           response = `未识别的项目名称，可选项目：${projectListText}。\n用法：@机器人 绑定GitHub maapetit 绑定码`;
-        } else if (!equalSecret(code, env.BINDING_CODE)) {
+        } else if (!matchBindingCode(code, env.BINDING_CODE)) {
+          branch = 'bind_bad_code';
           response = '绑定码不正确，请联系机器人管理员。';
         } else {
           enqueueProjectId = targetProject.id;
-          changes.push(env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project) VALUES(?,1,?)
-            ON CONFLICT(group_id) DO UPDATE SET enabled=1,project=excluded.project`).bind(group, targetProject.id));
-          response = targetProject.feeds
-            ? `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布、工作流异常以及无限暖暖活动/兑换码推送。请在机器人资料中开启主动消息。`
-            : `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布和工作流异常。请在机器人资料中开启主动消息。`;
+          const devVerifyVal = alsoEnableDevVerify ? 1 : Number(groupSub?.dev_verify || 0);
+          changes.push(env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project,dev_verify) VALUES(?,1,?,?)
+            ON CONFLICT(group_id) DO UPDATE SET enabled=1,project=excluded.project,dev_verify=excluded.dev_verify`)
+            .bind(group, targetProject.id, devVerifyVal));
+          if (alsoEnableDevVerify) {
+            branch = 'bind_and_dev_verify_ok';
+            const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
+            response = cap.ok
+              ? `已订阅 ${targetProject.repository} 通知，并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。`
+              : `已订阅 ${targetProject.repository} 通知并开启开发群验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}），请把机器人设为群管理员。`;
+          } else {
+            branch = 'bind_ok';
+            response = targetProject.feeds
+              ? `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布、工作流异常以及无限暖暖活动/兑换码推送。请在机器人资料中开启主动消息。`
+              : `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布和工作流异常。请在机器人资料中开启主动消息。`;
+          }
         }
       } else if (command === '取消GitHub') {
-        if (!equalSecret(args.join(' '), env.BINDING_CODE)) {
+        if (!matchBindingCode(args.join(' '), env.BINDING_CODE)) {
+          branch = 'unbind_bad_code';
           response = '绑定码不正确，请联系机器人管理员。';
         } else {
+          branch = 'unbind_ok';
           await env.DB.batch([
             env.DB.prepare('DELETE FROM notifications WHERE group_id=?').bind(group),
             env.DB.prepare('DELETE FROM subscriptions WHERE group_id=?').bind(group),
           ]);
           ctx.waitUntil(sendReply(env, group, event.id, '本群已取消 GitHub 通知。'));
+          await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch });
           return Response.json({ op: 12 });
         }
       } else if (command === '开启开发群验证') {
-        if (!equalSecret(args.join(' '), env.BINDING_CODE)) {
+        let targetProject = groupProject || getProjectById('maapetit', env) || getDefaultProject(env);
+        let code = args.join(' ');
+        if (args.length >= 2) {
+          const maybeProj = resolveProjectSelector(args[0], env);
+          if (maybeProj) {
+            targetProject = maybeProj;
+            code = args.slice(1).join(' ');
+          }
+        }
+        if (!matchBindingCode(code, env.BINDING_CODE)) {
+          branch = 'dev_verify_bad_code';
           response = '绑定码不正确，请联系机器人管理员。';
-        } else if (!groupSub) {
-          response = '当前群尚未绑定项目，请先发送「@机器人 绑定GitHub maapetit 绑定码」后再开启开发群验证。';
         } else {
-          await env.DB.prepare('UPDATE subscriptions SET dev_verify=1 WHERE group_id=?').bind(group).run();
+          branch = 'dev_verify_on';
+          await env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project,dev_verify) VALUES(?,1,?,1)
+            ON CONFLICT(group_id) DO UPDATE SET enabled=1,dev_verify=1`).bind(group, targetProject.id).run();
           const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
           response = cap.ok
-            ? '本群已开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。新成员入群后将先自动禁言并下发 6 位验证码，通过群公告验证入口完成 GitHub 校验后自动解禁。'
-            : `本群已开启开发群 GitHub 开发者验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}）。请先在群设置中把机器人设为管理员，否则无法自动禁言/解禁。`;
+            ? `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。新成员入群后将先自动禁言并下发 6 位验证码，通过群公告验证入口完成 GitHub 校验后自动解禁。`
+            : `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}）。请先在群设置中把机器人设为管理员，否则无法自动禁言/解禁。`;
         }
       } else if (command === '关闭开发群验证') {
-        if (!equalSecret(args.join(' '), env.BINDING_CODE)) {
+        if (!matchBindingCode(args.join(' '), env.BINDING_CODE)) {
+          branch = 'dev_verify_off_bad_code';
           response = '绑定码不正确，请联系机器人管理员。';
         } else {
+          branch = 'dev_verify_off';
           await env.DB.prepare('UPDATE subscriptions SET dev_verify=0 WHERE group_id=?').bind(group).run();
           response = '本群已关闭开发群 GitHub 开发者验证。';
         }
       } else if (command === '手动解禁') {
-        if (args.length < 2 || !equalSecret(args.slice(1).join(' '), env.BINDING_CODE)) {
+        if (args.length < 2 || !matchBindingCode(args.slice(1).join(' '), env.BINDING_CODE)) {
+          branch = 'unmute_bad_code';
           response = '用法：@机器人 手动解禁 6位验证码 绑定码';
         } else {
+          branch = 'unmute_ok';
           response = await manualUnmuteByCode(env, { qqAccessToken }, group, args[0]);
         }
       } else if (command === 'GitHub状态') {
         if (!groupSub) {
+          branch = 'status_unbound';
           response = `当前群未绑定任何项目。\n可选项目：${projectListText}\n绑定方式：@机器人 绑定GitHub maapetit 绑定码`;
         } else {
+          branch = 'status_bound';
           const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed FROM notifications WHERE group_id=?').bind(group).first();
           const repoLabel = groupProject?.repository || groupSub.project;
           response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
         }
       } else {
+        branch = 'help';
         response = `GitHub 通知指令：\n绑定GitHub [项目名] 绑定码\nGitHub状态\n取消GitHub 绑定码\n开启开发群验证 绑定码\n关闭开发群验证 绑定码\n手动解禁 6位验证码 绑定码\n可选项目：${projectListText}\n请先 @机器人，再发送指令。`;
       }
+      await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch });
       if (changes.length) {
         await enqueue(env, `qq:${event.id}`, 'reply', [response], group, event.id, changes, enqueueProjectId);
         ctx.waitUntil(dispatch(env));
