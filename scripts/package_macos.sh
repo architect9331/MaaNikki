@@ -80,7 +80,9 @@ if [[ -f client/src-tauri/icons/icon.icns ]]; then
   cp client/src-tauri/icons/icon.icns "$app/Contents/Resources/MaaNikki.icns"
 else
   icon_src=""
-  for cand in resource/icon.png client/src-tauri/icons/icon.png; do
+  # The client icon has the transparent margin macOS expects; resource/icon.png is full-bleed
+  # and macOS draws it shrunk inside a grey rounded square.
+  for cand in client/src-tauri/icons/icon.png resource/icon.png; do
     [[ -f "$cand" ]] && { icon_src="$cand"; break; }
   done
   [[ -n "$icon_src" ]] || { echo "Missing app icon source PNG" >&2; exit 1; }
