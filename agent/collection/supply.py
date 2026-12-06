@@ -94,6 +94,17 @@ class CollectionSupply:
                     self.rt.log(f"{candidate} 快速挑战不可用，已核对未消耗活跃能量，本次跳过并检查下一顺位。",
                                 ui_text=f"跳过 {candidate}：快速挑战不可用。")
                     continue
+                if game.blessing_overflow:
+                    # The game popped the Eureka overflow modal before granting rewards.
+                    # Verify energy was not spent before clearing the pending journal record.
+                    remaining = game.read_energy() if child.ui.calendar() else None
+                    if operation is not None and remaining is not None and remaining >= energy:
+                        operation["status"] = "not_executed_blessing_overflow"
+                        self.journal.pending = None
+                        self.journal.checkpoint()
+                    self.journal.report["warehouse_full"] = True
+                    self.journal.save()
+                    return {"status": "warehouse_full", "kind": kind, "source": candidate}
                 if not ok:
                     raise RuntimeError("追全幻境未完成，停止并保存当前进度，不重复提交挑战")
                 if game.energy_exhausted:

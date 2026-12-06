@@ -21,6 +21,7 @@ HANDOFF_NODES = {
     "glow": "MaaNikki_BlessingPursuit",
     "fallback": "MaaNikki_RealmEnergy",
     "done": "MaaNikki_RealmReview",
+    "failed": "MaaNikki_RealmReviewFailed",
     "weekly": "MaaNikki_RealmWeekly",
     "fearless": "MaaNikki_RealmFearless",
 }
@@ -53,8 +54,10 @@ class RealmQueueAction(CustomAction):
             organize = parameters(context, "MaaNikki_Pursuit_OrganizeOption").get("mode", "auto")
             resumed = param.get("after_goal")
             double_done = bool(param.get("double_done"))
+            blessing_overflow = bool(param.get("blessing_overflow"))
             if not resumed and not double_done:
                 double_summary = run_double_priority(rt)
+                blessing_overflow |= double_summary.blessing_overflow
                 if double_summary.spent:
                     last_kind = double_summary.last_kind
                     collection_used = double_summary.collection_used
@@ -91,6 +94,9 @@ class RealmQueueAction(CustomAction):
                 fb = fallback_kind(context)
                 if fb and double_summary.remaining_energy < Gameplay.MIN_ENERGY[fb]:
                     handoff = "done"
+            if handoff == "fallback" and blessing_overflow and fallback_kind(context) == "bless":
+                rt.log("祝福闪光数量已超过容量上限，跳过默认祝福闪光副本，不再重复尝试；请先清理或分解祝福闪光。")
+                handoff = "failed"
         except TaskStopped:
             raise
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, cv2.error) as error:
@@ -104,7 +110,12 @@ class RealmQueueAction(CustomAction):
             # The standalone goal node returns here; the resumed queue continues after it.
             return context.override_pipeline({node: {
                 "next": [HANDOFF_NODES[handoff]],
-                "custom_action_param": {**param, "after_goal": handoff, "double_done": True}}})
+                "custom_action_param": {
+                    **param,
+                    "after_goal": handoff,
+                    "double_done": True,
+                    "blessing_overflow": blessing_overflow,
+                }}})
         kind = "bless" if handoff == "glow" else fallback_kind(context) if handoff == "fallback" else last_kind
         run_state.update_realm(rt, kind=kind, collection=(handoff == "glow" or collection_used))
         overrides = {node: {

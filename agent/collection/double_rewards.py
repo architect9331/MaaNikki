@@ -102,6 +102,7 @@ class DoubleRunSummary:
     last_kind: str | None = None
     collection_used: bool = False
     remaining_energy: int | None = None
+    blessing_overflow: bool = False
 
 
 def load_realm_policy(rt) -> dict:
@@ -476,7 +477,7 @@ def _run_double_weekly(
     config: dict,
     energy: int | None,
     weekly_cal_count: tuple[int, int] | None,
-) -> tuple[bool, int | None]:
+) -> tuple[bool, int | None, bool]:
     priority = config["weekly_priority"]
     targets = [
         (node, label)
@@ -485,24 +486,25 @@ def _run_double_weekly(
     ]
     if not targets:
         rt.log("深度突破双倍：未勾选每周幻境目标，跳过。")
-        return False, energy
+        return False, energy, False
     targets.sort(key=lambda item: 0 if item[0].rsplit("_", 1)[-1] == priority else 1)
 
     if not rt.ui.realm("weekly"):
         rt.log("深度突破双倍：未能进入心之突破幻境页面，跳过。")
-        return False, energy
+        return False, energy, False
     quota, _, stage_energy = _read_stage_double_quota(rt, "weekly", expect_double=True)
     if stage_energy is not None:
         energy = stage_energy
     if not quota or quota <= 0:
         rt.log("深度突破双倍：本周双倍次数已用完或未确认双倍标识，跳过。")
-        return False, energy
+        return False, energy, False
     if energy is not None and energy < Gameplay.MIN_ENERGY["weekly"]:
         rt.log(f"深度突破双倍：当前活跃能量 {energy} 点，不足 {Gameplay.MIN_ENERGY['weekly']} 点，跳过。")
-        return False, energy
+        return False, energy, False
 
     game = Gameplay(rt)
     done_runs = 0
+    blessing_overflow = False
     completed_targets: list[str] = []
     finished_now, total_now = weekly_cal_count if weekly_cal_count is not None else (0, len(WEEKLY_TARGETS))
     for node, label in targets:
@@ -540,17 +542,19 @@ def _run_double_weekly(
                 energy = max(0, energy - game.MIN_ENERGY["weekly"])
             continue
         if game.blessing_overflow:
-            raise RuntimeError(f"深度突破双倍挑战「{label}」因祝福闪光数量超过容量上限未能领取")
+            blessing_overflow = True
+            rt.log(f"深度突破双倍：「{label}」因祝福闪光数量超过容量上限未能领取，已停止本周双倍挑战。")
+            break
         raise RuntimeError(f"深度突破双倍挑战「{label}」未确认完成")
 
     if weekly_cal_count is not None and completed_targets:
         _record_weekly_state(rt, finished_now, total_now, completed_targets)
-    if done_runs == 0:
+    if done_runs == 0 and not blessing_overflow:
         rt.log("深度突破双倍：所选每周幻境目标本周已无剩余挑战次数或尚未解锁，跳过。")
     if not rt.stopped and not rt.ui.calendar():
         raise RuntimeError("深度突破双倍挑战后未能返回奇想日历")
     refreshed = Gameplay(rt).read_energy()
-    return done_runs > 0, (refreshed if refreshed is not None else energy)
+    return done_runs > 0, (refreshed if refreshed is not None else energy), blessing_overflow
 
 def _run_double_jihua(
     rt,
@@ -767,24 +771,26 @@ def _run_double_bless(
     account: AccountState,
     config: dict,
     energy: int | None,
-) -> tuple[bool, int | None, bool]:
+) -> tuple[bool, int | None, bool, bool]:
     bless_mode = config["bless_mode"]
     any_spent = False
     organized_once = False
     goal_satisfied = False
+    blessing_overflow = False
 
-    def _run_default_bless(rem_runs: int, cur_energy: int, *, mode_note: str) -> tuple[bool, int]:
+    def _run_default_bless(rem_runs: int, cur_energy: int, *, mode_note: str) -> tuple[bool, int, bool]:
         target_label = expected_text((fields(rt.context, "MaaNikki_Bless_Level") or {}).get("expected"), "福鸣之井")
         cap = cur_energy // 40
         runs = min(rem_runs, cap)
         if runs <= 0:
-            return False, cur_energy
+            return False, cur_energy, False
         capped = None if runs >= cap else runs
         rt.log(f"限时双倍插队 · 灵感迸发（{mode_note}）：目标「{target_label}」，挑战 {runs} 次（消耗 {runs * 40} 体力）。")
         clone = rt.context.clone()
         child = Executors(clone)
+        game = Gameplay(child)
         try:
-            ok = Gameplay(child).realm(
+            ok = game.realm(
                 "bless",
                 maximize=(capped is None),
                 fixed_count=capped,
@@ -810,10 +816,13 @@ def _run_double_bless(
                 energy_spent=spent_energy,
                 runs=actual_runs,
             )
-            return True, energy_after
+            return True, energy_after, bool(game.blessing_overflow)
+        if game.blessing_overflow:
+            rt.log("灵感迸发双倍：祝福闪光数量已超过容量上限，本次停止双倍祝福闪光挑战，请先清理或分解祝福闪光。")
+            return False, (energy_after if energy_after is not None else cur_energy), True
         if not ok:
             raise RuntimeError("灵感迸发双倍挑战未确认完成")
-        return False, (energy_after if energy_after is not None else cur_energy)
+        return False, (energy_after if energy_after is not None else cur_energy), False
 
     for pass_idx in range(2):
         if rt.stopped:
@@ -838,8 +847,11 @@ def _run_double_bless(
             break
 
         if bless_mode == "inherit_fallback":
-            spent_now, energy = _run_default_bless(rem_runs, energy, mode_note="默认设置")
+            spent_now, energy, overflow_now = _run_default_bless(rem_runs, energy, mode_note="默认设置")
             any_spent |= spent_now
+            if overflow_now:
+                blessing_overflow = True
+                break
         else:
             # Double priority only burns the bonus quota on embryos without scanning prefixes or upgrading.
             res = run_shared_bless_collection(
@@ -862,6 +874,7 @@ def _run_double_bless(
                 rt.log("灵感迸发双倍（智能选择）：所选范围五星颜色已收齐，跳过本次双倍。")
                 break
             if status == "warehouse_full":
+                blessing_overflow = True
                 rt.log("灵感迸发双倍：祝福闪光仓库已满，本次不刷取，待后续全收集清理后再处理。")
                 break
             if status == "fallback":
@@ -874,8 +887,11 @@ def _run_double_bless(
                     note = "无可用缺色关卡，改用默认关卡"
                 if not rt.stopped and not rt.ui.calendar():
                     raise RuntimeError("灵感迸发双倍回退默认前未能返回奇想日历")
-                spent_now, energy = _run_default_bless(rem_runs, energy, mode_note=note)
+                spent_now, energy, overflow_now = _run_default_bless(rem_runs, energy, mode_note=note)
                 any_spent |= spent_now
+                if overflow_now:
+                    blessing_overflow = True
+                    break
             else:
                 if res.get("spent"):
                     any_spent = True
@@ -893,7 +909,7 @@ def _run_double_bless(
 
     if not rt.stopped and not rt.ui.calendar():
         raise RuntimeError("灵感迸发双倍处理后未能返回奇想日历")
-    return any_spent, energy, False
+    return any_spent, energy, False, blessing_overflow
 
 
 def _run_double_monster(
@@ -1160,12 +1176,17 @@ def run_double_priority(rt) -> DoubleRunSummary:
             continue
         spent_now = False
         if kind == "weekly":
-            spent_now, energy = _run_double_weekly(rt, config, energy, weekly_cal_count)
+            spent_now, energy, overflow_now = _run_double_weekly(rt, config, energy, weekly_cal_count)
+            summary.blessing_overflow |= overflow_now
         elif kind == "jihua":
             spent_now, energy = _run_double_jihua(rt, account, crafting, scoring, config, queue_goals, energy)
         elif kind == "bless":
-            spent_now, energy, col_used = _run_double_bless(rt, account, config, energy)
+            if summary.blessing_overflow:
+                rt.log("灵感迸发双倍：祝福闪光数量已超过容量上限，跳过双倍祝福闪光挑战。")
+                continue
+            spent_now, energy, col_used, overflow_now = _run_double_bless(rt, account, config, energy)
             summary.collection_used |= col_used
+            summary.blessing_overflow |= overflow_now
         elif kind == "monster":
             spent_now, energy = _run_double_monster(rt, account, crafting, scoring, config, queue_goals, energy)
         if spent_now:
