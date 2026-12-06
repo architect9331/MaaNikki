@@ -273,12 +273,25 @@ def _read_stage_energy(rt, frame: np.ndarray | None) -> int | None:
     return cur if 0 <= cur <= 9999 and 0 < total <= 9999 else None
 
 
-def _read_stage_double_quota(rt, kind: str) -> tuple[int | None, bool, int | None]:
-    """Read (remaining_double_quota, has_more_wb, current_energy) on an active Stage page."""
+def _read_stage_double_quota(
+    rt,
+    kind: str,
+    *,
+    expect_double: bool = False,
+) -> tuple[int | None, bool, int | None]:
+    """Read (remaining_double_quota, has_more_wb, current_energy) on an active Stage page.
+
+    When ``expect_double`` is true (after the overview page already showed a 2x badge),
+    poll for up to ~4s so the top-right quota banner has time to populate on the first
+    visit of the day, returning immediately once parsed. Non-double callers keep a short
+    two-sample probe to avoid unnecessary delay.
+    """
     frame = None
     energy = None
-    for attempt in range(2):
-        if attempt > 0 and not rt.pause(0.35):
+    max_attempts = 10 if expect_double else 2
+    interval = 0.4 if expect_double else 0.35
+    for attempt in range(max_attempts):
+        if attempt > 0 and not rt.pause(interval):
             break
         frame = rt.capture()
         if frame is None:
@@ -478,7 +491,7 @@ def _run_double_weekly(
     if not rt.ui.realm("weekly"):
         rt.log("深度突破双倍：未能进入心之突破幻境页面，跳过。")
         return False, energy
-    quota, _, stage_energy = _read_stage_double_quota(rt, "weekly")
+    quota, _, stage_energy = _read_stage_double_quota(rt, "weekly", expect_double=True)
     if stage_energy is not None:
         energy = stage_energy
     if not quota or quota <= 0:
@@ -610,7 +623,7 @@ def _run_double_jihua(
             break
         if not rt.ui.realm("jihua"):
             raise RuntimeError("未能进入素材激化幻境页面")
-        rem_double_energy, has_wb, page_energy = _read_stage_double_quota(rt, "jihua")
+        rem_double_energy, has_wb, page_energy = _read_stage_double_quota(rt, "jihua", expect_double=True)
         if page_energy is not None:
             energy = page_energy
         if not rem_double_energy or rem_double_energy < Gameplay.MIN_ENERGY["jihua"]:
@@ -807,7 +820,7 @@ def _run_double_bless(
             break
         if not rt.ui.realm("bless"):
             raise RuntimeError("未能进入祝福闪光幻境页面")
-        rem_runs, has_wb, page_energy = _read_stage_double_quota(rt, "bless")
+        rem_runs, has_wb, page_energy = _read_stage_double_quota(rt, "bless", expect_double=True)
         if page_energy is not None:
             energy = page_energy
         if not rem_runs or rem_runs <= 0:
@@ -955,7 +968,7 @@ def _run_double_monster(
             break
         if not rt.ui.realm("monster"):
             raise RuntimeError("未能进入魔物试炼幻境页面")
-        rem_runs, has_wb, page_energy = _read_stage_double_quota(rt, "monster")
+        rem_runs, has_wb, page_energy = _read_stage_double_quota(rt, "monster", expect_double=True)
         if page_energy is not None:
             energy = page_energy
         if not rem_runs or rem_runs <= 0:
