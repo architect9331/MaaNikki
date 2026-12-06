@@ -84,14 +84,14 @@
     },
     {
       "path": "resource/model/backpack/catalog.json",
-      "size": 242205,
-      "sha256": "2fcbd9bf86eb650e21fc3715a6b180f0143ac4e80e531ab0f3a73422fc920119",
+      "size": 247629,
+      "sha256": "b976fc46c545f37bea05716872081dfd3d9b624b41549fe9a25ef33fea436e06",
       "source": "MaaNikki backpack item & crafting icon catalog, update 3017"
     },
     {
       "path": "resource/model/backpack/icons.npz",
-      "size": 7398810,
-      "sha256": "65646209934cbae845f7eda8b2a046de591c982d99f944d94025c1bd6a032f00",
+      "size": 7557004,
+      "sha256": "83a8029b61062c9556e594f82a4cc13fc05af0320f72e1ee79a00ea3045ceb63",
       "source": "MaaNikki packed 84x84 BGRA backpack icon templates, update 3017"
     },
     {
