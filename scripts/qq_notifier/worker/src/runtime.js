@@ -856,21 +856,28 @@ async function qqWebhook(request, env, ctx) {
         } else {
           enqueueProjectId = targetProject.id;
           const devVerifyVal = alsoEnableDevVerify ? 1 : Number(groupSub?.dev_verify || 0);
+          if (alsoEnableDevVerify) {
+            branch = 'bind_and_dev_verify_ok';
+            await env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project,dev_verify) VALUES(?,1,?,1)
+              ON CONFLICT(group_id) DO UPDATE SET enabled=1,project=excluded.project,dev_verify=1`)
+              .bind(group, targetProject.id).run();
+            ctx.waitUntil((async () => {
+              const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
+              const msg = cap.ok
+                ? `已订阅 ${targetProject.repository} 通知，并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。`
+                : `已订阅 ${targetProject.repository} 通知并开启开发群验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}），请把机器人设为群管理员。`;
+              await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, capOk: cap.ok });
+              await sendReply(env, group, event.id, msg);
+            })());
+            return Response.json({ op: 12 });
+          }
           changes.push(env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project,dev_verify) VALUES(?,1,?,?)
             ON CONFLICT(group_id) DO UPDATE SET enabled=1,project=excluded.project,dev_verify=excluded.dev_verify`)
             .bind(group, targetProject.id, devVerifyVal));
-          if (alsoEnableDevVerify) {
-            branch = 'bind_and_dev_verify_ok';
-            const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
-            response = cap.ok
-              ? `已订阅 ${targetProject.repository} 通知，并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。`
-              : `已订阅 ${targetProject.repository} 通知并开启开发群验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}），请把机器人设为群管理员。`;
-          } else {
-            branch = 'bind_ok';
-            response = targetProject.feeds
-              ? `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布、工作流异常以及无限暖暖活动/兑换码推送。请在机器人资料中开启主动消息。`
-              : `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布和工作流异常。请在机器人资料中开启主动消息。`;
-          }
+          branch = 'bind_ok';
+          response = targetProject.feeds
+            ? `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布、工作流异常以及无限暖暖活动/兑换码推送。请在机器人资料中开启主动消息。`
+            : `已订阅 ${targetProject.repository} 的提交、Issue、PR、版本发布和工作流异常。请在机器人资料中开启主动消息。`;
         }
       } else if (command === '取消GitHub') {
         if (!matchBindingCode(args.join(' '), env.BINDING_CODE)) {
@@ -903,10 +910,15 @@ async function qqWebhook(request, env, ctx) {
           branch = 'dev_verify_on';
           await env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project,dev_verify) VALUES(?,1,?,1)
             ON CONFLICT(group_id) DO UPDATE SET enabled=1,dev_verify=1`).bind(group, targetProject.id).run();
-          const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
-          response = cap.ok
-            ? `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。新成员入群后将先自动禁言并下发 6 位验证码，通过群公告验证入口完成 GitHub 校验后自动解禁。`
-            : `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}）。请先在群设置中把机器人设为管理员，否则无法自动禁言/解禁。`;
+          ctx.waitUntil((async () => {
+            const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
+            const msg = cap.ok
+              ? `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。新成员入群后将先自动禁言并下发 6 位验证码，通过群公告验证入口完成 GitHub 校验后自动解禁。`
+              : `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}）。请先在群设置中把机器人设为管理员，否则无法自动禁言/解禁。`;
+            await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, capOk: cap.ok });
+            await sendReply(env, group, event.id, msg);
+          })());
+          return Response.json({ op: 12 });
         }
       } else if (command === '关闭开发群验证') {
         if (!matchBindingCode(args.join(' '), env.BINDING_CODE)) {
@@ -923,7 +935,13 @@ async function qqWebhook(request, env, ctx) {
           response = '用法：@机器人 手动解禁 6位验证码 绑定码';
         } else {
           branch = 'unmute_ok';
-          response = await manualUnmuteByCode(env, { qqAccessToken }, group, args[0]);
+          const targetCode = args[0];
+          ctx.waitUntil((async () => {
+            const msg = await manualUnmuteByCode(env, { qqAccessToken }, group, targetCode);
+            await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch });
+            await sendReply(env, group, event.id, msg);
+          })());
+          return Response.json({ op: 12 });
         }
       } else if (command === 'GitHub状态') {
         if (!groupSub) {
