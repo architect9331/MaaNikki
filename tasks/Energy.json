@@ -475,10 +475,10 @@
                 },
                 {
                     "name": "Cuckoo",
-                    "label": "报时鸟座钟",
+                    "label": "理想之城",
                     "pipeline_override": {
                         "MaaNikki_Bless_Level": {
-                            "expected": "报时鸟座钟"
+                            "expected": "理想之城"
                         }
                     }
                 }

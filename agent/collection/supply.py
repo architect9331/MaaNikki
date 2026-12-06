@@ -7,6 +7,11 @@ from daily.settings import ROOT
 from adventure_report import try_record_adventure_entry
 
 
+_LEGACY_BLESS_SOURCE_ALIASES = {
+    "报时鸟座钟": "理想之城",
+}
+
+
 class CollectionSupply:
     def __init__(self, runtime, journal):
         self.rt, self.journal = runtime, journal
@@ -31,7 +36,10 @@ class CollectionSupply:
         child = Executors(clone)
         game = Gameplay(child)
         try:
-            candidates = list(dict.fromkeys((source, *alternatives)))
+            candidates = list(dict.fromkeys(
+                _LEGACY_BLESS_SOURCE_ALIASES.get(name, name)
+                for name in (source, *alternatives)
+            ))
             availability = self.journal.report["realm_availability"] = []
             for candidate in candidates:
                 if not child.ui.realm(kind):

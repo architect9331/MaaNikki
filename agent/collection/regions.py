@@ -28,7 +28,8 @@ BLESSING_SOURCE_REGION: dict[str, str] = {
     "灵魂大潮": "izhan",
     "丰登庆典": "izhan",
     # 3.0 西西亚
-    "报时鸟座钟": "xixiya",
+    "理想之城": "xixiya",
+    "报时鸟座钟": "xixiya",  # 旧版目录兼容别名
 }
 
 
