@@ -14,7 +14,7 @@
   },
   "telemetry": {
     "sentry": {
-      "dsn": "https://a18b13840bf32739804bf70e57a0beb4@o4512306542936064.ingest.us.sentry.io/4512306595561472",
+      "dsn": "https://ac384ea0475d4716a231baf2a9125c46@sentry.maanikki.cn/2",
       "environment": "production",
       "tracing": true,
       "traces_sample_rate": 1.0,
