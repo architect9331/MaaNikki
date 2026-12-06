@@ -132,6 +132,20 @@ fn read_status_unlocked(folder: &std::path::Path) -> serde_json::Map<String, Val
         .unwrap_or_default()
 }
 
+pub(super) fn known_uid() -> Option<String> {
+    let _guard = LOGIN_WRITE.lock().ok()?;
+    let folder = directory().ok()?;
+    if !folder.join("login.dat").is_file() {
+        return None;
+    }
+    read_status_unlocked(&folder)
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|uid| !uid.is_empty())
+        .map(str::to_owned)
+}
+
 // Shared internally with the read-only resonance/map workers; never exposed through IPC.
 pub(super) fn credentials() -> Result<Value, String> {
     let _guard = LOGIN_WRITE.lock().map_err(|_| "无法读取美鸭梨登录信息。")?;

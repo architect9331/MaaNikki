@@ -626,6 +626,11 @@ pub fn resonance_history(
 }
 
 fn map_sync_error(app: &tauri::AppHandle, err: SyncError) -> String {
+    log::warn!(
+        "PearPal notebook sync failed (auth={}): {}",
+        err.auth,
+        err.message
+    );
     if err.auth
         && super::pearpal::merge_status(json!({
             "authenticated": false,
@@ -636,6 +641,32 @@ fn map_sync_error(app: &tauri::AppHandle, err: SyncError) -> String {
         let _ = app.emit_to("main", "pearpal-login-changed", false);
     }
     err.message
+}
+
+fn extract_cn_role_uid(info: &Value) -> Result<String, SyncError> {
+    let uid = match &info["data"]["role"]["uid"] {
+        Value::String(uid) => uid.trim().to_string(),
+        Value::Number(uid) => uid.to_string(),
+        _ => String::new(),
+    };
+    if uid.is_empty() || uid == "0" {
+        // When a PearPal session is half-expired, user/info/get may still return code 0
+        // with an empty role object. If this logged-in session previously resolved a UID,
+        // treat the sudden disappearance as expired auth so silent keep-alive can recover.
+        if super::pearpal::known_uid().is_some() {
+            log::warn!(
+                "PearPal user/info/get returned empty role UID for a previously bound session; treating as expired auth"
+            );
+            return Err(auth_error());
+        }
+        return Err(failure("美鸭梨尚未绑定游戏角色，请在美鸭梨完成绑定。"));
+    }
+    if !uid.bytes().all(|c| c.is_ascii_digit())
+        || info["data"]["role"]["zone_id"].as_u64() != Some(1)
+    {
+        return Err(failure("请登录美鸭梨国服角色。"));
+    }
+    Ok(uid)
 }
 
 #[tauri::command]
@@ -661,7 +692,7 @@ pub async fn pearpal_sync_notebook(
             .as_str()
             .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
 
-        let info_result = async {
+        let uid_result = async {
             let info = response_json(
                 client
                     .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
@@ -669,12 +700,12 @@ pub async fn pearpal_sync_notebook(
             )
             .await?;
             require_success(&info, "美鸭梨账号获取")?;
-            Ok::<Value, SyncError>(info)
+            extract_cn_role_uid(&info)
         }
         .await;
 
-        let info = match info_result {
-            Ok(info) => info,
+        let uid = match uid_result {
+            Ok(uid) => uid,
             Err(err) => {
                 if err.auth && attempt == 0 && super::pearpal::try_silent_keepalive(&app).await {
                     attempt += 1;
@@ -683,18 +714,6 @@ pub async fn pearpal_sync_notebook(
                 return Err(map_sync_error(&app, err));
             }
         };
-
-        let uid = match &info["data"]["role"]["uid"] {
-            Value::String(uid) => uid.clone(),
-            Value::Number(uid) => uid.to_string(),
-            _ => return Err("美鸭梨尚未绑定游戏角色，请在美鸭梨完成绑定。".into()),
-        };
-        if uid.is_empty()
-            || !uid.bytes().all(|c| c.is_ascii_digit())
-            || info["data"]["role"]["zone_id"].as_u64() != Some(1)
-        {
-            return Err("请登录美鸭梨国服角色。".into());
-        }
 
         match fetch_notebook_response(&client, token, openid).await {
             Ok(response) => break (uid, response),
@@ -802,24 +821,7 @@ fn require_success(response: &Value, operation: &str) -> Result<(), SyncError> {
     if code == 0 {
         return Ok(());
     }
-    // Pause only when the service explicitly identifies an authentication failure.
-    // Other business errors retain retry behavior; never echo remote text or credentials.
-    let info = response["info"].as_str().unwrap_or("").to_lowercase();
-    let auth = ["token", "登录", "登陆", "身份", "鉴权", "认证", "auth"]
-        .iter()
-        .any(|word| info.contains(word));
-    let invalid = [
-        "过期",
-        "无效",
-        "失效",
-        "失败",
-        "invalid",
-        "expired",
-        "unauthorized",
-    ]
-    .iter()
-    .any(|word| info.contains(word));
-    if (auth && invalid) || info.contains("未登录") || info.contains("not logged") {
+    if super::pearpal::is_auth_failure(response) {
         return Err(auth_error());
     }
     Err(failure(&format!(
@@ -1410,6 +1412,12 @@ async fn worker(app: tauri::AppHandle, state: Arc<ResonanceState>) {
                             inner.failures = inner.failures.saturating_add(1);
                             inner.next_sync = Utc::now().timestamp()
                                 + (60_i64 * 2_i64.pow(inner.failures.min(6) - 1)).min(INTERVAL);
+                            log::warn!(
+                                "Resonance sync failed (auth={}, failures={}): {}",
+                                error.auth,
+                                inner.failures,
+                                error.message
+                            );
                             if error.auth {
                                 auth_expired_msg = Some(error.message.clone());
                                 message = Some(error.message);
@@ -1481,17 +1489,7 @@ async fn synchronize(
     )
     .await?;
     require_success(&info, "美鸭梨账号获取")?;
-    let uid = match &info["data"]["role"]["uid"] {
-        Value::String(uid) => uid.clone(),
-        Value::Number(uid) => uid.to_string(),
-        _ => return Err(failure("美鸭梨尚未绑定游戏角色，请在美鸭梨完成绑定。")),
-    };
-    if uid.is_empty()
-        || !uid.bytes().all(|c| c.is_ascii_digit())
-        || info["data"]["role"]["zone_id"].as_u64() != Some(1)
-    {
-        return Err(failure("请登录美鸭梨国服角色。"));
-    }
+    let uid = extract_cn_role_uid(&info)?;
     super::pearpal::merge_status(json!({ "uid": uid }));
     let account_key = format!("CN:{uid}");
     let role = super::account_state::read_role(&account_key)?;
