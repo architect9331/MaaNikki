@@ -255,13 +255,39 @@ class UpgradeUI:
                 return None, None
         return None, None
 
+    def _matches_zhencai_name(self, read_name: str, expected_name: str) -> bool:
+        """Confirm a Zhencai title matches the upgraded blessing without cross-set ambiguity.
+
+        On 720p captures, OCR can occasionally drop a radical on one CJK character
+        (e.g. '初雪' -> '刀雪'). When the slot already matches exactly on the Zhencai
+        panel opened directly for the just-upgraded blessing, accept a 1-character
+        substitution only if ``read_name`` is not another catalog set name, has the
+        exact same length (>= 2), and ``expected_name`` is the unique catalog set
+        within Hamming distance <= 1 of ``read_name``.
+        """
+        if read_name == expected_name:
+            return True
+        if len(read_name) != len(expected_name) or len(expected_name) < 2:
+            return False
+        catalog_names = self.owner.definitions
+        if read_name in catalog_names:
+            return False
+        if sum(a != b for a, b in zip(read_name, expected_name)) != 1:
+            return False
+        close = [
+            name
+            for name in catalog_names
+            if len(name) == len(read_name) and sum(a != b for a, b in zip(read_name, name)) <= 1
+        ]
+        return close == [expected_name]
+
     def _read_maxed_from_zhencai(self, generation, current, maximum, *, need_color):
         """Read confirmed Lv.10 identity and color directly from the v3.0 祝福闪光臻彩进阶 panel.
 
         In v3.0, the 祝福闪光臻彩进阶 subpage exclusively opens for maxed (Lv.10)
         5-star blessings. Do not gate on OCR of the sparkle-occluded ``等级.10``
         overlay inside the animated preview card; instead require the bright
-        un-dimmed Zhencai panel, exact ``name · slot`` title match, and (when
+        un-dimmed Zhencai panel, unambiguous ``name · slot`` title match, and (when
         needed) a unique catalog color on the solid beige panel.
         """
         previous = None
@@ -291,12 +317,18 @@ class UpgradeUI:
             fields_populated = bool(title_text and (not need_color or color_text))
             if fields_populated and fields == previous:
                 match = TITLE.fullmatch(title_text)
+                read_name = match.group(1).rstrip("·.．・:：") if match is not None else ""
                 if (
                     match is None
-                    or match.group(1).rstrip("·.．・:：") != current["name"]
                     or match.group(2) != current["slot"]
+                    or not self._matches_zhencai_name(read_name, current["name"])
                 ):
                     raise RuntimeError("臻彩进阶页未同时确认同一对象的名称和部位，停止且不重试")
+                if read_name != current["name"]:
+                    self.rt.log(
+                        f"臻彩进阶页标题单字容错确认：「{read_name}·{current['slot']}」→「{current['name']}·{current['slot']}」。",
+                        detail=True,
+                    )
                 color = None
                 if need_color:
                     colors = {label_map for label_key, label_map in COLORS.items() if label_key in color_text}
