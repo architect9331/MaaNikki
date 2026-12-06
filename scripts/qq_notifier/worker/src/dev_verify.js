@@ -85,8 +85,8 @@ export async function checkGroupKickCapability(env, qqAccessToken, groupId) {
     if (res.status === 401 || res.status === 403 || KICK_PERMISSION_CODES.has(code)) {
       return { ok: false, status: res.status, code, message: data.message || text.slice(0, 160) };
     }
-    if (res.status === 400) {
-      // Empty member_openids passes permission check and only fails parameter validation
+    if (res.status === 400 || code === 50105002) {
+      // Empty member_openids passes permission check and only fails empty-list handling
       return { ok: true, status: res.status, code, message: data.message || '' };
     }
     return { ok: false, status: res.status, code, message: data.message || text.slice(0, 160) };
@@ -197,7 +197,24 @@ export async function setGroupMemberMute(env, qqAccessToken, groupId, memberOpen
   }
 }
 
+async function fetchGroupMutedMembersMap(env, qqAccessToken, groupId) {
+  const cap = await checkGroupMuteCapability(env, qqAccessToken, groupId);
+  if (!cap.ok) return { ok: false, map: new Map(), error: cap };
+  const map = new Map();
+  const list = Array.isArray(cap.data?.members) ? cap.data.members : [];
+  for (const item of list) {
+    if (!item?.member_openid) continue;
+    map.set(String(item.member_openid), String(item.username || '').trim().slice(0, 60));
+  }
+  return { ok: true, map, error: null };
+}
+
 async function tryFetchMemberName(env, qqAccessToken, groupId, memberOpenid) {
+  const muted = await fetchGroupMutedMembersMap(env, qqAccessToken, groupId);
+  if (muted.ok) {
+    const name = muted.map.get(String(memberOpenid));
+    if (name) return name;
+  }
   try {
     const token = await qqAccessToken(env);
     const res = await fetch(
@@ -382,6 +399,7 @@ export async function sweepExpiredDevVerifications(env, { qqAccessToken }, { tar
   let permissionError = null;
   const kickedByGroup = new Map();
   const blockedGroups = new Set();
+  const mutedMapByGroup = new Map();
 
   try {
     const rowsRes = await env.DB.prepare(
@@ -412,7 +430,7 @@ export async function sweepExpiredDevVerifications(env, { qqAccessToken }, { tar
 
       if (blockedGroups.has(row.group_id)) continue;
 
-      // Safety: never kick anyone who has already verified or been manually unmuted in this group
+      // Safety 1: never kick anyone who has already verified or been manually unmuted in this group
       const alreadyVerified = await env.DB.prepare(
         "SELECT 1 AS ok FROM dev_verifications WHERE group_id=? AND member_openid=? AND status IN ('verified','manual') LIMIT 1",
       ).bind(row.group_id, row.member_openid).first().catch(() => null);
@@ -420,6 +438,32 @@ export async function sweepExpiredDevVerifications(env, { qqAccessToken }, { tar
         await env.DB.prepare(
           "UPDATE dev_verifications SET status='expired', reason='成员已通过其他验证记录' WHERE group_id=? AND member_openid=? AND status IN ('pending','rejected')",
         ).bind(row.group_id, row.member_openid).run().catch(() => {});
+        continue;
+      }
+
+      // Safety 2: fetch live QQ mute list for this group; fail-safe if unavailable, and NEVER kick anyone
+      // who is no longer muted (e.g., manually unmuted by the group owner/admin directly in QQ).
+      if (!mutedMapByGroup.has(row.group_id)) {
+        const liveMuted = await fetchGroupMutedMembersMap(env, qqAccessToken, row.group_id);
+        mutedMapByGroup.set(row.group_id, liveMuted);
+      }
+      const liveMuted = mutedMapByGroup.get(row.group_id);
+      if (!liveMuted?.ok) {
+        blockedGroups.add(row.group_id);
+        console.warn(JSON.stringify({
+          event: 'dev_verify_mute_list_unavailable',
+          group: row.group_id,
+          status: liveMuted?.error?.status ?? null,
+          code: liveMuted?.error?.code ?? null,
+        }));
+        continue;
+      }
+      if (!liveMuted.map.has(String(row.member_openid))) {
+        skipped += 1;
+        await env.DB.prepare(
+          "UPDATE dev_verifications SET status='manual', reason='检测到已不在禁言列表（管理员手动解禁或已离群），跳过移出', verified_at=? WHERE group_id=? AND member_openid=? AND status IN ('pending','rejected')",
+        ).bind(seconds(), row.group_id, row.member_openid).run().catch(() => {});
+        console.log(JSON.stringify({ event: 'dev_verify_skip_unmuted', group: row.group_id, code: row.code }));
         continue;
       }
 
