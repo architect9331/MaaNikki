@@ -30,8 +30,13 @@
 ```text
 @机器人 绑定GitHub 绑定码                # 默认绑定 maanikki（含活动/兑换码与 AI 群助手）
 @机器人 绑定GitHub maapetit 绑定码       # 绑定 maapetit（支持多群同时订阅 GitHub 通知；@ 答疑暂关）
+@机器人 开启开发群验证 绑定码            # 为当前群开启「入群禁言 + GitHub 开发者验证自动解禁」（需设机器人为群管理员）
+@机器人 关闭开发群验证 绑定码            # 关闭本群入群验证
+@机器人 手动解禁 6位验证码 绑定码        # 管理员按验证码手动解禁
 @机器人 GitHub状态
 ```
+
+开发群验证入口固定为 `https://qqbot.maanikki.cn/dev-verify`（建议置顶于群公告）。新成员入群后机器人先通过官方禁言接口禁言 29 天并发送 6 位数字验证码；成员打开验证页通过 GitHub OAuth（仅只读 `read:user`）核验为正常开发者后自动解除禁言。
 
 绑定码使用 Worker 的 `BINDING_CODE`。每个项目支持绑定一个或多个群，按项目隔离 GitHub 通知、外源推送与群助手知识库（`maapetit` 群仅接收 MaaPetit GitHub 通知，不触发 MaaNikki 活动/兑换码、入群迎新，且 `@` 上下文答疑当前暂时关闭）。QQ 官方使用 `group_openid` 标识群，群号用于人工核对。需要退订时在对应群发送 `@机器人 取消GitHub 绑定码`。
 

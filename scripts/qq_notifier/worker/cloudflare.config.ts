@@ -24,6 +24,8 @@ export default defineConfig({
       ADMIN_TOKEN: bindings.secret(),
       LLM_API_KEY: bindings.secret(),
       LLM_API_BASE: bindings.secret(),
+      GITHUB_OAUTH_CLIENT_ID: bindings.secret(),
+      GITHUB_OAUTH_CLIENT_SECRET: bindings.secret(),
     },
     triggers: [triggers.scheduled({ schedule: '* * * * *' })],
     observability: {

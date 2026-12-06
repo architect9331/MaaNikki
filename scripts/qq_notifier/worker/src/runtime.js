@@ -1,5 +1,11 @@
 import { createPrivateKey, createPublicKey, sign, timingSafeEqual, verify } from 'node:crypto';
 import {
+  checkGroupMuteCapability,
+  handleDevGroupMemberJoin,
+  handleDevVerifyRequest,
+  manualUnmuteByCode,
+} from './dev_verify.js';
+import {
   formatActivitiesReply,
   formatRedeemCodesReply,
   getFeedsContextSummary,
@@ -748,7 +754,11 @@ async function qqWebhook(request, env, ctx) {
   } else if (['GROUP_MSG_RECEIVE', 'GROUP_MSG_REJECT'].includes(payload.t)) {
     await env.DB.prepare('UPDATE subscriptions SET enabled=? WHERE group_id=?').bind(Number(payload.t === 'GROUP_MSG_RECEIVE'), group).run();
   } else if (['GROUP_ADD_ROBOT', 'GROUP_MEMBER_ADD'].includes(payload.t)) {
-    const groupSub = await env.DB.prepare('SELECT project FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
+    const groupSub = await env.DB.prepare('SELECT project, dev_verify FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
+    if (payload.t === 'GROUP_MEMBER_ADD' && groupSub?.dev_verify && event.member_openid) {
+      ctx.waitUntil(handleDevGroupMemberJoin(env, { qqAccessToken }, group, String(event.member_openid), Number(event.timestamp || 0)));
+      return Response.json({ op: 12 });
+    }
     const groupProject = groupSub ? getProjectById(groupSub.project, env) : null;
     if (groupProject?.welcome) {
       const { welcomeText } = getProjectAssistantConfig(groupProject.id);
@@ -764,13 +774,21 @@ async function qqWebhook(request, env, ctx) {
     }
   } else if (payload.t === 'GROUP_AT_MESSAGE_CREATE' || payload.t === 'GROUP_MESSAGE_CREATE') {
     if (!event.id) return Response.json({ op: 12 });
-    const groupSub = await env.DB.prepare('SELECT project, enabled FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
+    const groupSub = await env.DB.prepare('SELECT project, enabled, dev_verify FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
     const groupProject = groupSub ? getProjectById(groupSub.project, env) : null;
     const isExplicitAt = payload.t === 'GROUP_AT_MESSAGE_CREATE';
     const info = extractMessageInfo(event, isExplicitAt, Boolean(groupProject?.strictAtMention));
     const [rawCmd, ...args] = info.cleanText.replace(/^\//, '').split(/\s+/);
     const command = rawCmd || '';
-    const isGitHubCommand = info.mentioned && ['绑定GitHub', '取消GitHub', 'GitHub状态', 'GitHub帮助'].includes(command);
+    const isGitHubCommand = info.mentioned && [
+      '绑定GitHub',
+      '取消GitHub',
+      'GitHub状态',
+      'GitHub帮助',
+      '开启开发群验证',
+      '关闭开发群验证',
+      '手动解禁',
+    ].includes(command);
 
     if (isGitHubCommand) {
       const cmdGuard = await env.DB.prepare("INSERT OR IGNORE INTO runtime_state(key,value,expires_at) VALUES(?,'1',?)")
@@ -821,16 +839,41 @@ async function qqWebhook(request, env, ctx) {
           ctx.waitUntil(sendReply(env, group, event.id, '本群已取消 GitHub 通知。'));
           return Response.json({ op: 12 });
         }
+      } else if (command === '开启开发群验证') {
+        if (!equalSecret(args.join(' '), env.BINDING_CODE)) {
+          response = '绑定码不正确，请联系机器人管理员。';
+        } else if (!groupSub) {
+          response = '当前群尚未绑定项目，请先发送「@机器人 绑定GitHub maapetit 绑定码」后再开启开发群验证。';
+        } else {
+          await env.DB.prepare('UPDATE subscriptions SET dev_verify=1 WHERE group_id=?').bind(group).run();
+          const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
+          response = cap.ok
+            ? '本群已开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。新成员入群后将先自动禁言并下发 6 位验证码，通过群公告验证入口完成 GitHub 校验后自动解禁。'
+            : `本群已开启开发群 GitHub 开发者验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}）。请先在群设置中把机器人设为管理员，否则无法自动禁言/解禁。`;
+        }
+      } else if (command === '关闭开发群验证') {
+        if (!equalSecret(args.join(' '), env.BINDING_CODE)) {
+          response = '绑定码不正确，请联系机器人管理员。';
+        } else {
+          await env.DB.prepare('UPDATE subscriptions SET dev_verify=0 WHERE group_id=?').bind(group).run();
+          response = '本群已关闭开发群 GitHub 开发者验证。';
+        }
+      } else if (command === '手动解禁') {
+        if (args.length < 2 || !equalSecret(args.slice(1).join(' '), env.BINDING_CODE)) {
+          response = '用法：@机器人 手动解禁 6位验证码 绑定码';
+        } else {
+          response = await manualUnmuteByCode(env, { qqAccessToken }, group, args[0]);
+        }
       } else if (command === 'GitHub状态') {
         if (!groupSub) {
           response = `当前群未绑定任何项目。\n可选项目：${projectListText}\n绑定方式：@机器人 绑定GitHub maapetit 绑定码`;
         } else {
           const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed FROM notifications WHERE group_id=?').bind(group).first();
           const repoLabel = groupProject?.repository || groupSub.project;
-          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
+          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
         }
       } else {
-        response = `GitHub 通知指令：\n绑定GitHub [项目名] 绑定码\nGitHub状态\n取消GitHub 绑定码\n可选项目：${projectListText}\n请先 @机器人，再发送指令。`;
+        response = `GitHub 通知指令：\n绑定GitHub [项目名] 绑定码\nGitHub状态\n取消GitHub 绑定码\n开启开发群验证 绑定码\n关闭开发群验证 绑定码\n手动解禁 6位验证码 绑定码\n可选项目：${projectListText}\n请先 @机器人，再发送指令。`;
       }
       if (changes.length) {
         await enqueue(env, `qq:${event.id}`, 'reply', [response], group, event.id, changes, enqueueProjectId);
@@ -948,6 +991,12 @@ async function status(env) {
     FROM notifications n JOIN events e ON e.id=n.event_id GROUP BY e.project`).all().catch(() => ({ results: [] }));
   const msgCount = await env.DB.prepare('SELECT count(*) AS count FROM group_messages').first().catch(() => ({ count: 0 }));
   const codeCount = await env.DB.prepare('SELECT count(*) AS count FROM redeem_codes').first().catch(() => ({ count: 0 }));
+  const devVerifyGroups = await env.DB.prepare('SELECT count(*) AS count FROM subscriptions WHERE enabled=1 AND dev_verify=1').first().catch(() => ({ count: 0 }));
+  const devVerifyStats = await env.DB.prepare(`SELECT
+    SUM(status='pending') AS pending,
+    SUM(status IN ('verified','manual')) AS verified,
+    SUM(status='rejected') AS rejected
+    FROM dev_verifications`).first().catch(() => null);
   const actCache = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='sra-activity-cache'").first().catch(() => null);
   const lastSync = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='last-feed-sync'").first().catch(() => null);
 
@@ -990,6 +1039,13 @@ async function status(env) {
     sent: counts.sent ?? 0,
     projects: projectSummary,
     context_messages: msgCount?.count ?? 0,
+    dev_verify: {
+      oauth_configured: Boolean(env.GITHUB_OAUTH_CLIENT_ID && env.GITHUB_OAUTH_CLIENT_SECRET),
+      groups: devVerifyGroups?.count ?? 0,
+      pending: Number(devVerifyStats?.pending ?? 0),
+      verified: Number(devVerifyStats?.verified ?? 0),
+      rejected: Number(devVerifyStats?.rejected ?? 0),
+    },
     feeds: {
       version: parsedCache?.version ?? null,
       activities: Array.isArray(parsedCache?.activities) ? parsedCache.activities.length : 0,
@@ -1005,7 +1061,10 @@ export default {
     try {
       const url = new URL(request.url);
       if (request.method === 'GET' && url.pathname === '/health') {
-        return Response.json({ ok: true, service: 'maanikki-qq-notifier', assistant: true, feeds: true, projects: getProjects(env).map(p => p.id) });
+        return Response.json({ ok: true, service: 'maanikki-qq-notifier', assistant: true, feeds: true, dev_verify: true, projects: getProjects(env).map(p => p.id) });
+      }
+      if (url.pathname === '/dev-verify' || url.pathname.startsWith('/dev-verify/')) {
+        return await handleDevVerifyRequest(request, env, { qqAccessToken });
       }
       if (request.method === 'GET' && url.pathname === '/v1/redeem-codes') {
         return await handlePublicRedeemCodes(env, ctx);
@@ -1029,7 +1088,7 @@ export default {
         env.DB.prepare('DELETE FROM notifications WHERE sent=1 AND created<?').bind(seconds() - 30 * 86400),
         env.DB.prepare("DELETE FROM events WHERE kind NOT IN ('release','legacy_release','activity','redeem') AND created<? AND id NOT IN (SELECT event_id FROM notifications)").bind(seconds() - 7 * 86400),
         env.DB.prepare('DELETE FROM group_messages WHERE created<?').bind(seconds() - 7 * 86400),
-        env.DB.prepare("DELETE FROM runtime_state WHERE key LIKE 'qq-cmd:%' AND expires_at<?").bind(seconds()),
+        env.DB.prepare("DELETE FROM runtime_state WHERE (key LIKE 'qq-cmd:%' OR key LIKE 'gh-oauth:%' OR key LIKE 'dev-join:%') AND expires_at<?").bind(seconds()),
       ]));
     }
   },
