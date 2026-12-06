@@ -1,9 +1,12 @@
 import { createPrivateKey, createPublicKey, sign, timingSafeEqual, verify } from 'node:crypto';
 import {
+  checkGroupKickCapability,
   checkGroupMuteCapability,
   handleDevGroupMemberJoin,
+  handleDevGroupMemberLeave,
   handleDevVerifyRequest,
   manualUnmuteByCode,
+  sweepExpiredDevVerifications,
 } from './dev_verify.js';
 import {
   formatActivitiesReply,
@@ -773,6 +776,11 @@ async function qqWebhook(request, env, ctx) {
     ]);
   } else if (['GROUP_MSG_RECEIVE', 'GROUP_MSG_REJECT'].includes(payload.t)) {
     await env.DB.prepare('UPDATE subscriptions SET enabled=? WHERE group_id=?').bind(Number(payload.t === 'GROUP_MSG_RECEIVE'), group).run();
+  } else if (['GROUP_MEMBER_REMOVE', 'GROUP_MEMBER_DEL'].includes(payload.t)) {
+    if (event.member_openid) {
+      ctx.waitUntil(handleDevGroupMemberLeave(env, group, String(event.member_openid)));
+    }
+    return Response.json({ op: 12 });
   } else if (['GROUP_ADD_ROBOT', 'GROUP_MEMBER_ADD'].includes(payload.t)) {
     const groupSub = await env.DB.prepare('SELECT project, dev_verify FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
     await recordDiag(env, 'last-qq-event', {
@@ -815,6 +823,7 @@ async function qqWebhook(request, env, ctx) {
       '开启开发群验证',
       '关闭开发群验证',
       '手动解禁',
+      '清理未验证',
     ].includes(command);
 
     if (isGitHubCommand) {
@@ -862,11 +871,17 @@ async function qqWebhook(request, env, ctx) {
               ON CONFLICT(group_id) DO UPDATE SET enabled=1,project=excluded.project,dev_verify=1`)
               .bind(group, targetProject.id).run();
             ctx.waitUntil((async () => {
-              const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
-              const msg = cap.ok
-                ? `已订阅 ${targetProject.repository} 通知，并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。`
-                : `已订阅 ${targetProject.repository} 通知并开启开发群验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}），请把机器人设为群管理员。`;
-              await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, capOk: cap.ok });
+              const [muteCap, kickCap] = await Promise.all([
+                checkGroupMuteCapability(env, qqAccessToken, group),
+                checkGroupKickCapability(env, qqAccessToken, group),
+              ]);
+              const kickNote = kickCap.ok
+                ? '已确认移除成员权限正常（超 1 小时未验证将自动移出）。'
+                : `移除成员权限未开启（code=${kickCap.code ?? kickCap.status}：${kickCap.message || '请在群机器人设置中开启「移除群成员」权限'}），暂仅自动禁言。`;
+              const msg = muteCap.ok
+                ? `已订阅 ${targetProject.repository} 通知，并开启开发群 GitHub 开发者验证（已确认群管理员禁言权限）。${kickNote}`
+                : `已订阅 ${targetProject.repository} 通知并开启开发群验证，但当前检测到禁言权限异常（${muteCap.message || muteCap.code || '未知错误'}），请把机器人设为群管理员。${kickNote}`;
+              await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, capOk: muteCap.ok, kickCapOk: kickCap.ok });
               await sendReply(env, group, event.id, msg);
             })());
             return Response.json({ op: 12 });
@@ -911,11 +926,17 @@ async function qqWebhook(request, env, ctx) {
           await env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project,dev_verify) VALUES(?,1,?,1)
             ON CONFLICT(group_id) DO UPDATE SET enabled=1,dev_verify=1`).bind(group, targetProject.id).run();
           ctx.waitUntil((async () => {
-            const cap = await checkGroupMuteCapability(env, qqAccessToken, group);
-            const msg = cap.ok
-              ? `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。新成员入群后将先自动禁言并下发 6 位验证码，通过群公告验证入口完成 GitHub 校验后自动解禁。`
-              : `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证，但当前检测到禁言权限异常（${cap.message || cap.code || '未知错误'}）。请先在群设置中把机器人设为管理员，否则无法自动禁言/解禁。`;
-            await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, capOk: cap.ok });
+            const [muteCap, kickCap] = await Promise.all([
+              checkGroupMuteCapability(env, qqAccessToken, group),
+              checkGroupKickCapability(env, qqAccessToken, group),
+            ]);
+            const kickNote = kickCap.ok
+              ? '超时 1 小时未验证将自动移出本群。'
+              : `当前未开启机器人「移除群成员」权限（code=${kickCap.code ?? kickCap.status}：${kickCap.message || '请群主在群机器人设置中打开移除群成员权限'}），开启后将自动移出超 1 小时未验证成员。`;
+            const msg = muteCap.ok
+              ? `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。新成员入群后将先自动禁言并下发 6 位验证码，通过验证后自动解禁；${kickNote}`
+              : `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证，但当前检测到禁言权限异常（${muteCap.message || muteCap.code || '未知错误'}）。请先在群设置中把机器人设为管理员，否则无法自动禁言/解禁。${kickNote}`;
+            await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, capOk: muteCap.ok, kickCapOk: kickCap.ok });
             await sendReply(env, group, event.id, msg);
           })());
           return Response.json({ op: 12 });
@@ -943,6 +964,30 @@ async function qqWebhook(request, env, ctx) {
           })());
           return Response.json({ op: 12 });
         }
+      } else if (command === '清理未验证') {
+        if (!matchBindingCode(args.join(' '), env.BINDING_CODE)) {
+          branch = 'sweep_bad_code';
+          response = '用法：@机器人 清理未验证 绑定码';
+        } else if (!groupSub?.dev_verify) {
+          branch = 'sweep_not_enabled';
+          response = '本群未开启开发群验证，无需清理。';
+        } else {
+          branch = 'sweep_ok';
+          ctx.waitUntil((async () => {
+            const res = await sweepExpiredDevVerifications(env, { qqAccessToken }, { targetGroupId: group, force: true });
+            let msg;
+            if (res.permissionError) {
+              msg = `无法执行移出（code=${res.permissionError.code ?? res.permissionError.status}）：${res.permissionError.message || '请群主在群机器人设置中开启「移除群成员」权限'}。`;
+            } else if (res.checked === 0) {
+              msg = '当前没有超过 1 小时未完成验证的成员。';
+            } else {
+              msg = `已检查 ${res.checked} 名超时未验证成员：成功移出 ${res.kicked} 人${res.skipped ? `，跳过 ${res.skipped} 人（可能已退群或无权移出）` : ''}。`;
+            }
+            await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, res });
+            await sendReply(env, group, event.id, msg);
+          })());
+          return Response.json({ op: 12 });
+        }
       } else if (command === 'GitHub状态') {
         if (!groupSub) {
           branch = 'status_unbound';
@@ -951,11 +996,11 @@ async function qqWebhook(request, env, ctx) {
           branch = 'status_bound';
           const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed FROM notifications WHERE group_id=?').bind(group).first();
           const repoLabel = groupProject?.repository || groupSub.project;
-          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
+          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启（1 小时未验证自动移出）' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
         }
       } else {
         branch = 'help';
-        response = `GitHub 通知指令：\n绑定GitHub [项目名] 绑定码\nGitHub状态\n取消GitHub 绑定码\n开启开发群验证 绑定码\n关闭开发群验证 绑定码\n手动解禁 6位验证码 绑定码\n可选项目：${projectListText}\n请先 @机器人，再发送指令。`;
+        response = `GitHub 通知指令：\n绑定GitHub [项目名] 绑定码\nGitHub状态\n取消GitHub 绑定码\n开启开发群验证 绑定码\n关闭开发群验证 绑定码\n手动解禁 6位验证码 绑定码\n清理未验证 绑定码\n可选项目：${projectListText}\n请先 @机器人，再发送指令。`;
       }
       await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch });
       if (changes.length) {
@@ -1078,8 +1123,10 @@ async function status(env) {
   const devVerifyStats = await env.DB.prepare(`SELECT
     SUM(status='pending') AS pending,
     SUM(status IN ('verified','manual')) AS verified,
-    SUM(status='rejected') AS rejected
+    SUM(status='rejected') AS rejected,
+    SUM(status='kicked') AS kicked
     FROM dev_verifications`).first().catch(() => null);
+  const lastKickErr = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='last-dev-kick-error'").first().catch(() => null);
   const actCache = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='sra-activity-cache'").first().catch(() => null);
   const lastSync = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='last-feed-sync'").first().catch(() => null);
 
@@ -1128,6 +1175,8 @@ async function status(env) {
       pending: Number(devVerifyStats?.pending ?? 0),
       verified: Number(devVerifyStats?.verified ?? 0),
       rejected: Number(devVerifyStats?.rejected ?? 0),
+      kicked: Number(devVerifyStats?.kicked ?? 0),
+      last_kick_error: (() => { try { return lastKickErr?.value ? JSON.parse(lastKickErr.value) : null; } catch { return null; } })(),
     },
     feeds: {
       version: parsedCache?.version ?? null,
@@ -1166,12 +1215,13 @@ export default {
   },
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(pollExternalFeeds(env).then(() => dispatch(env)));
+    ctx.waitUntil(sweepExpiredDevVerifications(env, { qqAccessToken }));
     if (Math.floor(controller.scheduledTime / 60000) % 1440 === 0) {
       ctx.waitUntil(env.DB.batch([
         env.DB.prepare('DELETE FROM notifications WHERE sent=1 AND created<?').bind(seconds() - 30 * 86400),
         env.DB.prepare("DELETE FROM events WHERE kind NOT IN ('release','legacy_release','activity','redeem') AND created<? AND id NOT IN (SELECT event_id FROM notifications)").bind(seconds() - 7 * 86400),
         env.DB.prepare('DELETE FROM group_messages WHERE created<?').bind(seconds() - 7 * 86400),
-        env.DB.prepare("DELETE FROM runtime_state WHERE (key LIKE 'qq-cmd:%' OR key LIKE 'gh-oauth:%' OR key LIKE 'dev-join:%') AND expires_at<?").bind(seconds()),
+        env.DB.prepare("DELETE FROM runtime_state WHERE (key LIKE 'qq-cmd:%' OR key LIKE 'gh-oauth:%' OR key LIKE 'dev-join:%' OR key LIKE 'dev-kick-perm-backoff:%') AND expires_at<?").bind(seconds()),
       ]));
     }
   },

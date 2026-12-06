@@ -3,7 +3,9 @@ const seconds = () => Math.floor(Date.now() / 1000);
 const VERIFY_BASE_URL = 'https://qqbot.maanikki.cn';
 const CALLBACK_URL = `${VERIFY_BASE_URL}/dev-verify/callback`;
 const DEFAULT_MUTE_SECONDS = 29 * 86400; // 29 days (safely under QQ's 30-day cap)
-const CODE_TTL_SECONDS = 7 * 86400;
+const VERIFY_TIMEOUT_SECONDS = 3600; // 1 hour to complete verification before auto-kick
+const CODE_TTL_SECONDS = VERIFY_TIMEOUT_SECONDS;
+const KICK_PERMISSION_CODES = new Set([40103011, 40103012, 11253]);
 const STATE_TTL_SECONDS = 600;
 const MIN_ACCOUNT_AGE_DAYS = 30;
 const RECENT_EVENT_WINDOW_DAYS = 180;
@@ -59,6 +61,89 @@ export async function checkGroupMuteCapability(env, qqAccessToken, groupId) {
     return { ok: false, status: res.status, code: data.code ?? null, message: data.message || text.slice(0, 120) };
   } catch (error) {
     return { ok: false, status: null, code: null, message: String(error?.message || error).slice(0, 120) };
+  }
+}
+
+export async function checkGroupKickCapability(env, qqAccessToken, groupId) {
+  try {
+    const token = await qqAccessToken(env);
+    const res = await fetch(`https://api.sgroup.qq.com/v2/groups/${encodeURIComponent(groupId)}/batch_remove_members`, {
+      method: 'POST',
+      headers: {
+        Authorization: `QQBot ${token}`,
+        'X-Union-Appid': env.QQ_APP_ID,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ member_openids: [] }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const text = await res.text().catch(() => '');
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch {}
+    const code = data.code ?? data.err_code ?? null;
+    if (res.ok) return { ok: true, status: res.status, code, message: data.message || '' };
+    if (res.status === 401 || res.status === 403 || KICK_PERMISSION_CODES.has(code)) {
+      return { ok: false, status: res.status, code, message: data.message || text.slice(0, 160) };
+    }
+    if (res.status === 400) {
+      // Empty member_openids passes permission check and only fails parameter validation
+      return { ok: true, status: res.status, code, message: data.message || '' };
+    }
+    return { ok: false, status: res.status, code, message: data.message || text.slice(0, 160) };
+  } catch (error) {
+    return { ok: false, status: null, code: null, message: String(error?.message || error).slice(0, 160) };
+  }
+}
+
+export async function removeGroupMember(env, qqAccessToken, groupId, memberOpenid) {
+  try {
+    const token = await qqAccessToken(env);
+    const res = await fetch(`https://api.sgroup.qq.com/v2/groups/${encodeURIComponent(groupId)}/batch_remove_members`, {
+      method: 'POST',
+      headers: {
+        Authorization: `QQBot ${token}`,
+        'X-Union-Appid': env.QQ_APP_ID,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ member_openids: [memberOpenid] }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const text = await res.text().catch(() => '');
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch {}
+    const code = data.code ?? data.err_code ?? null;
+    const message = data.message || text.slice(0, 160);
+    if (res.ok) {
+      const failedList = data.failed_members || data.fail_openids || data.failed_openids || [];
+      if (Array.isArray(failedList) && failedList.length > 0) {
+        const failedItem = failedList.find(item => item === memberOpenid || item?.member_openid === memberOpenid);
+        if (failedItem) {
+          const itemCode = typeof failedItem === 'object' ? (failedItem.code ?? failedItem.err_code ?? code) : code;
+          const itemMsg = typeof failedItem === 'object' ? (failedItem.message || failedItem.reason || message) : message;
+          return {
+            ok: false,
+            permissionDenied: KICK_PERMISSION_CODES.has(itemCode),
+            retryable: false,
+            status: res.status,
+            code: itemCode,
+            message: String(itemMsg || '移除失败').slice(0, 160),
+          };
+        }
+      }
+      return { ok: true, permissionDenied: false, retryable: false, status: res.status, code, message };
+    }
+    const permissionDenied = res.status === 403 || KICK_PERMISSION_CODES.has(code);
+    const retryable = !permissionDenied && (res.status === 401 || res.status === 429 || res.status >= 500);
+    return { ok: false, permissionDenied, retryable, status: res.status, code, message };
+  } catch (error) {
+    return {
+      ok: false,
+      permissionDenied: false,
+      retryable: true,
+      status: null,
+      code: null,
+      message: String(error?.message || error).slice(0, 160),
+    };
   }
 }
 
@@ -245,18 +330,168 @@ export async function handleDevGroupMemberJoin(env, { qqAccessToken }, groupId, 
     : `欢迎 ${joinTimeLabel} 新入群的成员加入 MaaPetit 开发群！`;
   const verifyUrl = `${VERIFY_BASE_URL}/dev-verify?code=${code}`;
   const commonBody = [
-    '为维护技术开发与代码贡献环境，新成员入群后将先进入禁言状态，完成 GitHub 开发者身份验证后自动解除禁言。',
+    '为维护技术开发与代码贡献环境，新成员入群后将先进入禁言状态，请在 1 小时内完成 GitHub 开发者身份验证，通过后自动解除禁言；超时未通过将自动移出本群。',
     '',
     '请点击下方专属验证链接登录 GitHub（或打开群公告验证页手动输入验证码）：',
     `验证链接：${verifyUrl}`,
-    `专属验证码：${code}（7 天内有效，请核对是发给你的这条消息）`,
+    `专属验证码：${code}（1 小时内有效，超时未通过将自动移出，请核对是发给你的这条消息）`,
     '',
-    '※ 仅申请 GitHub 公开资料只读权限；日常使用问题请移步用户 1 群（1131051992）或 2 群（1139251633）。',
+    '※ 仅申请 GitHub 公开资料只读权限；日常使用问题请移步用户 1 群（1131051992，优先加入）或 2 群（1139251633）。',
   ];
   const plainPrompt = [plainGreeting, ...commonBody].join('\n');
   const mdPrompt = [`${mentionTag} 欢迎加入 MaaPetit 开发群！`, ...commonBody].join('\n');
 
   await sendProactiveGroupMessage(env, qqAccessToken, groupId, plainPrompt, mdPrompt);
+}
+
+export async function handleDevGroupMemberLeave(env, groupId, memberOpenid) {
+  if (!groupId || !memberOpenid) return;
+  await env.DB.prepare(
+    "UPDATE dev_verifications SET status='left', reason='成员已离开本群' WHERE group_id=? AND member_openid=? AND status IN ('pending','rejected')",
+  ).bind(groupId, memberOpenid).run().catch(() => {});
+}
+
+export async function sweepExpiredDevVerifications(env, { qqAccessToken }, { targetGroupId = null, force = false } = {}) {
+  const now = seconds();
+  const cutoff = now - VERIFY_TIMEOUT_SECONDS;
+  const probe = await env.DB.prepare(
+    `SELECT 1 AS ok
+     FROM dev_verifications dv
+     JOIN subscriptions s ON s.group_id = dv.group_id
+     WHERE s.enabled = 1
+       AND s.dev_verify = 1
+       AND dv.status IN ('pending', 'rejected')
+       AND dv.created <= ?
+       AND (? IS NULL OR dv.group_id = ?)
+     LIMIT 1`,
+  ).bind(cutoff, targetGroupId, targetGroupId).first().catch(() => null);
+  if (!probe) return { checked: 0, kicked: 0, skipped: 0, permissionError: null };
+
+  const lease = crypto.randomUUID();
+  if (!force) {
+    const acquired = await env.DB.prepare(
+      `INSERT INTO runtime_state(key,value,expires_at) VALUES('dev-kick-lock',?,?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at WHERE expires_at<?`,
+    ).bind(lease, now + 60, now).run().catch(() => null);
+    if (!acquired?.meta?.changes) return { checked: 0, kicked: 0, skipped: 0, permissionError: null };
+  }
+
+  let checked = 0;
+  let kicked = 0;
+  let skipped = 0;
+  let permissionError = null;
+  const kickedByGroup = new Map();
+  const blockedGroups = new Set();
+
+  try {
+    const rowsRes = await env.DB.prepare(
+      `SELECT dv.code, dv.group_id, dv.member_openid, dv.member_name, dv.status, dv.created
+       FROM dev_verifications dv
+       JOIN subscriptions s ON s.group_id = dv.group_id
+       WHERE s.enabled = 1
+         AND s.dev_verify = 1
+         AND dv.status IN ('pending', 'rejected')
+         AND dv.created <= ?
+         AND (? IS NULL OR dv.group_id = ?)
+       ORDER BY dv.created ASC
+       LIMIT 15`,
+    ).bind(cutoff, targetGroupId, targetGroupId).all();
+
+    const rows = rowsRes?.results || [];
+    const seenMembers = new Set();
+
+    for (const row of rows) {
+      const memberKey = `${row.group_id}:${row.member_openid}`;
+      if (seenMembers.has(memberKey)) {
+        await env.DB.prepare(
+          "UPDATE dev_verifications SET status='expired', reason='重复待验证记录已归并' WHERE code=? AND status IN ('pending','rejected')",
+        ).bind(row.code).run().catch(() => {});
+        continue;
+      }
+      seenMembers.add(memberKey);
+
+      if (blockedGroups.has(row.group_id)) continue;
+
+      // Safety: never kick anyone who has already verified or been manually unmuted in this group
+      const alreadyVerified = await env.DB.prepare(
+        "SELECT 1 AS ok FROM dev_verifications WHERE group_id=? AND member_openid=? AND status IN ('verified','manual') LIMIT 1",
+      ).bind(row.group_id, row.member_openid).first().catch(() => null);
+      if (alreadyVerified) {
+        await env.DB.prepare(
+          "UPDATE dev_verifications SET status='expired', reason='成员已通过其他验证记录' WHERE group_id=? AND member_openid=? AND status IN ('pending','rejected')",
+        ).bind(row.group_id, row.member_openid).run().catch(() => {});
+        continue;
+      }
+
+      if (!force) {
+        const backoff = await env.DB.prepare('SELECT expires_at FROM runtime_state WHERE key=?')
+          .bind(`dev-kick-perm-backoff:${row.group_id}`).first().catch(() => null);
+        if (backoff && backoff.expires_at > now) {
+          blockedGroups.add(row.group_id);
+          continue;
+        }
+      }
+
+      checked += 1;
+      const res = await removeGroupMember(env, qqAccessToken, row.group_id, row.member_openid);
+      if (res.ok) {
+        await env.DB.prepare(
+          "UPDATE dev_verifications SET status='kicked', reason='超过 1 小时未完成开发者验证，已自动移出' WHERE group_id=? AND member_openid=? AND status IN ('pending','rejected')",
+        ).bind(row.group_id, row.member_openid).run().catch(() => {});
+        kicked += 1;
+        const list = kickedByGroup.get(row.group_id) || [];
+        list.push(row.member_name || row.code);
+        kickedByGroup.set(row.group_id, list);
+        console.log(JSON.stringify({ event: 'dev_verify_member_kicked', group: row.group_id, code: row.code }));
+      } else if (res.permissionDenied) {
+        blockedGroups.add(row.group_id);
+        permissionError = { group: row.group_id, code: res.code, status: res.status, message: res.message };
+        await env.DB.batch([
+          env.DB.prepare(
+            "INSERT INTO runtime_state(key,value,expires_at) VALUES('last-dev-kick-error',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",
+          ).bind(JSON.stringify({ at: seconds(), ...permissionError }), seconds() + 86400),
+          env.DB.prepare(
+            'INSERT INTO runtime_state(key,value,expires_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at',
+          ).bind(`dev-kick-perm-backoff:${row.group_id}`, String(res.code ?? res.status ?? 'perm'), seconds() + 300),
+        ]).catch(() => {});
+        console.warn(JSON.stringify({ event: 'dev_verify_kick_permission_denied', ...permissionError }));
+      } else if (res.retryable) {
+        console.warn(JSON.stringify({
+          event: 'dev_verify_kick_retryable',
+          group: row.group_id,
+          code: row.code,
+          status: res.status,
+          codeNum: res.code,
+          message: res.message,
+        }));
+      } else {
+        skipped += 1;
+        const reason = `自动移出跳过（code=${res.code ?? res.status}：${res.message || '可能已退群或无权操作'}）`.slice(0, 180);
+        await env.DB.prepare(
+          "UPDATE dev_verifications SET status='kick_skipped', reason=? WHERE group_id=? AND member_openid=? AND status IN ('pending','rejected')",
+        ).bind(reason, row.group_id, row.member_openid).run().catch(() => {});
+        console.warn(JSON.stringify({
+          event: 'dev_verify_kick_skipped',
+          group: row.group_id,
+          code: row.code,
+          status: res.status,
+          codeNum: res.code,
+          message: res.message,
+        }));
+      }
+    }
+
+    for (const [groupId, items] of kickedByGroup.entries()) {
+      const notice = `⏱️ 已有 ${items.length} 名新成员超过 1 小时未完成开发者验证，已自动移出本群。`;
+      await sendProactiveGroupMessage(env, qqAccessToken, groupId, notice);
+    }
+
+    return { checked, kicked, skipped, permissionError };
+  } finally {
+    if (!force) {
+      await env.DB.prepare("DELETE FROM runtime_state WHERE key='dev-kick-lock' AND value=?").bind(lease).run().catch(() => {});
+    }
+  }
 }
 
 export async function manualUnmuteByCode(env, { qqAccessToken }, groupId, rawCode) {
@@ -469,7 +704,7 @@ function renderIndexPage(prefillCode = '', errorMsg = '') {
     badgeTone: 'info',
     heading: 'GitHub 开发者身份验证',
     bodyHtml: `
-      <p>输入机器人 <strong>Arc9332</strong> 在开发群内发送给你的 6 位数字验证码，并通过 GitHub 授权完成校验，通过后将自动解除禁言。</p>
+      <p>输入机器人 <strong>Arc9332</strong> 在开发群内发送给你的 6 位数字验证码，并通过 GitHub 授权完成校验，通过后将自动解除禁言。<strong>入群后 1 小时内未完成验证将自动移出开发群。</strong></p>
       ${errHtml}
       <form method="GET" action="/dev-verify/start">
         <label for="code">6 位入群验证码</label>
@@ -522,8 +757,14 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
         `,
       });
     }
+    if (row.status === 'kicked') {
+      return renderIndexPage('', '该验证码对应成员因超过 1 小时未完成验证已被移出开发群，如需参与开发交流请重新申请入群并在 1 小时内完成验证。');
+    }
+    if (row.status === 'left') {
+      return renderIndexPage('', '该验证码对应成员已离开开发群，如需验证请重新入群获取新验证码。');
+    }
     if (row.status === 'expired' || row.expires_at < seconds()) {
-      return renderIndexPage('', '该验证码已过期，请重新进群获取新验证码或联系群主处理。');
+      return renderIndexPage('', '该验证码已过期（有效期 1 小时），请重新进群获取新验证码或联系群主处理。');
     }
 
     const clientId = String(env.GITHUB_OAUTH_CLIENT_ID || '').trim();
@@ -599,13 +840,13 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
     const row = verifyCode
       ? await env.DB.prepare('SELECT * FROM dev_verifications WHERE code=?').bind(verifyCode).first()
       : null;
-    if (!row || row.status === 'expired' || row.expires_at < seconds()) {
+    if (!row || ['expired', 'kicked', 'left', 'kick_skipped'].includes(row.status) || row.expires_at < seconds()) {
       return renderPage({
         title: '验证码失效 · MaaPetit 开发群',
         badge: '验证码失效',
         badgeTone: 'warn',
         heading: '入群验证码已失效',
-        bodyHtml: '<p>请重新进群获取新验证码或联系群主处理。</p>',
+        bodyHtml: '<p>该验证码已超过 1 小时有效期或成员已移出开发群，请重新进群获取新验证码或联系群主处理。</p>',
         status: 400,
       });
     }
@@ -693,7 +934,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
             <p style="margin:6px 0 0;">${escapeHtml(evalResult.summary)}</p>
           </div>
           <p>如果你主要想咨询软件用法、反馈使用问题或日常闲聊，欢迎直接加入 <strong>用户 QQ 群：1131051992（1 群）/ 1139251633（2 群）</strong>。</p>
-          <p class="muted">如果你是真实开发者（例如代码都在私有库/公司内网），请将验证码 <span class="code-pill">${escapeHtml(verifyCode)}</span> 与你的 GitHub 账号发给群主人工解禁；若刚刚公开了仓库，也可以点击下方按钮立即重试。</p>
+          <p class="muted">如果你是真实开发者（例如代码都在私有库/公司内网），请尽快在入群 1 小时内将验证码 <span class="code-pill">${escapeHtml(verifyCode)}</span> 与你的 GitHub 账号发给群主人工解禁（超时未通过将自动移出）；若刚刚公开了仓库，也可以点击下方按钮立即重试。</p>
           <a class="btn" href="/dev-verify?code=${escapeHtml(verifyCode)}">重新检查</a>
         `,
         status: 403,
