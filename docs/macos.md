@@ -54,4 +54,46 @@
 scripts/package_macos.sh
 ```
 
-脚本编译发行版客户端，把客户端和运行所需的文件一起放进 `MaaNikki.app/Contents/Resources/app/`（发行版客户端以可执行文件所在目录为程序根目录，`Contents/MacOS/MaaNikki` 只是一个启动脚本），复制独立的 CPython 3.12 并安装 `requirements.txt`，复制 MaaFramework 动态库，检查 Agent 能正常导入，最后做本机临时签名（ad-hoc）并打成 zip。产物在 `artifacts/`。
+脚本编译发行版客户端，把客户端和运行所需的文件一起放进 `MaaNikki.app/Contents/Resources/app/`（发行版客户端以可执行文件所在目录为程序根目录，`Contents/MacOS/MaaNikki` 只是一个启动脚本），复制独立的 CPython 3.12 并安装 `requirements.txt`，复制 MaaFramework 动态库，检查 Agent 能正常导入，最后签名并打成 zip。产物在 `artifacts/`。
+
+### 签名与权限
+
+macOS 按签名记录「屏幕录制」和「辅助功能」授权：
+
+- **不指定证书**（默认）：做本机临时签名（ad-hoc）。系统按这一版程序的内容记授权，每次更新后都要重新授权。
+- **指定证书**：用 `--sign-identity <证书 SHA-1 或名称>` 或环境变量 `MACOS_SIGN_IDENTITY` 指定（证书不在默认钥匙串里时，再用 `MACOS_SIGN_KEYCHAIN` 指定钥匙串）。脚本用这张证书签所有可执行文件和整个 `MaaNikki.app`，系统按「标识 org.maanikki.desktop + 这张证书」记授权。之后的版本只要一直用**同一张证书**签名，更新后授权就不会丢。
+
+自签名证书就够用，不需要 Apple 开发者账号；但它不能代替公证，第一次打开前仍要运行上面的 `xattr` 命令。换证书等于换了签名，所有用户都要重新授权一次，所以证书有效期建议设长一些（例如 20 年），并妥善保存。
+
+美鸭梨登录用的钥匙串条目另外按每一版程序记录，没有 Apple 签发的 Team ID 时，每次更新后钥匙串仍会询问一次，选「始终允许」即可。
+
+### 发布用的证书（维护者）
+
+GitHub Actions 打 Mac 包时，如果仓库配置了下面两个 secret，就用其中的证书签名；没有配置（例如 fork 和 Pull Request 构建）时自动退回临时签名：
+
+- `MACOS_SIGNING_CERT_P12`：包含证书和私钥的 `.p12` 文件，经 base64 编码后的内容。
+- `MACOS_SIGNING_CERT_PASSWORD`：这个 `.p12` 的密码。
+
+生成一张有效期 20 年的自签名代码签名证书：
+
+```bash
+cat > maanikki-signing.cnf <<'EOF'
+[req]
+distinguished_name=dn
+x509_extensions=ext
+prompt=no
+[dn]
+CN=MaaNikki Release Signing
+[ext]
+basicConstraints=critical,CA:false
+keyUsage=critical,digitalSignature
+extendedKeyUsage=critical,codeSigning
+EOF
+openssl req -x509 -newkey rsa:2048 -nodes -days 7300 -config maanikki-signing.cnf \
+  -keyout maanikki-signing.key -out maanikki-signing.crt
+openssl pkcs12 -export -legacy -inkey maanikki-signing.key -in maanikki-signing.crt \
+  -out maanikki-signing.p12
+base64 -i maanikki-signing.p12 | pbcopy   # 粘贴到 MACOS_SIGNING_CERT_P12
+```
+
+`-legacy` 让 macOS 自带的 `security` 能导入这个文件（OpenSSL 3 默认的加密方式它不认）。CI 把证书导入一个临时钥匙串，构建结束后删除。私钥和 `.p12` 不要提交到仓库，请离线备份：丢了就只能换新证书，用户需要重新授权。

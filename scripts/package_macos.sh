@@ -9,15 +9,26 @@
 # python/bin/python3 on Unix). Contents/MacOS/MaaNikki is a two-line launcher: codesign treats
 # everything next to a bundle's main executable as nested code and rejects the data files.
 #
-# The app is signed ad hoc, not notarized: the first launch needs
+# The app is not notarized: the first launch needs
 #   xattr -dr com.apple.quarantine MaaNikki.app
 # and the user has to grant Screen Recording and Accessibility (see docs/macos.md).
 #
+# Signing: with a signing identity (--sign-identity or MACOS_SIGN_IDENTITY, a certificate SHA-1
+# or name; MACOS_SIGN_KEYCHAIN optionally names the keychain holding it) every Mach-O file and
+# the whole bundle are signed with that certificate. macOS then records the Screen Recording
+# and Accessibility grants against "identifier org.maanikki.desktop + this certificate", so
+# they survive updates as long as every release is signed with the same certificate. A
+# self-signed certificate is enough for that; it does not replace notarization. Without an
+# identity everything is signed ad hoc, which macOS ties to the exact build, so the grants
+# have to be given again after each update.
+#
 # Usage: scripts/package_macos.sh [--python <CPython 3.12 install dir>] [--skip-build]
+#                                 [--sign-identity <SHA-1 or name>]
 #   --python      A relocatable CPython 3.12 (python-build-standalone layout, e.g. what
 #                 `uv python install 3.12.10` puts under ~/.local/share/uv/python/). Defaults
 #                 to the interpreter behind the development venv in ./python.
 #   --skip-build  Reuse client/src-tauri/target/release/mxu instead of rebuilding it.
+#   --sign-identity  Code signing certificate (overrides MACOS_SIGN_IDENTITY).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,10 +36,13 @@ cd "$root"
 
 python_home=""
 skip_build=0
+sign_identity="${MACOS_SIGN_IDENTITY:-}"
+sign_keychain="${MACOS_SIGN_KEYCHAIN:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --python) python_home="$2"; shift 2 ;;
     --skip-build) skip_build=1; shift ;;
+    --sign-identity) sign_identity="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -142,17 +156,31 @@ echo "== Checking the agent imports with the bundled Python"
 (cd "$bin_dir/agent" && "../python/bin/python3" -I -B -c \
   'import sys; sys.path.insert(0, "."); import maa, cv2, numpy, macos_window, daily.runtime, navigation.controller; print("agent imports ok")')
 
-echo "== Signing ad hoc and zipping"
-# Contents/MacOS also holds Python, resources and Tcl/Tk folders, which a deep bundle signature
-# rejects. Apple silicon only needs every Mach-O file signed, so sign each one ad hoc; the
-# main executable is signed last with the bundle identifier the Info.plist declares.
+sign_args=(--force --sign -)
+if [[ -n "$sign_identity" ]]; then
+  echo "== Signing with certificate $sign_identity and zipping"
+  sign_args=(--force --sign "$sign_identity")
+  [[ -n "$sign_keychain" ]] && sign_args+=(--keychain "$sign_keychain")
+else
+  echo "== Signing ad hoc and zipping (no signing identity given)"
+fi
+# Apple silicon needs every Mach-O file signed. Sign each one (a --deep signature would also
+# try to treat Python's folders as nested code); the client binary is signed last with the
+# bundle identifier the Info.plist declares.
 while IFS= read -r -d '' f; do
   if file -b "$f" | grep -q 'Mach-O'; then
-    codesign --force --sign - "$f" 2>/dev/null || { echo "codesign failed: $f" >&2; exit 1; }
+    codesign "${sign_args[@]}" "$f" 2>/dev/null || { echo "codesign failed: $f" >&2; exit 1; }
   fi
 done < <(find "$bin_dir" -type f -print0)
-codesign --force --sign - --identifier org.maanikki.desktop "$bin_dir/MaaNikki"
+codesign "${sign_args[@]}" --identifier org.maanikki.desktop "$bin_dir/MaaNikki"
 codesign --verify "$bin_dir/MaaNikki"
+if [[ -n "$sign_identity" ]]; then
+  # Seal the bundle itself too: Screen Recording is granted to the bundle, and an unsigned
+  # bundle is recorded by content hash, which changes with every build.
+  codesign "${sign_args[@]}" --identifier org.maanikki.desktop "$app"
+  codesign --verify --strict "$app"
+  codesign -d -r- "$app" 2>&1 | grep '^designated'
+fi
 ditto -c -k --keepParent "$app" "$out/$zip_name"
 (cd "$out" && shasum -a 256 "$zip_name" > "MaaNikki-v${version}-macos-arm64-SHA256SUMS.txt")
 du -sh "$app" "$out/$zip_name"
