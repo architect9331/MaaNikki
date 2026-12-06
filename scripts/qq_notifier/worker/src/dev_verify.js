@@ -130,16 +130,42 @@ async function tryFetchMemberName(env, qqAccessToken, groupId, memberOpenid) {
   }
 }
 
-export async function sendProactiveGroupMessage(env, qqAccessToken, groupId, content) {
+function formatBjTime(unixSec) {
+  const bj = new Date(((unixSec || seconds()) * 1000) + 8 * 3600_000);
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())}`;
+}
+
+export async function sendProactiveGroupMessage(env, qqAccessToken, groupId, content, markdownContent = '') {
   try {
     const token = await qqAccessToken(env);
-    const res = await fetch(`https://api.sgroup.qq.com/v2/groups/${encodeURIComponent(groupId)}/messages`, {
+    const endpoint = `https://api.sgroup.qq.com/v2/groups/${encodeURIComponent(groupId)}/messages`;
+    const headers = {
+      Authorization: `QQBot ${token}`,
+      'X-Union-Appid': env.QQ_APP_ID,
+      'content-type': 'application/json',
+    };
+    if (markdownContent) {
+      const mdRes = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          msg_type: 2,
+          markdown: { content: markdownContent },
+          timestamp: seconds(),
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (mdRes.ok) return { ok: true, mode: 'markdown' };
+      const mdErr = await mdRes.text().catch(() => '');
+      console.warn(JSON.stringify({ event: 'dev_verify_md_fallback', status: mdRes.status, detail: mdErr.slice(0, 200) }));
+      await env.DB.prepare(
+        "INSERT INTO runtime_state(key,value,expires_at) VALUES('last-qq-md-error',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",
+      ).bind(JSON.stringify({ at: seconds(), status: mdRes.status, detail: mdErr.slice(0, 240) }), seconds() + 3600).run().catch(() => {});
+    }
+    const res = await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        Authorization: `QQBot ${token}`,
-        'X-Union-Appid': env.QQ_APP_ID,
-        'content-type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
         msg_type: 0,
         content,
@@ -150,12 +176,12 @@ export async function sendProactiveGroupMessage(env, qqAccessToken, groupId, con
     const text = await res.text().catch(() => '');
     if (!res.ok) {
       console.warn(JSON.stringify({ event: 'dev_verify_qq_msg_failed', status: res.status, detail: text.slice(0, 200) }));
-      return false;
+      return { ok: false, mode: 'text' };
     }
-    return true;
+    return { ok: true, mode: 'text' };
   } catch (error) {
     console.warn(JSON.stringify({ event: 'dev_verify_qq_msg_error', error: String(error?.message || error).slice(0, 160) }));
-    return false;
+    return { ok: false, mode: 'error' };
   }
 }
 
@@ -188,11 +214,13 @@ export async function handleDevGroupMemberJoin(env, { qqAccessToken }, groupId, 
   ).bind(groupId, memberOpenid).first().catch(() => null);
   if (existing) {
     const who = existing.github_login ? `（GitHub: @${existing.github_login}）` : '';
+    const mentionTag = `<qqbot-at-user id="${memberOpenid}" />`;
     await sendProactiveGroupMessage(
       env,
       qqAccessToken,
       groupId,
       `欢迎已验证开发者${who}回到 MaaPetit 开发群！`,
+      `${mentionTag} 欢迎已验证开发者${who}回到 MaaPetit 开发群！`,
     );
     return;
   }
@@ -210,18 +238,23 @@ export async function handleDevGroupMemberJoin(env, { qqAccessToken }, groupId, 
 
   const memberName = await tryFetchMemberName(env, qqAccessToken, groupId, memberOpenid);
   const code = await issueVerificationCode(env, groupId, memberOpenid, memberName);
-  const greeting = memberName ? `欢迎 ${memberName} 加入 MaaPetit 开发群！` : '欢迎新成员加入 MaaPetit 开发群！';
-  const prompt = [
-    greeting,
+  const joinTimeLabel = formatBjTime(joinTs || seconds());
+  const mentionTag = `<qqbot-at-user id="${memberOpenid}" />`;
+  const plainGreeting = memberName
+    ? `欢迎 ${memberName} 加入 MaaPetit 开发群！`
+    : `欢迎 ${joinTimeLabel} 新入群的成员加入 MaaPetit 开发群！`;
+  const commonBody = [
     '为维护技术开发与代码贡献环境，新成员入群后将先进入禁言状态，完成 GitHub 开发者身份验证后自动解除禁言。',
     '',
-    '请打开群公告中的「开发者验证入口」，输入下方 6 位验证码并登录 GitHub：',
-    `验证码：${code}（7 天内有效）`,
+    '请打开群公告中的「开发者验证入口」，输入你的专属 6 位验证码并登录 GitHub：',
+    `验证码：${code}（7 天内有效，请核对是发给你的这条消息，勿填他人的验证码）`,
     '',
     '※ 仅申请 GitHub 公开资料只读权限；日常使用问题请移步用户 1 群（1131051992）或 2 群（1139251633）。',
-  ].join('\n');
+  ];
+  const plainPrompt = [plainGreeting, ...commonBody].join('\n');
+  const mdPrompt = [`${mentionTag} 欢迎加入 MaaPetit 开发群！`, ...commonBody].join('\n');
 
-  await sendProactiveGroupMessage(env, qqAccessToken, groupId, prompt);
+  await sendProactiveGroupMessage(env, qqAccessToken, groupId, plainPrompt, mdPrompt);
 }
 
 export async function manualUnmuteByCode(env, { qqAccessToken }, groupId, rawCode) {
@@ -693,11 +726,13 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
     }
 
     const who = row.member_name ? `${row.member_name}（GitHub: @${evalResult.login}）` : `GitHub @${evalResult.login}`;
+    const mentionTag = `<qqbot-at-user id="${row.member_openid}" />`;
     await sendProactiveGroupMessage(
       env,
       qqAccessToken,
       row.group_id,
       `✅ 新成员 ${who} 已通过 GitHub 开发者验证，禁言已自动解除，欢迎参与开发交流！`,
+      `✅ ${mentionTag}（GitHub: @${evalResult.login}）已通过开发者验证，禁言已自动解除，欢迎参与开发交流！`,
     );
 
     return renderPage({
