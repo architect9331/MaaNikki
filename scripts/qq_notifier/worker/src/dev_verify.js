@@ -243,11 +243,13 @@ export async function handleDevGroupMemberJoin(env, { qqAccessToken }, groupId, 
   const plainGreeting = memberName
     ? `欢迎 ${memberName} 加入 MaaPetit 开发群！`
     : `欢迎 ${joinTimeLabel} 新入群的成员加入 MaaPetit 开发群！`;
+  const verifyUrl = `${VERIFY_BASE_URL}/dev-verify?code=${code}`;
   const commonBody = [
     '为维护技术开发与代码贡献环境，新成员入群后将先进入禁言状态，完成 GitHub 开发者身份验证后自动解除禁言。',
     '',
-    '请打开群公告中的「开发者验证入口」，输入你的专属 6 位验证码并登录 GitHub：',
-    `验证码：${code}（7 天内有效，请核对是发给你的这条消息，勿填他人的验证码）`,
+    '请点击下方专属验证链接登录 GitHub（或打开群公告验证页手动输入验证码）：',
+    `验证链接：${verifyUrl}`,
+    `专属验证码：${code}（7 天内有效，请核对是发给你的这条消息）`,
     '',
     '※ 仅申请 GitHub 公开资料只读权限；日常使用问题请移步用户 1 群（1131051992）或 2 群（1139251633）。',
   ];

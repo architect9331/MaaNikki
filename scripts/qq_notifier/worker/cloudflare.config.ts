@@ -12,7 +12,7 @@ export default defineConfig({
       DB: bindings.d1({ id: '15439779-61ad-4ac0-af92-997212d4590d', name: 'maanikki-qq-notifier' }),
       REPOSITORY: bindings.text('architect9331/MaaNikki'),
       MAAPETIT_REPOSITORY: bindings.text('architect9331/MaaPetit'),
-      SHOW_LINKS: bindings.text('false'),
+      SHOW_LINKS: bindings.text('true'),
       DELIVERY_ENABLED: bindings.text('true'),
       LLM_MODEL: bindings.text('gpt-6.1-sol'),
       SRA_ACTIVITY_URL: bindings.text('https://starrailassistant.top/api/v1/activity/infinitynikki.json'),

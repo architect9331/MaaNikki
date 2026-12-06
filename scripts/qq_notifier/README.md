@@ -36,11 +36,11 @@
 @机器人 GitHub状态
 ```
 
-开发群验证入口固定为 `https://qqbot.maanikki.cn/dev-verify`（建议置顶于群公告）。新成员入群后机器人先通过官方禁言接口禁言 29 天并发送 6 位数字验证码；成员打开验证页通过 GitHub OAuth（仅只读 `read:user`）核验为正常开发者后自动解除禁言。
+开发群验证入口固定为 `https://qqbot.maanikki.cn/dev-verify`（同时入群提示消息也会附带预填验证码的直达链接）。新成员入群后机器人先通过官方禁言接口禁言 29 天并发送专属验证链接与 6 位验证码；成员通过 GitHub OAuth（仅只读 `read:user`）核验为正常开发者后自动解除禁言。
 
 绑定码使用 Worker 的 `BINDING_CODE`。每个项目支持绑定一个或多个群，按项目隔离 GitHub 通知、外源推送与群助手知识库（`maapetit` 群仅接收 MaaPetit GitHub 通知，不触发 MaaNikki 活动/兑换码、入群迎新，且 `@` 上下文答疑当前暂时关闭）。QQ 官方使用 `group_openid` 标识群，群号用于人工核对。需要退订时在对应群发送 `@机器人 取消GitHub 绑定码`。
 
-默认公告提供客户端内检查更新的入口。QQ 开放平台配置好对应域名的 URL 权限后，可将 `SHOW_LINKS` 改为 `true`。
+默认已开启 `SHOW_LINKS=true`，提交、Issue、PR、Release 与工作流告警末尾都会附上对应的 GitHub 页面链接。
 
 ## 消息处理
 
