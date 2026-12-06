@@ -4,8 +4,8 @@
 
 use log::{info, warn};
 
-use super::file_ops::get_exe_dir;
 use super::project_patch::checked_join;
+use super::utils::get_app_data_dir;
 use super::types::ChangesJson;
 
 /// 解压压缩文件到指定目录，支持 zip 和 tar.gz/tgz 格式
@@ -56,15 +56,63 @@ fn extract_zip_file(zip_path: &str, dest_dir: &str) -> Result<(), String> {
                         .map_err(|e| format!("无法创建父目录 [{}]: {}", p.display(), e))?;
                 }
             }
+            #[cfg(unix)]
+            if file.is_symlink() {
+                use std::io::Read;
+                let mut target = String::new();
+                file.read_to_string(&mut target)
+                    .map_err(|e| format!("无法读取链接 [{}]: {}", outpath.display(), e))?;
+                if !link_stays_inside(std::path::Path::new(dest_dir), &outpath, &target) {
+                    return Err(format!("更新包链接指向包外：{} -> {}", file.name(), target));
+                }
+                let _ = std::fs::remove_file(&outpath);
+                std::os::unix::fs::symlink(&target, &outpath)
+                    .map_err(|e| format!("无法创建链接 [{}]: {}", outpath.display(), e))?;
+                continue;
+            }
             let mut outfile = std::fs::File::create(&outpath)
                 .map_err(|e| format!("无法创建文件 [{}]: {}", outpath.display(), e))?;
             std::io::copy(&mut file, &mut outfile)
                 .map_err(|e| format!("无法写入文件 [{}]: {}", outpath.display(), e))?;
+            // The macOS package carries executables (app binary, python, maafw); keep their mode bits.
+            #[cfg(unix)]
+            if let Some(mode) = file.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&outpath, std::fs::Permissions::from_mode(mode & 0o7777))
+                    .map_err(|e| format!("无法设置权限 [{}]: {}", outpath.display(), e))?;
+            }
         }
     }
 
     info!("extract_zip success");
     Ok(())
+}
+
+/// True when a relative link at `link` pointing to `target` resolves inside `root`.
+#[cfg(unix)]
+fn link_stays_inside(root: &std::path::Path, link: &std::path::Path, target: &str) -> bool {
+    use std::path::Component;
+    let target = std::path::Path::new(target);
+    if target.is_absolute() {
+        return false;
+    }
+    let Some(parent) = link.parent() else { return false };
+    let Ok(rel) = parent.strip_prefix(root) else { return false };
+    let mut depth: Vec<std::ffi::OsString> =
+        rel.components().map(|c| c.as_os_str().to_owned()).collect();
+    for component in target.components() {
+        match component {
+            Component::Normal(name) => depth.push(name.to_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth.pop().is_none() {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 /// 解压 tar.gz/tgz 文件
@@ -148,15 +196,15 @@ pub fn move_file_to_old(file_path: String) -> Result<(), String> {
     move_to_old_folder(path)
 }
 
-/// 将文件或目录移动到程序目录下的 cache/old 文件夹，处理重名冲突（内部函数）
+/// 将文件或目录移动到数据目录下的 cache/old 文件夹，处理重名冲突（内部函数）
+/// Windows/Linux 的数据目录就是程序目录；macOS 在 ~/Library/Application Support/MXU，
+/// 这样备份不会留在 .app 里破坏签名。
 pub fn move_to_old_folder(source: &std::path::Path) -> Result<(), String> {
-    if !source.exists() {
+    if std::fs::symlink_metadata(source).is_err() {
         return Ok(());
     }
 
-    // 统一移动到 exe_dir/cache/old
-    let exe_dir = get_exe_dir()?;
-    let old_dir = std::path::Path::new(&exe_dir).join("cache").join("old");
+    let old_dir = get_app_data_dir()?.join("cache").join("old");
 
     // 在移动前先尝试清理 old 目录，避免同名文件冲突
     if old_dir.exists() {
@@ -303,6 +351,21 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
     info!("apply_full_update called");
     info!("extract_dir: {}, target_dir: {}", extract_dir, target_dir);
 
+    // The macOS archive wraps the program in MaaNikki.app. Replace the whole
+    // installed bundle so its Info.plist, launcher and signature stay in step.
+    if let Some(installed) = replace_macos_bundle(
+        std::path::Path::new(&extract_dir),
+        std::path::Path::new(&target_dir),
+    )? {
+        info!("apply_full_update replaced app bundle: {}", installed.display());
+        return Ok(());
+    }
+    // Otherwise (not running from a bundle) install the bundle's program folder.
+    let payload = macos_bundle_payload(std::path::Path::new(&extract_dir));
+    let extract_dir = payload
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(extract_dir);
     let extract_path = std::path::Path::new(&extract_dir);
     let target_path = std::path::Path::new(&target_dir);
     let mut move_errors: Vec<String> = Vec::new();
@@ -355,9 +418,101 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
     Ok(())
 }
 
+/// Return `<X>.app/Contents/Resources/app` when the extracted archive is a macOS app bundle.
+#[cfg(target_os = "macos")]
+fn macos_bundle_payload(extract: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(extract)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "app"))
+        .map(|p| p.join("Contents").join("Resources").join("app"))
+        .find(|p| p.is_dir())
+}
+
+/// Swap the installed `.app` that contains `target_dir` for the `.app` in the
+/// extracted archive. Returns `Ok(None)` when either side is not a bundle.
+#[cfg(target_os = "macos")]
+fn replace_macos_bundle(
+    extract: &std::path::Path,
+    target_dir: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(new_app) = macos_bundle_payload(extract)
+        .and_then(|p| p.ancestors().nth(3).map(|a| a.to_path_buf()))
+    else {
+        return Ok(None);
+    };
+    // target_dir is <installed>.app/Contents/Resources/app
+    let installed = match target_dir.canonicalize() {
+        Ok(p) => p,
+        Err(_) => target_dir.to_path_buf(),
+    };
+    let Some(app) = installed.ancestors().nth(3).map(|a| a.to_path_buf()) else {
+        return Ok(None);
+    };
+    let is_bundle = app.extension().is_some_and(|e| e == "app")
+        && installed.ends_with("Contents/Resources/app");
+    if !is_bundle {
+        return Ok(None);
+    }
+    let parent = app.parent().ok_or("无法确定程序所在目录")?;
+    let name = app.file_name().ok_or("无法确定程序名称")?.to_string_lossy();
+
+    // 1. Stage the new bundle beside the installed one.
+    let staging = parent.join(format!(".{name}.updating"));
+    if std::fs::symlink_metadata(&staging).is_ok() {
+        std::fs::remove_dir_all(&staging)
+            .map_err(|e| format!("无法清理旧的临时程序 [{}]: {}", staging.display(), e))?;
+    }
+    if std::fs::rename(&new_app, &staging).is_err() {
+        copy_dir_recursive(&new_app, &staging)?;
+    }
+
+    // 2. Move the installed bundle out to the data folder as a backup.
+    let backup_dir = get_app_data_dir()?.join("cache").join("old-app");
+    let backup = backup_dir.join(name.as_ref() as &str);
+    let _ = std::fs::remove_dir_all(&backup);
+    std::fs::create_dir_all(&backup_dir)
+        .map_err(|e| format!("无法创建备份目录 [{}]: {}", backup_dir.display(), e))?;
+    let backed_up = std::fs::rename(&app, &backup).is_ok();
+    if !backed_up {
+        // Different volume: keep no backup rather than copying the whole bundle.
+        warn!("无法把旧程序移到备份目录，将直接替换: {}", app.display());
+        std::fs::remove_dir_all(&app).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&staging);
+            format!("无法移除旧程序 [{}]: {}", app.display(), e)
+        })?;
+    }
+
+    // 3. Put the new bundle in place; restore the old one if that fails.
+    if let Err(e) = std::fs::rename(&staging, &app) {
+        if backed_up {
+            let _ = std::fs::rename(&backup, &app);
+        }
+        return Err(format!("无法安装新程序 [{}]: {}", app.display(), e));
+    }
+    Ok(Some(app))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn replace_macos_bundle(
+    _extract: &std::path::Path,
+    _target_dir: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    Ok(None)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_bundle_payload(_extract: &std::path::Path) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// 复制单个文件，先尝试将目标文件移动到 old 目录再复制
 /// 如果移动失败，直接尝试覆盖（确保新文件能被复制）
 fn copy_file_with_move_old(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(dst).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = std::fs::remove_file(dst);
+    }
     // 如果目标文件存在，先尝试移动到 old 目录
     if dst.exists() {
         if let Err(e) = move_to_old_folder(dst) {
@@ -380,6 +535,52 @@ fn copy_file_with_move_old(src: &std::path::Path, dst: &std::path::Path) -> Resu
     })?;
 
     Ok(())
+}
+
+/// Copy one directory entry without following symlinks: links are recreated as links.
+fn copy_entry(
+    entry: &std::fs::DirEntry,
+    src: &std::path::Path,
+    dst: &std::path::Path,
+) -> Result<(), String> {
+    let file_type = entry
+        .file_type()
+        .map_err(|e| format!("无法读取文件类型 [{}]: {}", src.display(), e))?;
+    if file_type.is_symlink() {
+        return copy_symlink(src, dst);
+    }
+    if file_type.is_dir() {
+        copy_dir_recursive(src, dst)
+    } else {
+        copy_file_with_move_old(src, dst)
+    }
+}
+
+#[cfg(unix)]
+fn copy_symlink(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    let target = std::fs::read_link(src)
+        .map_err(|e| format!("无法读取链接 [{}]: {}", src.display(), e))?;
+    if let Ok(meta) = std::fs::symlink_metadata(dst) {
+        if meta.is_dir() {
+            if let Err(e) = move_to_old_folder(dst) {
+                warn!("移动旧目录失败，将直接删除: {}", e);
+                let _ = std::fs::remove_dir_all(dst);
+            }
+        } else {
+            let _ = std::fs::remove_file(dst);
+        }
+    }
+    std::os::unix::fs::symlink(&target, dst)
+        .map_err(|e| format!("无法创建链接 [{}]: {}", dst.display(), e))
+}
+
+#[cfg(not(unix))]
+fn copy_symlink(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    if src.is_dir() {
+        copy_dir_recursive(src, dst)
+    } else {
+        copy_file_with_move_old(src, dst)
+    }
 }
 
 /// 递归复制目录内容（不包含根目录本身）
@@ -406,12 +607,7 @@ fn copy_dir_contents(src: &str, dst: &str, skip_files: Option<&[&str]>) -> Resul
 
         let src_item = entry.path();
         let dst_item = dst_path.join(&file_name);
-
-        if src_item.is_dir() {
-            copy_dir_recursive(&src_item, &dst_item)?;
-        } else {
-            copy_file_with_move_old(&src_item, &dst_item)?;
-        }
+        copy_entry(&entry, &src_item, &dst_item)?;
     }
 
     Ok(())
@@ -427,12 +623,7 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()
         let entry = entry.map_err(|e| format!("无法读取目录条目: {}", e))?;
         let src_item = entry.path();
         let dst_item = dst.join(entry.file_name());
-
-        if src_item.is_dir() {
-            copy_dir_recursive(&src_item, &dst_item)?;
-        } else {
-            copy_file_with_move_old(&src_item, &dst_item)?;
-        }
+        copy_entry(&entry, &src_item, &dst_item)?;
     }
 
     Ok(())
@@ -542,4 +733,21 @@ pub fn fallback_update(
     info!("fallback_update success: {}", result_path);
 
     Ok(result_path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::link_stays_inside;
+    use std::path::Path;
+
+    #[test]
+    fn links_must_stay_inside_the_extract_dir() {
+        let root = Path::new("/x");
+        let link = Path::new("/x/python/bin/python3");
+        assert!(link_stays_inside(root, link, "python3.12"));
+        assert!(link_stays_inside(root, link, "../lib/libpython.dylib"));
+        assert!(link_stays_inside(root, link, "../../python/bin/python3.12"));
+        assert!(!link_stays_inside(root, link, "../../../etc/passwd"));
+        assert!(!link_stays_inside(root, link, "/usr/bin/python3"));
+    }
 }
