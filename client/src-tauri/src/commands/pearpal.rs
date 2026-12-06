@@ -13,6 +13,10 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 const HOST: &str = "myl.nuanpaper.com";
 const MAP_URL: &str = "https://myl.nuanpaper.com/tools/map";
+// The map page waits on its spawner list, which can take ~19 s from outside mainland China and
+// trips the page's own 15 s timeout, leaving it stuck at 99 %. The home page sets the same
+// momoToken/momoNid and loads quickly everywhere, so login uses it and keep-alive falls back to it.
+const HOME_URL: &str = "https://myl.nuanpaper.com/home";
 const KEEPALIVE_INTERVAL_SECS: i64 = 3 * 3600;
 const KEEPALIVE_FAILURE_COOLDOWN_SECS: i64 = 10 * 60;
 const KEEPALIVE_PERIODIC_RETRY_SECS: i64 = 30 * 60;
@@ -409,7 +413,7 @@ pub async fn pearpal_open_login(
         return Err("美鸭梨登录支持 Windows 和 macOS。".into());
     }
     let clear_session = switch_account.unwrap_or(false);
-    let map_url: tauri::Url = MAP_URL.parse().unwrap();
+    let login_url: tauri::Url = HOME_URL.parse().unwrap();
 
     // Never compete with an active background keep-alive window.
     LOGIN_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -421,7 +425,7 @@ pub async fn pearpal_open_login(
         if clear_session {
             let _ = login.clear_all_browsing_data();
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let _ = login.navigate(map_url);
+            let _ = login.navigate(login_url);
         }
         let _ = login.show();
         let _ = login.set_focus();
@@ -477,12 +481,12 @@ pub async fn pearpal_open_login(
         let _ = login.clear_all_browsing_data();
         tokio::time::sleep(Duration::from_millis(200)).await;
         login
-            .navigate(map_url)
+            .navigate(login_url)
             .map_err(|_| "美鸭梨登录页面加载失败。")?;
         let _ = login.show();
         let _ = login.set_focus();
     } else {
-        WebviewWindowBuilder::new(&app, "pearpal-login", WebviewUrl::External(map_url))
+        WebviewWindowBuilder::new(&app, "pearpal-login", WebviewUrl::External(login_url))
             .title("美鸭梨登录")
             .inner_size(1100.0, 760.0)
             .min_inner_size(800.0, 600.0)
@@ -797,8 +801,21 @@ async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepA
         .build();
 
     let outcome = match built {
-        Ok(_) => {
-            match tokio::time::timeout(Duration::from_secs(KEEPALIVE_TIMEOUT_SECS), rx).await {
+        Ok(window) => {
+            let mut rx = rx;
+            let mut result =
+                tokio::time::timeout(Duration::from_secs(KEEPALIVE_TIMEOUT_SECS), &mut rx).await;
+            if result.is_err() && LOGIN_GENERATION.load(Ordering::SeqCst) == generation {
+                // The map page did not hand over credentials in time (see HOME_URL); give the
+                // home page one more full window before giving up.
+                log::info!("PearPal keep-alive: map page timed out, retrying on the home page");
+                if window.navigate(HOME_URL.parse().unwrap()).is_ok() {
+                    result =
+                        tokio::time::timeout(Duration::from_secs(KEEPALIVE_TIMEOUT_SECS), &mut rx)
+                            .await;
+                }
+            }
+            match result {
                 Ok(Ok(Ok(capture))) => KeepAliveOutcome::Refreshed {
                     credentials_changed: capture.credentials_changed,
                 },
