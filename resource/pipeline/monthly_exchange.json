@@ -59,7 +59,7 @@
   "MaaNikki_Shop_QuietGridAnchor": {
     "recognition": "OCR",
     "roi": [280, 90, 965, 610],
-    "expected": "噗灵|纯真丝线|闪亮泡泡|万象星实|璨光棱镜|流辉棱镜|虹彩棱镜",
+    "expected": "噗灵|纯真丝线|闪亮泡泡|万象星实|璨光棱镜|流辉棱镜|虹彩棱镜|碎星闪粉|生息花露|精萃疗愈花露|猛鲨布|缠绕丝带|振翅布块|本月限购\\s*[0-5]\\s*[/／]\\s*5|已售罄",
     "action": "DoNothing"
   },
   "MaaNikki_Shop_QuietReady": {

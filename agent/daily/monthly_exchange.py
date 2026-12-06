@@ -46,8 +46,30 @@ class MonthlyExchange(ShopWorkflow):
         return [max(280, round(x + w / 2) - 85), max(88, y - 150), 170, 52]
 
     def exchange(self, name, box):
-        if not self.ui.enter_page(lambda: self.ui.click_box(box),
-                self.TITLE_NODES[name], source="MaaNikki_Shop_QuietReady", attempts=1):
+        click_count = 0
+
+        def open_detail():
+            nonlocal click_count
+            click_count += 1
+            if click_count == 1:
+                return self.ui.click_box(box)
+            # Re-locate the card on retry in case the grid reflowed after a prior purchase.
+            frame = self.rt.capture()
+            if frame is None:
+                return False
+            refreshed = self.rt.recognize("MaaNikki_Daily_OCR", {
+                "roi": self.LIST_ROI, "expected": "^" + name + "$"}, image=frame)
+            if not refreshed or not refreshed.hit:
+                return False
+            fresh_box = list(refreshed.box)
+            if not self.rt.text(self._card_limit_roi(fresh_box), r"本月限购.*", image=frame):
+                return False
+            if not self.rt.image_current(frame):
+                return False
+            return self.ui.click_box(fresh_box)
+
+        if not self.ui.enter_page(open_detail,
+                self.TITLE_NODES[name], source="MaaNikki_Shop_QuietReady", attempts=2):
             return self.fail(f"未能打开{name}详情")
         detail_image = self.rt.capture()
         if detail_image is not None:

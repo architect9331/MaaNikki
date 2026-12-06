@@ -114,6 +114,9 @@ class ShopQuietReadyRecognition(CustomRecognition):
             )
 
         # Grid content anti-surge guard: never treat 澎湃浪花兑换 as 静谧水滴兑换.
+        # QuietGridAnchor covers both standard Quiet items and lower-priority
+        # Tranquility-Droplet items / sold-out markers that float to the first
+        # viewport once top monthly items are bought out.
         surge_only = context.run_recognition("MaaNikki_Shop_SurgeOnlyItems", image)
         if surge_only and surge_only.hit:
             return CustomRecognition.AnalyzeResult(
