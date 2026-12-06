@@ -18,10 +18,12 @@ class MonthlyExchange(ShopWorkflow):
     SIDEBAR_ROI = [4, 85, 126, 595]
     SIDEBAR_SCROLL_ROI = [15, 120, 100, 520]
     LIST_ROI = [280, 90, 965, 610]
+    CONFIRM_ROI = [665, 505, 250, 55]
 
     def __init__(self, runtime):
         super().__init__(runtime)
         self.newly_exchanged: list[str] = []
+        self._insufficient_currency = False
 
     def open(self):
         if self.ui.page_matches("MaaNikki_Shop_QuietReady") and self.ui.wait_page("MaaNikki_Shop_QuietReady"):
@@ -44,6 +46,39 @@ class MonthlyExchange(ShopWorkflow):
     def _card_limit_roi(box):
         x, y, w, _ = box
         return [max(280, round(x + w / 2) - 85), max(88, y - 150), 170, 52]
+
+    def _confirm_button_disabled(self, name):
+        """Detect a greyed-out 确认 button in the active crystal detail modal (insufficient droplets).
+
+        Enabled golden 确认 buttons (game/shop/confirm.png) have warm gold background chroma
+        (R - B ~+101 on background pixels, ~+73 across the full label patch), whereas the
+        disabled state rendered when 静谧水滴 cannot cover even 1 crystal drops to neutral grey
+        (R - B near 0) while keeping the exact 确认 text inside CONFIRM_ROI.
+        """
+        frame = self.rt.capture()
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return False
+        title = self.rt.recognize(self.TITLE_NODES[name], image=frame)
+        if not title or not title.hit:
+            return False
+        confirm_ocr = self.rt.recognize("MaaNikki_Daily_OCR", {
+            "roi": self.CONFIRM_ROI, "expected": "^确认$"}, image=frame)
+        if not confirm_ocr or not confirm_ocr.hit or not confirm_ocr.box:
+            return False
+        bx, by, bw, bh = [int(v) for v in confirm_ocr.box]
+        rx, ry, rw, rh = self.CONFIRM_ROI
+        h, w = frame.shape[:2]
+        x0 = max(0, rx, bx - 24)
+        y0 = max(0, ry, by - 6)
+        x1 = min(w, rx + rw, bx + bw + 24)
+        y1 = min(h, ry + rh, by + bh + 6)
+        if x1 <= x0 or y1 <= y0:
+            return False
+        patch = frame[y0:y1, x0:x1]
+        bg = patch[patch[:, :, 0] < 220]
+        sample = bg if bg.size > 0 else patch.reshape(-1, 3)
+        mean_rb = float(sample[:, 2].mean() - sample[:, 0].mean())
+        return mean_rb < 25.0
 
     def exchange(self, name, box):
         click_count = 0
@@ -88,6 +123,13 @@ class MonthlyExchange(ShopWorkflow):
         # Submit once; the game controls the purchase limit and affordability.
         if not self.rt.click_template("MaaNikki_Shop_ExchangeConfirm", attempts=1,
                                       wait_seconds=0, verify=False):
+            if self._confirm_button_disabled(name):
+                if not self.ui.enter_page(self.rt.back, "MaaNikki_Shop_QuietReady",
+                                          source=self.TITLE_NODES[name], attempts=2, seconds=5):
+                    return self.fail(f"静谧水滴不足，且未能关闭{name}详情弹窗")
+                self._insufficient_currency = True
+                self.rt.log(f"{self.LABEL}：静谧水滴不足，暂无法兑换{name}，跳过。")
+                return True
             return self.fail(f"未能确认{name}兑换")
         if not self.ui.skip_reward() or not self.ui.wait_page("MaaNikki_Shop_QuietReady"):
             return self.fail(f"{name}兑换后未能领取奖励并返回商店")
@@ -110,6 +152,7 @@ class MonthlyExchange(ShopWorkflow):
 
     def scan(self):
         self.newly_exchanged = []
+        self._insufficient_currency = False
         for name in self.ITEMS:
             if name in self.completed:
                 continue
@@ -149,6 +192,8 @@ class MonthlyExchange(ShopWorkflow):
                 continue
             if not self.rt.image_current(image) or not self.exchange(name, box):
                 return False
+            if self._insufficient_currency:
+                break
         if self.newly_exchanged:
             try_record_adventure_entry(
                 ROOT,
