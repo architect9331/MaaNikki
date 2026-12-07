@@ -9,6 +9,10 @@ import {
   sweepExpiredDevVerifications,
 } from './dev_verify.js';
 import {
+  checkGroupBotState,
+  handleLinkGuardMessage,
+} from './link_guard.js';
+import {
   formatActivitiesReply,
   formatRedeemCodesReply,
   getFeedsContextSummary,
@@ -809,7 +813,7 @@ async function qqWebhook(request, env, ctx) {
     }
   } else if (payload.t === 'GROUP_AT_MESSAGE_CREATE' || payload.t === 'GROUP_MESSAGE_CREATE') {
     if (!event.id) return Response.json({ op: 12 });
-    const groupSub = await env.DB.prepare('SELECT project, enabled, dev_verify FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
+    const groupSub = await env.DB.prepare('SELECT project, enabled, dev_verify, link_guard FROM subscriptions WHERE group_id=?').bind(group).first().catch(() => null);
     const groupProject = groupSub ? getProjectById(groupSub.project, env) : null;
     const isExplicitAt = payload.t === 'GROUP_AT_MESSAGE_CREATE';
     const info = extractMessageInfo(event, isExplicitAt, Boolean(groupProject?.strictAtMention));
@@ -824,6 +828,8 @@ async function qqWebhook(request, env, ctx) {
       '关闭开发群验证',
       '手动解禁',
       '清理未验证',
+      '开启禁发外链',
+      '关闭禁发外链',
     ].includes(command);
 
     if (isGitHubCommand) {
@@ -988,6 +994,39 @@ async function qqWebhook(request, env, ctx) {
           })());
           return Response.json({ op: 12 });
         }
+      } else if (command === '开启禁发外链') {
+        if (!matchBindingCode(args.join(' '), env.BINDING_CODE)) {
+          branch = 'link_guard_on_bad_code';
+          response = '用法：@机器人 开启禁发外链 绑定码';
+        } else {
+          branch = 'link_guard_on';
+          const targetProject = groupProject || getProjectById('maapetit', env) || getDefaultProject(env);
+          await env.DB.prepare(`INSERT INTO subscriptions(group_id,enabled,project,dev_verify,link_guard) VALUES(?,1,?,0,1)
+            ON CONFLICT(group_id) DO UPDATE SET link_guard=1`).bind(group, targetProject.id).run();
+          ctx.waitUntil((async () => {
+            const state = await checkGroupBotState(env, qqAccessToken, group);
+            const isAdmin = state.ok && (state.memberRole === 'admin' || state.memberRole === 'owner');
+            const isAllMsg = state.ok && state.recvMsgSetting === 'all';
+            const warns = [];
+            if (!isAdmin) warns.push('机器人目前还不是本群管理员，请在群设置中将其设为管理员（否则无法撤回与禁言）');
+            if (!isAllMsg) warns.push('机器人未开启全量消息接收，请在群机器人设置中开启接收全部群消息');
+            const msg = warns.length
+              ? `本群已开启非白名单外链自动撤回与禁言（首犯 10 分钟，24 小时内再犯 1 天；群主/管理员自动豁免），但检测到以下配置待完善：\n- ${warns.join('\n- ')}`
+              : '本群已开启非白名单外链自动撤回与禁言（首犯 10 分钟，24 小时内再犯 1 天；群主/管理员自动豁免），机器人管理员与全量消息权限均已就绪。';
+            await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, isAdmin, isAllMsg });
+            await sendReply(env, group, event.id, msg);
+          })());
+          return Response.json({ op: 12 });
+        }
+      } else if (command === '关闭禁发外链') {
+        if (!matchBindingCode(args.join(' '), env.BINDING_CODE)) {
+          branch = 'link_guard_off_bad_code';
+          response = '用法：@机器人 关闭禁发外链 绑定码';
+        } else {
+          branch = 'link_guard_off';
+          await env.DB.prepare('UPDATE subscriptions SET link_guard=0 WHERE group_id=?').bind(group).run();
+          response = '本群已关闭非白名单外链自动撤回与禁言。';
+        }
       } else if (command === 'GitHub状态') {
         if (!groupSub) {
           branch = 'status_unbound';
@@ -996,11 +1035,11 @@ async function qqWebhook(request, env, ctx) {
           branch = 'status_bound';
           const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed FROM notifications WHERE group_id=?').bind(group).first();
           const repoLabel = groupProject?.repository || groupSub.project;
-          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启（1 小时未验证自动移出）' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
+          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启（1 小时未验证自动移出）' : '未开启'}\n禁发外链：${groupSub.link_guard ? '已开启（白名单放行，首犯禁言 10 分钟）' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
         }
       } else {
         branch = 'help';
-        response = `GitHub 通知指令：\n绑定GitHub [项目名] 绑定码\nGitHub状态\n取消GitHub 绑定码\n开启开发群验证 绑定码\n关闭开发群验证 绑定码\n手动解禁 6位验证码 绑定码\n清理未验证 绑定码\n可选项目：${projectListText}\n请先 @机器人，再发送指令。`;
+        response = `GitHub 通知指令：\n绑定GitHub [项目名] 绑定码\nGitHub状态\n取消GitHub 绑定码\n开启开发群验证 绑定码\n关闭开发群验证 绑定码\n手动解禁 6位验证码 绑定码\n清理未验证 绑定码\n开启禁发外链 绑定码\n关闭禁发外链 绑定码\n可选项目：${projectListText}\n请先 @机器人，再发送指令。`;
       }
       await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch });
       if (changes.length) {
@@ -1008,6 +1047,10 @@ async function qqWebhook(request, env, ctx) {
         ctx.waitUntil(dispatch(env));
       } else ctx.waitUntil(sendReply(env, group, event.id, response));
       return Response.json({ op: 12 });
+    }
+
+    if (groupSub?.link_guard) {
+      ctx.waitUntil(handleLinkGuardMessage(env, { qqAccessToken }, group, event));
     }
 
     if (!groupProject?.assistant) return Response.json({ op: 12 });
@@ -1120,6 +1163,8 @@ async function status(env) {
   const msgCount = await env.DB.prepare('SELECT count(*) AS count FROM group_messages').first().catch(() => ({ count: 0 }));
   const codeCount = await env.DB.prepare('SELECT count(*) AS count FROM redeem_codes').first().catch(() => ({ count: 0 }));
   const devVerifyGroups = await env.DB.prepare('SELECT count(*) AS count FROM subscriptions WHERE enabled=1 AND dev_verify=1').first().catch(() => ({ count: 0 }));
+  const linkGuardGroups = await env.DB.prepare('SELECT count(*) AS count FROM subscriptions WHERE enabled=1 AND link_guard=1').first().catch(() => ({ count: 0 }));
+  const lastLinkGuardSkip = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='last-link-guard-skip'").first().catch(() => null);
   const devVerifyStats = await env.DB.prepare(`SELECT
     SUM(status='pending') AS pending,
     SUM(status IN ('verified','manual')) AS verified,
@@ -1178,6 +1223,10 @@ async function status(env) {
       kicked: Number(devVerifyStats?.kicked ?? 0),
       last_kick_error: (() => { try { return lastKickErr?.value ? JSON.parse(lastKickErr.value) : null; } catch { return null; } })(),
     },
+    link_guard: {
+      groups: linkGuardGroups?.count ?? 0,
+      last_skip: (() => { try { return lastLinkGuardSkip?.value ? JSON.parse(lastLinkGuardSkip.value) : null; } catch { return null; } })(),
+    },
     feeds: {
       version: parsedCache?.version ?? null,
       activities: Array.isArray(parsedCache?.activities) ? parsedCache.activities.length : 0,
@@ -1221,7 +1270,7 @@ export default {
         env.DB.prepare('DELETE FROM notifications WHERE sent=1 AND created<?').bind(seconds() - 30 * 86400),
         env.DB.prepare("DELETE FROM events WHERE kind NOT IN ('release','legacy_release','activity','redeem') AND created<? AND id NOT IN (SELECT event_id FROM notifications)").bind(seconds() - 7 * 86400),
         env.DB.prepare('DELETE FROM group_messages WHERE created<?').bind(seconds() - 7 * 86400),
-        env.DB.prepare("DELETE FROM runtime_state WHERE (key LIKE 'qq-cmd:%' OR key LIKE 'gh-oauth:%' OR key LIKE 'dev-join:%' OR key LIKE 'dev-kick-perm-backoff:%') AND expires_at<?").bind(seconds()),
+        env.DB.prepare("DELETE FROM runtime_state WHERE (key LIKE 'qq-cmd:%' OR key LIKE 'gh-oauth:%' OR key LIKE 'dev-join:%' OR key LIKE 'dev-kick-perm-backoff:%' OR key LIKE 'link-guard-msg:%' OR key LIKE 'link-strike:%') AND expires_at<?").bind(seconds()),
       ]));
     }
   },
