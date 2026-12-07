@@ -20,7 +20,7 @@ import {
   syncActivities,
   syncRedeemCodes,
 } from './feeds.js';
-import { formatEvent, sanitizeUrls, splitAnnouncement } from './format.js';
+import { formatEvent, formatReleaseParts, sanitizeUrls, splitAnnouncement } from './format.js';
 import { getProjectAssistantConfig } from './knowledge.js';
 import {
   getDefaultProject,
@@ -179,6 +179,134 @@ async function enqueue(env, key, kind, parts, groupId = null, replyMsgId = null,
   ]);
 }
 
+const RELEASE_CARD_CACHE_TTL_SEC = 86400;
+const MAX_RELEASE_CARD_BYTES = 8 * 1024 * 1024;
+
+async function handleReleaseCardProxy(request, env, ctx, projectId, tag) {
+  const project = getProjectById(projectId, env);
+  if (!project || !/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag)) {
+    return new Response('Not Found', { status: 404 });
+  }
+  const cacheUrl = `https://qqbot.maanikki.cn/__cache/v1/release-card/${encodeURIComponent(project.id)}/${encodeURIComponent(tag)}.png`;
+  const cacheKey = new Request(cacheUrl, { method: 'GET' });
+  let edgeCache = null;
+  try {
+    edgeCache = caches?.default ?? null;
+    if (edgeCache) {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) return hit;
+    }
+  } catch {}
+
+  const candidates = [
+    `${project.name}-${tag}-release-card.png`,
+    'release-card.png',
+  ];
+  let fetched = null;
+  for (const filename of candidates) {
+    const upstream = `https://github.com/${project.repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(filename)}`;
+    try {
+      const res = await fetch(upstream, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'MaaPetit-QQ-Notifier/1.0' },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) continue;
+      const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/') && contentType !== 'application/octet-stream') continue;
+      const buf = await res.arrayBuffer();
+      if (!buf.byteLength || buf.byteLength > MAX_RELEASE_CARD_BYTES) continue;
+      fetched = buf;
+      break;
+    } catch {}
+  }
+
+  if (!fetched) return new Response('Release card not found', { status: 404 });
+
+  const headers = {
+    'Content-Type': 'image/png',
+    'Cache-Control': `public, max-age=${RELEASE_CARD_CACHE_TTL_SEC}, s-maxage=${RELEASE_CARD_CACHE_TTL_SEC}`,
+    'Access-Control-Allow-Origin': '*',
+  };
+  const response = new Response(fetched, { status: 200, headers });
+  if (edgeCache) {
+    const putPromise = edgeCache.put(cacheKey, response.clone()).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+    else await putPromise;
+  }
+  return response;
+}
+
+async function sendNotificationPart(env, token, row, part) {
+  const endpoint = `https://api.sgroup.qq.com/v2/groups/${encodeURIComponent(row.group_id)}/messages`;
+  const headers = { Authorization: `QQBot ${token}`, 'X-Union-Appid': env.QQ_APP_ID, 'content-type': 'application/json' };
+  const replyMeta = row.reply_msg_id ? { msg_id: row.reply_msg_id, msg_seq: row.next_part + 1 } : {};
+
+  if (part && typeof part === 'object' && part.type === 'media' && part.imageUrl) {
+    try {
+      const uploadRes = await fetch(`https://api.sgroup.qq.com/v2/groups/${encodeURIComponent(row.group_id)}/files`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ file_type: 1, url: part.imageUrl, srv_send_msg: false }),
+        signal: AbortSignal.timeout(12000),
+      });
+      const uploadData = await uploadRes.json().catch(() => ({}));
+      if (uploadRes.status === 401 || fatalGroupCodes.has(uploadData.code)) {
+        throw Object.assign(new Error('QQ media upload failed'), { qqStatus: uploadRes.status, code: uploadData.code });
+      }
+      if (uploadRes.ok && uploadData.file_info) {
+        const postMedia = async (contentText) => fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            msg_type: 7,
+            content: contentText || ' ',
+            media: { file_info: uploadData.file_info },
+            timestamp: row.created,
+            ...replyMeta,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        let mediaRes = await postMedia(part.content);
+        let mediaData = await mediaRes.json().catch(() => ({}));
+        if (!mediaRes.ok && part.content) {
+          const safeCaption = sanitizeUrls(part.content);
+          if (safeCaption !== part.content) {
+            mediaRes = await postMedia(safeCaption);
+            mediaData = await mediaRes.json().catch(() => ({}));
+          }
+        }
+        if (mediaRes.ok && mediaData.id) return { mode: 'media' };
+        if (mediaRes.status === 401 || fatalGroupCodes.has(mediaData.code)) {
+          throw Object.assign(new Error('QQ media delivery failed'), { qqStatus: mediaRes.status, code: mediaData.code });
+        }
+        console.warn(JSON.stringify({ event: 'qq_media_fallback_to_text', stage: 'send', status: mediaRes.status, code: mediaData.code ?? null }));
+      } else {
+        console.warn(JSON.stringify({ event: 'qq_media_fallback_to_text', stage: 'upload', status: uploadRes.status, code: uploadData.code ?? null }));
+      }
+    } catch (error) {
+      if (error.qqStatus === 401 || fatalGroupCodes.has(error.code)) throw error;
+      console.warn(JSON.stringify({ event: 'qq_media_fallback_to_text', stage: 'exception', error: String(error?.message || error).slice(0, 120) }));
+    }
+  }
+
+  const textContent = typeof part === 'string' ? part : String(part?.fallbackText || part?.content || '');
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      msg_type: 0,
+      content: textContent,
+      timestamp: row.created,
+      ...replyMeta,
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.id) throw Object.assign(new Error('QQ delivery failed'), { qqStatus: response.status, code: data.code });
+  return { mode: 'text' };
+}
+
 async function dispatch(env) {
   if (env.DELIVERY_ENABLED !== 'true') return;
   const hasDue = await env.DB.prepare(
@@ -203,22 +331,10 @@ async function dispatch(env) {
       const parts = JSON.parse(row.parts);
       try {
         const token = await qqAccessToken(env);
-        const response = await fetch(`https://api.sgroup.qq.com/v2/groups/${encodeURIComponent(row.group_id)}/messages`, {
-          method: 'POST',
-          headers: { Authorization: `QQBot ${token}`, 'X-Union-Appid': env.QQ_APP_ID, 'content-type': 'application/json' },
-          body: JSON.stringify({
-            msg_type: 0,
-            content: parts[row.next_part],
-            timestamp: row.created,
-            ...(row.reply_msg_id ? { msg_id: row.reply_msg_id, msg_seq: row.next_part + 1 } : {}),
-          }),
-          signal: AbortSignal.timeout(8000),
-        });
-        const data = await response.json();
-        if (!response.ok || !data.id) throw Object.assign(new Error('QQ delivery failed'), { qqStatus: response.status, code: data.code });
+        const sentRes = await sendNotificationPart(env, token, row, parts[row.next_part]);
         await env.DB.prepare('UPDATE notifications SET next_part=?,sent=?,attempts=0,due=? WHERE id=?')
           .bind(row.next_part + 1, Number(row.next_part + 1 >= parts.length), seconds(), row.id).run();
-        console.log(JSON.stringify({ event: 'notification_delivered', part: row.next_part + 1, total: parts.length }));
+        console.log(JSON.stringify({ event: 'notification_delivered', mode: sentRes.mode, part: row.next_part + 1, total: parts.length }));
       } catch (error) {
         console.warn(JSON.stringify({ event: 'qq_delivery_failed', type: error.name, status: error.qqStatus ?? null, code: error.code ?? null }));
         const changes = [env.DB.prepare('UPDATE notifications SET attempts=attempts+1,due=? WHERE id=?').bind(seconds() + Math.min(3600, 30 * 2 ** row.attempts), row.id)];
@@ -243,14 +359,19 @@ async function githubWebhook(request, env, ctx) {
   if (!project) return new Response('Repository not allowed', { status: 403 });
   const delivery = request.headers.get('x-github-delivery');
   if (!delivery || delivery.length > 100) return new Response('Invalid delivery ID', { status: 400 });
-  const message = formatEvent(type, payload, env, project);
-  if (!message) return Response.json({ ok: true });
   let key = `delivery:${delivery}`;
+  let parts;
   if (type === 'release') {
     if (!Number.isSafeInteger(payload.release?.id) || payload.release.id <= 0) return new Response('Invalid release ID', { status: 400 });
     key = `release:${payload.release.id}`;
+    parts = formatReleaseParts(payload, env, project, new URL(request.url).origin);
+    if (!parts || !parts.length) return Response.json({ ok: true });
+  } else {
+    const message = formatEvent(type, payload, env, project);
+    if (!message) return Response.json({ ok: true });
+    parts = [message];
   }
-  await enqueue(env, key, type, type === 'release' ? splitAnnouncement(message) : [message], null, null, [], project.id);
+  await enqueue(env, key, type, parts, null, null, [], project.id);
   ctx.waitUntil(dispatch(env));
   return Response.json({ ok: true });
 }
@@ -284,17 +405,18 @@ async function getRecentProjectUpdates(env, project = null) {
     const rels = await env.DB.prepare("SELECT parts FROM events WHERE project=? AND kind='release' ORDER BY created DESC LIMIT 2").bind(projectId).all();
     const evs = await env.DB.prepare("SELECT parts FROM events WHERE project=? AND kind IN ('push','issues','pull_request') ORDER BY created DESC LIMIT 3").bind(projectId).all();
     const sections = [];
+    const partToText = item => (typeof item === 'string' ? item : String(item?.fallbackText || item?.content || ''));
     const relTexts = (rels?.results || []).map(r => {
       try {
         const p = JSON.parse(r.parts);
-        return Array.isArray(p) ? p.join('\n') : '';
+        return Array.isArray(p) ? p.map(partToText).filter(Boolean).join('\n') : '';
       } catch { return ''; }
     }).filter(Boolean);
     if (relTexts.length) sections.push(`【最新已发布版本更新公告】\n${relTexts.join('\n\n').slice(0, 1400)}`);
     const recent = (evs?.results || []).map(r => {
       try {
         const arr = JSON.parse(r.parts);
-        return Array.isArray(arr) ? arr[0] : '';
+        return Array.isArray(arr) ? partToText(arr[0]) : '';
       } catch { return ''; }
     }).filter(Boolean);
     if (recent.length) sections.push(`【近期仓库提交与动态】\n${recent.join('\n---\n').slice(0, 500)}`);
@@ -1251,6 +1373,10 @@ export default {
       }
       if (request.method === 'GET' && url.pathname === '/v1/redeem-codes') {
         return await handlePublicRedeemCodes(env, ctx);
+      }
+      const cardMatch = request.method === 'GET' && url.pathname.match(/^\/v1\/release-card\/([a-z0-9_-]+)\/(v[0-9A-Za-z._-]+)\.png$/);
+      if (cardMatch) {
+        return await handleReleaseCardProxy(request, env, ctx, cardMatch[1], cardMatch[2]);
       }
       if (request.method === 'GET' && url.pathname === '/admin/status') {
         return env.ADMIN_TOKEN && equalSecret(request.headers.get('authorization') || '', `Bearer ${env.ADMIN_TOKEN}`)

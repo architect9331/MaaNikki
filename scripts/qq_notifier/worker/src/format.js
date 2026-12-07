@@ -84,3 +84,47 @@ export function formatEvent(type, payload, env, project = null) {
   if (showLinks && url) lines.push(url);
   return lines.filter(Boolean).join('\n').slice(0, 1800);
 }
+
+export function findReleaseCardAsset(payload) {
+  const assets = Array.isArray(payload?.release?.assets) ? payload.release.assets : [];
+  for (const asset of assets) {
+    const name = String(asset?.name || '').trim();
+    if (!name) continue;
+    if (/(?:^|-)release-card\.png$/i.test(name) && typeof asset?.browser_download_url === 'string' && asset.browser_download_url) {
+      return { name, url: asset.browser_download_url };
+    }
+  }
+  return null;
+}
+
+export function formatReleaseParts(payload, env, project = null, publicOrigin = 'https://qqbot.maanikki.cn') {
+  const fullText = formatEvent('release', payload, env, project);
+  if (!fullText) return null;
+
+  const cardAsset = findReleaseCardAsset(payload);
+  const tag = String(payload?.release?.tag_name || '').trim();
+  const safeTag = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag) ? tag : '';
+  if (!cardAsset || !safeTag || !project?.id) {
+    return splitAnnouncement(fullText);
+  }
+
+  const showLinks = env.SHOW_LINKS === 'true';
+  const appName = project.name || 'MaaNikki';
+  const captionLines = [
+    `【${appName} 更新 · ${safeTag}】`,
+    `主要更新见下图，打开 ${appName} 检查更新即可升级。`,
+  ];
+  if (showLinks && payload.release?.html_url) captionLines.push(payload.release.html_url);
+
+  const compactFallback = fullText.length <= 950
+    ? fullText
+    : `${fullText.slice(0, 880).trimEnd()}…\n（完整更新日志请查看 GitHub Release）`;
+
+  const origin = String(publicOrigin || 'https://qqbot.maanikki.cn').replace(/\/+$/, '');
+  return [{
+    type: 'media',
+    imageUrl: `${origin}/v1/release-card/${encodeURIComponent(project.id)}/${encodeURIComponent(safeTag)}.png`,
+    content: captionLines.join('\n'),
+    fallbackText: compactFallback,
+  }];
+}
