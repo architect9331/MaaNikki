@@ -1165,6 +1165,7 @@ async function status(env) {
   const devVerifyGroups = await env.DB.prepare('SELECT count(*) AS count FROM subscriptions WHERE enabled=1 AND dev_verify=1').first().catch(() => ({ count: 0 }));
   const linkGuardGroups = await env.DB.prepare('SELECT count(*) AS count FROM subscriptions WHERE enabled=1 AND link_guard=1').first().catch(() => ({ count: 0 }));
   const lastLinkGuardSkip = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='last-link-guard-skip'").first().catch(() => null);
+  const linkGuardRecent = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='link-guard-recent'").first().catch(() => null);
   const devVerifyStats = await env.DB.prepare(`SELECT
     SUM(status='pending') AS pending,
     SUM(status IN ('verified','manual')) AS verified,
@@ -1226,6 +1227,7 @@ async function status(env) {
     link_guard: {
       groups: linkGuardGroups?.count ?? 0,
       last_skip: (() => { try { return lastLinkGuardSkip?.value ? JSON.parse(lastLinkGuardSkip.value) : null; } catch { return null; } })(),
+      recent: (() => { try { return linkGuardRecent?.value ? JSON.parse(linkGuardRecent.value) : []; } catch { return []; } })(),
     },
     feeds: {
       version: parsedCache?.version ?? null,

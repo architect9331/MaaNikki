@@ -11,9 +11,29 @@ export const LINK_GUARD_WHITELIST = [
   'mirrorchyan.com',
   'bilibili.com',
   'b23.tv',
+  'biligame.com',
   'miyoushe.com',
   'mihoyo.com',
   'hoyolab.com',
+  'hoyoverse.com',
+  'maa.plus',
+  'maaend.com',
+  'maafw.org',
+  'taptap.cn',
+  'taptap.com',
+  'nga.cn',
+  'ngabbs.com',
+  'microsoft.com',
+];
+
+// QQ internal media / sticker / emoji / avatar CDN hosts (never user-shared external links)
+const QQ_INTERNAL_MEDIA_HOSTS = [
+  'qpic.cn',
+  'qlogo.cn',
+  'gtimg.cn',
+  'multimedia.nt.qq.com.cn',
+  'gxh.vip.qq.com',
+  'zb.vip.qq.com',
 ];
 
 // Technical XML/XMP namespace hosts embedded inside blank Word/Excel/PPT/PDF/HTML files (never user links)
@@ -28,9 +48,32 @@ const DOC_METADATA_IGNORED_HOSTS = new Set([
   'oasis-open.org',
 ]);
 
+// Non-link QQ ark_data card types (stickers, pictures, maps, contact cards, etc.)
+const IGNORED_ARK_TYPES = new Set([
+  'picture',
+  'contact_card',
+  'map',
+  'music_together',
+  'red_packet',
+  'poke',
+  'poke_v2',
+  'face',
+  'emoji',
+  'sticker',
+]);
+
+// Link-sharing QQ ark_data card types whose title/desc may also contain bare links
+const LINK_SHARE_ARK_TYPES = new Set([
+  'tuwen',
+  'feed',
+  'miniapp',
+  'video_share',
+]);
+
 const FIRST_MUTE_SECONDS = 10 * 60; // 10 minutes
 const REPEAT_MUTE_SECONDS = 24 * 3600; // 1 day
 const STRIKE_WINDOW_SECONDS = 24 * 3600; // 24 hours
+const RECENT_AUDIT_LIMIT = 20;
 
 const MAX_DOC_BYTES = 4 * 1024 * 1024; // 4 MB download cap
 const MAX_UNCOMPRESSED_BYTES = 6 * 1024 * 1024; // 6 MB zip-bomb cap
@@ -43,14 +86,15 @@ const HTML_DOC_EXTS = new Set(['.html', '.htm']);
 const OFFICE_DOC_EXTS = new Set(['.docx', '.xlsx', '.pptx']);
 const PDF_DOC_EXTS = new Set(['.pdf']);
 
-// Common bare web TLDs that won't collide with ordinary software/code filenames (.py/.js/.md/.exe/.zip/.json/.png)
-const UNAMBIGUOUS_TLDS = new Set([
-  'com', 'cn', 'net', 'org', 'tv', 'top', 'xyz', 'vip', 'app', 'dev', 'site',
-  'shop', 'store', 'club', 'info', 'biz', 'pro', 'link', 'live', 'fun', 'icu',
-  'work', 'tech', 'online', 'cloud', 'wang', 'xin', 'hk', 'tw', 'mo', 'uk', 'jp', 'de',
+// Strictly classic web TLDs safe to match without http(s):// or /path (avoiding .info/.top/.app/.dev/.pro/.net code/log false positives)
+const UNAMBIGUOUS_TLDS = new Set(['com', 'cn', 'org', 'tv']);
+// Web TLDs that only count as bare links when paired with http(s)://, www., or an explicit /path
+const CONTEXTUAL_TLDS = new Set([
+  'net', 'top', 'xyz', 'vip', 'app', 'dev', 'site', 'shop', 'store', 'club',
+  'info', 'biz', 'pro', 'link', 'live', 'fun', 'icu', 'work', 'tech', 'online',
+  'cloud', 'wang', 'xin', 'hk', 'tw', 'mo', 'uk', 'jp', 'de',
+  'me', 'io', 'cc', 'co', 'la', 'ly', 'gg', 'to', 'im', 'ai',
 ]);
-// Short 2-letter TLDs that only count as bare links when paired with www., a path, or a subdomain
-const CONTEXTUAL_TLDS = new Set(['me', 'io', 'cc', 'co', 'la', 'ly', 'gg', 'to', 'im', 'ai']);
 
 function normalizeHost(rawHost) {
   return String(rawHost || '').trim().toLowerCase().replace(/\.+$/, '');
@@ -84,6 +128,12 @@ export function isWhitelistedHost(host) {
   return LINK_GUARD_WHITELIST.some(allowed => h === allowed || h.endsWith(`.${allowed}`));
 }
 
+export function isIgnoredQqInternalHost(host) {
+  const h = normalizeHost(host);
+  if (!h) return false;
+  return QQ_INTERNAL_MEDIA_HOSTS.some(internal => h === internal || h.endsWith(`.${internal}`));
+}
+
 export function extractDisallowedLinks(rawText, { ignoreDocMetadata = false } = {}) {
   const cleaned = String(rawText ?? '')
     .replace(/<@!?[0-9A-Za-z_]+>/g, ' ')
@@ -96,7 +146,7 @@ export function extractDisallowedLinks(rawText, { ignoreDocMetadata = false } = 
   const recordHost = (rawHost) => {
     const host = normalizeHost(rawHost);
     if (!host || !host.includes('.') || /^\d+(?:\.\d+)+$/.test(host)) return;
-    if (isWhitelistedHost(host)) return;
+    if (isWhitelistedHost(host) || isIgnoredQqInternalHost(host)) return;
     if (ignoreDocMetadata && DOC_METADATA_IGNORED_HOSTS.has(host)) return;
     if (!seen.has(host)) {
       seen.add(host);
@@ -111,24 +161,22 @@ export function extractDisallowedLinks(rawText, { ignoreDocMetadata = false } = 
     recordHost(m[1]);
   }
 
-  // 2. Bare domain links (without scheme), ignoring emails and filenames
-  const bareRe = /(^|[\s,，。；;！!？?（(【\[「『:："'<>])((?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(\/[^\s"'<>)]*)?/gi;
+  // 2. Bare domain links (without scheme), ignoring emails, code attributes, logs, and filenames
+  const bareRe = /(?<![a-z0-9_@./\\-])((?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(\/[a-z0-9._~:/?#[\]@!$&'()*+,;=%-]*)?(?![a-z0-9_.-])/gi;
   while ((m = bareRe.exec(cleaned)) !== null) {
-    const prefix = m[1] || '';
-    const host = normalizeHost(m[2]);
-    const pathPart = m[3] || '';
+    const host = normalizeHost(m[1]);
+    const pathPart = m[2] || '';
     if (!host) continue;
-    const matchStart = m.index + prefix.length;
-    if (matchStart >= 3 && cleaned.slice(matchStart - 3, matchStart) === '://') continue;
-    if (matchStart >= 1 && cleaned[matchStart - 1] === '@') continue;
+    if (m.index >= 3 && cleaned.slice(m.index - 3, m.index) === '://') continue;
 
     const labels = host.split('.');
-    const tld = labels[labels.length - 1];
     if (labels.length < 2) continue;
+    const tld = labels[labels.length - 1];
+    const sld = labels[labels.length - 2];
 
     const isWww = labels[0] === 'www' && labels.length >= 3;
-    const isUnambiguous = UNAMBIGUOUS_TLDS.has(tld);
-    const isContextual = CONTEXTUAL_TLDS.has(tld) && (isWww || Boolean(pathPart) || labels.length >= 3);
+    const isUnambiguous = UNAMBIGUOUS_TLDS.has(tld) && (sld.length >= 2 || Boolean(pathPart) || isWww);
+    const isContextual = CONTEXTUAL_TLDS.has(tld) && (isWww || Boolean(pathPart));
     if (!isWww && !isUnambiguous && !isContextual) continue;
 
     recordHost(host);
@@ -360,15 +408,22 @@ export function collectMessageArtifacts(event) {
   const plainTexts = [];
   const cardTexts = [];
   const docs = [];
+  const arkTypes = new Set();
+  const msgTypes = new Set();
   let visited = 0;
 
   const inspectArk = (ark) => {
     if (!ark || typeof ark !== 'object') return;
-    if (ark.prompt) cardTexts.push(String(ark.prompt));
+    const arkType = String(ark.ark_type || '').trim().toLowerCase();
+    if (arkType) arkTypes.add(arkType);
+    if (arkType && IGNORED_ARK_TYPES.has(arkType)) return;
     const fields = ark.fields;
     if (fields && typeof fields === 'object') {
-      // Only scan navigation/text fields, never preview/icon/avatar CDN fields
-      for (const key of ['jump_url', 'url', 'link', 'title', 'desc']) {
+      // Only scan navigation URLs (and title/desc for actual link-share cards), never preview/icon/avatar CDN fields
+      const keys = !arkType || LINK_SHARE_ARK_TYPES.has(arkType)
+        ? ['jump_url', 'url', 'link', 'title', 'desc']
+        : ['jump_url', 'url', 'link'];
+      for (const key of keys) {
         if (fields[key]) cardTexts.push(String(fields[key]));
       }
     }
@@ -390,6 +445,10 @@ export function collectMessageArtifacts(event) {
 
   const walk = (node, depth = 0, isNested = false) => {
     if (!node || typeof node !== 'object' || depth > 4 || visited >= 60) return;
+    const msgType = node.message_type !== undefined && node.message_type !== null ? Number(node.message_type) : null;
+    // Skip quoted/replied message elements (message_type 103) so replying to an earlier message never blames the replier
+    if (depth > 0 && msgType === 103) return;
+    if (msgType !== null && Number.isFinite(msgType)) msgTypes.add(msgType);
     visited += 1;
     if (node.content) {
       if (isNested) cardTexts.push(String(node.content));
@@ -405,7 +464,7 @@ export function collectMessageArtifacts(event) {
   };
 
   walk(event, 0, false);
-  return { plainTexts, cardTexts, docs };
+  return { plainTexts, cardTexts, docs, arkTypes: [...arkTypes], msgTypes: [...msgTypes] };
 }
 
 async function fetchAttachmentBuffer(url) {
@@ -482,6 +541,22 @@ export async function recallGroupMessage(env, qqAccessToken, groupId, messageId)
   }
 }
 
+async function appendRecentAudit(env, now, entry) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM runtime_state WHERE key='link-guard-recent'").first();
+    let list = [];
+    if (row?.value) {
+      const parsed = JSON.parse(row.value);
+      if (Array.isArray(parsed)) list = parsed;
+    }
+    list.unshift(entry);
+    if (list.length > RECENT_AUDIT_LIMIT) list.length = RECENT_AUDIT_LIMIT;
+    await env.DB.prepare(
+      "INSERT INTO runtime_state(key,value,expires_at) VALUES('link-guard-recent',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",
+    ).bind(JSON.stringify(list), now + 7 * 86400).run();
+  } catch {}
+}
+
 export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, event) {
   const messageId = String(event?.id || '').trim();
   const senderOpenid = String(event?.author?.member_openid ?? event?.author?.id ?? '').trim();
@@ -489,22 +564,27 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
   if (!groupId || !messageId || !senderOpenid) return false;
   if (memberRole === 'admin' || memberRole === 'owner' || event?.author?.bot) return false;
 
-  const { plainTexts, cardTexts, docs } = collectMessageArtifacts(event);
+  const { plainTexts, cardTexts, docs, arkTypes, msgTypes } = collectMessageArtifacts(event);
   let violationKind = '';
   let blockedHosts = [];
   let offendingDocName = '';
+  let matchedSample = '';
 
-  const textHosts = extractDisallowedLinks(plainTexts.join('\n'));
+  const textJoined = plainTexts.join('\n');
+  const textHosts = extractDisallowedLinks(textJoined);
   if (textHosts.length) {
     violationKind = 'text';
     blockedHosts = textHosts;
+    matchedSample = textJoined.replace(/\s+/g, ' ').trim().slice(0, 80);
   }
 
   if (!blockedHosts.length && cardTexts.length) {
-    const cardHosts = extractDisallowedLinks(cardTexts.join('\n'));
+    const cardJoined = cardTexts.join('\n');
+    const cardHosts = extractDisallowedLinks(cardJoined);
     if (cardHosts.length) {
       violationKind = 'card';
       blockedHosts = cardHosts;
+      matchedSample = cardJoined.replace(/\s+/g, ' ').trim().slice(0, 80);
     }
   }
 
@@ -518,6 +598,7 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
           violationKind = 'doc';
           blockedHosts = docHosts;
           offendingDocName = doc.filename.slice(0, 48);
+          matchedSample = offendingDocName;
           break;
         }
       } catch (error) {
@@ -545,7 +626,18 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
     await env.DB.prepare(
       "INSERT INTO runtime_state(key,value,expires_at) VALUES('last-link-guard-skip',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",
     ).bind(
-      JSON.stringify({ at: now, group: groupId, kind: violationKind, host: blockedHosts[0], status: recall.status, code: recall.code, message: recall.message }),
+      JSON.stringify({
+        at: now,
+        group: groupId,
+        kind: violationKind,
+        host: blockedHosts[0],
+        ...(arkTypes.length ? { arkTypes } : {}),
+        ...(msgTypes.length ? { msgTypes } : {}),
+        sample: matchedSample,
+        status: recall.status,
+        code: recall.code,
+        message: recall.message,
+      }),
       now + 86400,
     ).run().catch(() => {});
     return false;
@@ -575,7 +667,23 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
     }));
   }
 
-  // Step 4: Send concise group notice
+  // Step 4: Record recent trigger audit in D1 for instant diagnosis
+  await appendRecentAudit(env, now, {
+    at: now,
+    group: groupId,
+    sender: senderOpenid.slice(-6),
+    kind: violationKind,
+    host: blockedHosts[0],
+    hosts: blockedHosts.slice(0, 3),
+    ...(offendingDocName ? { doc: offendingDocName } : {}),
+    ...(arkTypes.length ? { arkTypes } : {}),
+    ...(msgTypes.length ? { msgTypes } : {}),
+    sample: matchedSample,
+    strike: nextCount,
+    muted: mute.ok,
+  });
+
+  // Step 5: Send concise group notice
   const mentionTag = `<qqbot-at-user id="${senderOpenid}" />`;
   const durationLabel = isRepeat ? '1 天' : '10 分钟';
   const muteNote = mute.ok ? `并禁言 ${durationLabel}` : '（请勿发送非白名单外链）';
@@ -587,11 +695,11 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
   const detailLines = isRepeat
     ? [
       `已撤回${targetDesc}，因 24 小时内再次触发外链拦截，${muteNote}。`,
-      '如需分享官网/手册、GitHub、Mirror酱、B站或米游社以外的内容，请使用纯文字或联系管理员。',
+      '如需分享官网/手册、GitHub、Mirror酱、B站、米游社、TapTap 或 NGA 以外的内容，请使用纯文字或联系管理员。',
     ]
     : [
       `已撤回${targetDesc}，${muteNote}（24 小时内再犯将禁言 1 天）。`,
-      '当前允许直接发送：官网手册、GitHub、Mirror酱、B站、米游社等常用站点；其他内容请使用纯文字或联系管理员。',
+      '当前允许直接发送：官网手册、GitHub、Mirror酱、B站、米游社、TapTap、NGA 等常用站点；其他内容请使用纯文字或联系管理员。',
     ];
 
   await sendProactiveGroupMessage(
