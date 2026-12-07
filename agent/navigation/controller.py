@@ -425,34 +425,31 @@ class ForegroundInput:
             self.release_mouse(button)
 
     def face_camera(self):
-        """Align the character to the camera with a brief Ctrl+forward pulse."""
+        """Align the character to the camera with a brief forward pulse.
+
+        Do not hold Ctrl: Infinity Nikki 3.0 binds Left Ctrl to the outfit
+        ultimate (奇想奥义), so pressing Ctrl at a fishing or action point
+        triggers an uninterruptible ultimate cutscene.
+        """
         forward = self.bindings.get("forward")
-        control = Binding("key", 17)
-        if forward.kind != "key" or forward.code in {17, 162, 163}:
-            raise NavigationError("朝向对齐需要前进键为 Ctrl 以外的键盘按键。")
+        if forward.kind != "key":
+            raise NavigationError("朝向对齐需要前进键为键盘按键。")
         self.check()
         if not self.ready():
             raise NavigationError("当前不是可移动的主界面，未调整角色朝向。")
         self.release()
         generation = self.generation
         hold, settle = .08, .4
+        started = time.monotonic()
         try:
-            self._down(control)
-            if self.generation != generation:
-                raise NavigationError("调整朝向时游戏前台发生变化，请重新确认朝向。")
-            started = time.monotonic()
-            self._down(forward)
+            self._down(forward, restore=False)
             # Count key-down submission time within the short pulse. Never
             # restore a held W after focus loss or perform OCR while holding it.
             self.wait(max(0, hold-(time.monotonic()-started)), restore=False)
         finally:
-            # Release W before Ctrl so cleanup cannot leave ordinary forward
-            # movement held. These releases also work after Stop/focus loss.
-            try:
-                self.release_key(forward.code)
-                released_at = time.monotonic()
-            finally:
-                self.release_key(control.code)
+            # Always release W even on Stop/focus loss.
+            self.release_key(forward.code)
+            released_at = time.monotonic()
         self.wait(settle, restore=False)
         if self.generation != generation:
             raise NavigationError("调整朝向时游戏前台发生变化，请重新确认朝向。")
