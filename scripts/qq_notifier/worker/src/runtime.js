@@ -1011,8 +1011,8 @@ async function qqWebhook(request, env, ctx) {
             if (!isAdmin) warns.push('机器人目前还不是本群管理员，请在群设置中将其设为管理员（否则无法撤回与禁言）');
             if (!isAllMsg) warns.push('机器人未开启全量消息接收，请在群机器人设置中开启接收全部群消息');
             const msg = warns.length
-              ? `本群已开启非白名单外链自动撤回与禁言（首犯 10 分钟，24 小时内再犯 1 天；群主/管理员自动豁免），但检测到以下配置待完善：\n- ${warns.join('\n- ')}`
-              : '本群已开启非白名单外链自动撤回与禁言（首犯 10 分钟，24 小时内再犯 1 天；群主/管理员自动豁免），机器人管理员与全量消息权限均已就绪。';
+              ? `本群已开启非白名单外链自动撤回与禁言（每次禁言 1 分钟；群主/管理员自动豁免），但检测到以下配置待完善：\n- ${warns.join('\n- ')}`
+              : '本群已开启非白名单外链自动撤回与禁言（每次禁言 1 分钟；群主/管理员自动豁免），机器人管理员与全量消息权限均已就绪。';
             await recordDiag(env, 'last-qq-cmd', { group, command, argCount: args.length, branch, isAdmin, isAllMsg });
             await sendReply(env, group, event.id, msg);
           })());
@@ -1035,7 +1035,7 @@ async function qqWebhook(request, env, ctx) {
           branch = 'status_bound';
           const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed FROM notifications WHERE group_id=?').bind(group).first();
           const repoLabel = groupProject?.repository || groupSub.project;
-          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启（1 小时未验证自动移出）' : '未开启'}\n禁发外链：${groupSub.link_guard ? '已开启（白名单放行，首犯禁言 10 分钟）' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
+          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启（1 小时未验证自动移出）' : '未开启'}\n禁发外链：${groupSub.link_guard ? '已开启（白名单放行，触发禁言 1 分钟）' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
         }
       } else {
         branch = 'help';

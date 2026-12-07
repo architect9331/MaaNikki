@@ -70,9 +70,7 @@ const LINK_SHARE_ARK_TYPES = new Set([
   'video_share',
 ]);
 
-const FIRST_MUTE_SECONDS = 10 * 60; // 10 minutes
-const REPEAT_MUTE_SECONDS = 24 * 3600; // 1 day
-const STRIKE_WINDOW_SECONDS = 24 * 3600; // 24 hours
+const MUTE_SECONDS = 60; // 1 minute
 const RECENT_AUDIT_LIMIT = 20;
 
 const MAX_DOC_BYTES = 4 * 1024 * 1024; // 4 MB download cap
@@ -643,19 +641,8 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
     return false;
   }
 
-  // Step 2: Compute 24h strike count & mute duration (10 min first offense, 1 day repeat)
-  const strikeKey = `link-strike:${groupId}:${senderOpenid}`;
-  const prevRow = await env.DB.prepare('SELECT value, expires_at FROM runtime_state WHERE key=?').bind(strikeKey).first().catch(() => null);
-  const prevCount = prevRow && prevRow.expires_at > now ? Number.parseInt(prevRow.value, 10) || 0 : 0;
-  const nextCount = prevCount + 1;
-  const isRepeat = nextCount >= 2;
-  const muteSeconds = isRepeat ? REPEAT_MUTE_SECONDS : FIRST_MUTE_SECONDS;
-
-  await env.DB.prepare(
-    'INSERT INTO runtime_state(key,value,expires_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at',
-  ).bind(strikeKey, String(nextCount), now + STRIKE_WINDOW_SECONDS).run().catch(() => {});
-
-  // Step 3: Mute sender
+  // Step 2: Mute sender for 1 minute
+  const muteSeconds = MUTE_SECONDS;
   const mute = await setGroupMemberMute(env, qqAccessToken, groupId, senderOpenid, muteSeconds);
   if (!mute.ok) {
     console.warn(JSON.stringify({
@@ -667,7 +654,7 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
     }));
   }
 
-  // Step 4: Record recent trigger audit in D1 for instant diagnosis
+  // Step 3: Record recent trigger audit in D1 for instant diagnosis
   await appendRecentAudit(env, now, {
     at: now,
     group: groupId,
@@ -679,28 +666,21 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
     ...(arkTypes.length ? { arkTypes } : {}),
     ...(msgTypes.length ? { msgTypes } : {}),
     sample: matchedSample,
-    strike: nextCount,
     muted: mute.ok,
   });
 
-  // Step 5: Send concise group notice
+  // Step 4: Send concise group notice
   const mentionTag = `<qqbot-at-user id="${senderOpenid}" />`;
-  const durationLabel = isRepeat ? '1 天' : '10 分钟';
-  const muteNote = mute.ok ? `并禁言 ${durationLabel}` : '（请勿发送非白名单外链）';
+  const muteNote = mute.ok ? '并禁言 1 分钟' : '（请勿发送非白名单外链）';
   const targetDesc = violationKind === 'doc'
     ? `含非白名单外链的文档${offendingDocName ? `（${offendingDocName}）` : ''}`
     : violationKind === 'card'
       ? '含非白名单外链的分享卡片/转发消息'
       : '非白名单外链';
-  const detailLines = isRepeat
-    ? [
-      `已撤回${targetDesc}，因 24 小时内再次触发外链拦截，${muteNote}。`,
-      '如需分享官网/手册、GitHub、Mirror酱、B站、米游社、TapTap 或 NGA 以外的内容，请使用纯文字或联系管理员。',
-    ]
-    : [
-      `已撤回${targetDesc}，${muteNote}（24 小时内再犯将禁言 1 天）。`,
-      '当前允许直接发送：官网手册、GitHub、Mirror酱、B站、米游社、TapTap、NGA 等常用站点；其他内容请使用纯文字或联系管理员。',
-    ];
+  const detailLines = [
+    `已撤回${targetDesc}，${muteNote}。`,
+    '当前允许直接发送：官网手册、GitHub、Mirror酱、B站、米游社、TapTap、NGA 等常用站点；其他内容请使用纯文字或联系管理员。',
+  ];
 
   await sendProactiveGroupMessage(
     env,
@@ -715,7 +695,6 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
     group: groupId,
     kind: violationKind,
     host: blockedHosts[0],
-    strike: nextCount,
     muted: mute.ok,
     muteSeconds,
   }));
