@@ -24,6 +24,7 @@ export const LINK_GUARD_WHITELIST = [
   'nga.cn',
   'ngabbs.com',
   'microsoft.com',
+  'sharechain.qq.com',
 ];
 
 // QQ internal media / sticker / emoji / avatar CDN hosts (never user-shared external links)
