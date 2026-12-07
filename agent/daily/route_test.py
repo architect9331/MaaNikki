@@ -58,6 +58,7 @@ NAVIGATION_ACTIONS = {"", "teleport", "wait"}
 # Actions a user route may run. Others need task-specific setup from their daily task.
 USER_ACTIONS = NAVIGATION_ACTIONS | {"collect", "insect", "fishing", "bottle", "macro", "key", "aoe_gather"}
 USER_MACROS = {"starsea_fall", "zhaoxi_attack"}
+MAX_COLLECTION_ROUTES = 1024
 TRIAL_FILE = config_dir(ROOT) / "route_trial.json"
 TRIAL_PUBLISH_INTERVAL = 0.35
 
@@ -567,9 +568,11 @@ class RouteTest(Runtime):
         if (source.get("schema_version") != 1
                 or (self.dev_only and source.get("map") != "starsea")
                 or not isinstance(source.get("id"), str) or not source["id"].strip()
-                or not isinstance(entries, list) or not 1 <= len(entries) <= 128
+                or not isinstance(entries, list) or not entries
                 or type(source.get("continue_on_failure", True)) is not bool):
             raise NavigationError("路线合集格式无效。")
+        if len(entries) > MAX_COLLECTION_ROUTES:
+            raise NavigationError(f"路线合集最多支持 {MAX_COLLECTION_ROUTES} 条路线（当前 {len(entries)} 条）。")
         prepared = []
         names = set()
         for index, entry in enumerate(entries, 1):
