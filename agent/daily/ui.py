@@ -531,7 +531,7 @@ class GameUI:
     @measure("recognition.asset")
     def asset_boxes(self, name, image=None, roi=None, scale=1, threshold=.75, color=None, count=1, gray=None,
                     gray_limit=None,
-                    method=None):
+                    method=None, stroke_dilate=0):
         if self.rt.image_current(image) is False:
             return []
         data = catalog(self.resource)["assets"][name]
@@ -561,6 +561,14 @@ class GameUI:
             target = cv2.inRange(cv2.cvtColor(target, cv2.COLOR_BGR2HSV), np.array(color[0]), np.array(color[1]))
         elif gray:
             target = cv2.threshold(cv2.cvtColor(target, cv2.COLOR_BGR2GRAY), gray[0], gray[1], cv2.THRESH_BINARY)[1]
+        if stroke_dilate and (color or gray):
+            # Compare stroke shape rather than stroke width: dilate the binary
+            # target and template alike so a thickened glyph still correlates.
+            kernel = np.ones((stroke_dilate, stroke_dilate), np.uint8)
+            target = cv2.dilate(target, kernel)
+            template = cv2.dilate(template, kernel)
+            if mask is not None:
+                mask = cv2.dilate(mask, kernel)
         if target.shape[0] < template.shape[0] or target.shape[1] < template.shape[1]:
             return []
         with measure("recognition.match."+name):
@@ -588,7 +596,8 @@ class GameUI:
             view[overlap > tw*th*.5] = -1
         self.rt.evidence.observe("asset", name=name, roi=roi, threshold=threshold,
                                  score=best_score, hit=bool(boxes), template=template_path,
-                                 method=method, scale=scale, gray=gray, color=color)
+                                 method=method, scale=scale, gray=gray, color=color,
+                                 stroke_dilate=stroke_dilate)
         return boxes
 
     def asset(self, name, **kwargs):

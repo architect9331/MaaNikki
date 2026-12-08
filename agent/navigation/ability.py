@@ -18,6 +18,15 @@ Wheel stability, empty-slot detection, and deselection rationale & limits:
   the 0.78 threshold. Clicking neutral empty sky ([260, 200], clear of tabs, plan
   dropdown, left combat/float buttons, wheel slots, and Save) dismisses the
   selection ring before verifying the equipped icon.
+- The selection persists after leaving the page: the slot last clicked (for example
+  the one just equipped) is still selected when the page is reopened, and
+  deselection clicks do not clear it. In that state the icon is drawn with thicker,
+  filled strokes on a gold disc, so the thin-outline template scores below the
+  threshold (化万相 0.757-0.761 on real macOS captures; other slots <= 0.36).
+  The selected slot is the one whose outer ring (r=26..33) is >= 25% warm gold
+  (0.41-0.43 selected vs <= 0.10 elsewhere). For that slot only, the match is
+  retried with target and template both dilated by 3x3, comparing stroke shape
+  rather than width: 化万相 0.85, every other ability template <= 0.59 there.
 """
 from __future__ import annotations
 
@@ -50,7 +59,12 @@ WHEEL_DESELECT_POINT = [260, 200]
 _SLOT_SIZE = 67
 _EMPTY_SLOT_MAX_WHITE = 20
 _SLOT_YY, _SLOT_XX = np.mgrid[0:_SLOT_SIZE, 0:_SLOT_SIZE]
-_INNER_DISC_MASK = np.hypot(_SLOT_XX - 33.0, _SLOT_YY - 33.0) <= 22.0
+_SLOT_RADIUS = np.hypot(_SLOT_XX - 33.0, _SLOT_YY - 33.0)
+_INNER_DISC_MASK = _SLOT_RADIUS <= 22.0
+_SELECTED_RING_MASK = (_SLOT_RADIUS >= 26.0) & (_SLOT_RADIUS <= 33.0)
+_SELECTED_GOLD = ([8, 40, 170], [35, 255, 255])
+_SELECTED_MIN_GOLD = 0.25
+_SELECTED_STROKE_DILATE = 3
 
 
 def slot_area(slot: int) -> list[int]:
@@ -74,6 +88,22 @@ def is_slot_empty(frame, slot: int) -> bool:
         np.array(WHITE[1], dtype=np.uint8),
     )
     return int((white[_INNER_DISC_MASK] > 0).sum()) <= _EMPTY_SLOT_MAX_WHITE
+
+
+def is_slot_selected(frame, slot: int) -> bool:
+    """Return True when wheel ``slot`` shows the warm-gold selection ring."""
+    if frame is None:
+        return False
+    x, y, w, h = slot_area(slot)
+    patch = frame[y:y + h, x:x + w]
+    if patch.shape[:2] != (_SLOT_SIZE, _SLOT_SIZE):
+        return False
+    gold = cv2.inRange(
+        cv2.cvtColor(patch, cv2.COLOR_BGR2HSV),
+        np.array(_SELECTED_GOLD[0], dtype=np.uint8),
+        np.array(_SELECTED_GOLD[1], dtype=np.uint8),
+    )
+    return float((gold[_SELECTED_RING_MASK] > 0).mean()) >= _SELECTED_MIN_GOLD
 
 
 def _wheel_slots_strip(frame) -> np.ndarray | None:
@@ -144,17 +174,19 @@ def slot_matches_icon(runtime, icon: str, slot: int, frame, *, color=WHITE, thre
     """Match a single wheel slot against ``icon`` using the shared 2/3-scale white mask."""
     if frame is None:
         return False
-    return bool(
-        runtime.ui.asset(
-            icon,
-            image=frame,
-            roi=slot_area(slot),
-            scale=2 / 3,
-            color=color,
-            threshold=threshold,
-            method=cv2.TM_CCORR_NORMED,
-        )
+    options = dict(
+        image=frame,
+        roi=slot_area(slot),
+        scale=2 / 3,
+        color=color,
+        threshold=threshold,
+        method=cv2.TM_CCORR_NORMED,
     )
+    if runtime.ui.asset(icon, **options):
+        return True
+    if not is_slot_selected(frame, slot):
+        return False
+    return bool(runtime.ui.asset(icon, stroke_dilate=_SELECTED_STROKE_DILATE, **options))
 
 
 def scan_wheel_slots(
