@@ -42,6 +42,10 @@ _RE_UPDATE_RESTART_BODY = re.compile(r"更新完成.*(?:请|請)重[启啟啓]|(
 # stable() needs four similar frames. A macOS capture takes ~0.5s, so the short
 # remainder of a wait_page deadline cannot hold four of them there.
 STABLE_MIN_SECONDS = 2.5 if sys.platform == "darwin" else .6
+# 「网络状况不佳，请稍后再试」 with a single 确认: shows up on scene loads over a slow
+# connection (often when reaching the CN server from abroad); confirming just closes it.
+_RE_NETWORK_NOTICE_BODY = re.compile(r"网[络絡]状况不佳|网[络絡](连接)?异常|请稍后再试")
+NETWORK_NOTICE_CHECK_INTERVAL = 1.0
 BLESSING_OVERFLOW_MODAL_ROI = [360, 195, 560, 315]
 _RE_BLESSING_OVERFLOW_TITLE = re.compile(r"祝福[闪閃]光[数數]量溢出")
 _RE_BLESSING_OVERFLOW_BODY = re.compile(r"祝福[闪閃]光[数數]量已超[过過]容量上限")
@@ -199,6 +203,41 @@ def find_disconnect_notice_confirm_box(rows):
     """Locate the centered Confirm button on a disconnect, relogin, or hotfix-restart modal."""
     box, _ = _find_disconnect_notice_detail(rows)
     return box
+
+
+def find_network_notice_confirm_box(rows):
+    """Locate the centered single 确认 of the 「网络状况不佳，请稍后再试」 notice.
+
+    Same geometry as the disconnect notice: body text in the middle (y in [240, 410]),
+    one centered 「确认」 below it (y in [415, 510], x in [525, 755]) and no 「取消」.
+    """
+    has_body = False
+    has_cancel = False
+    confirm_box = None
+    for row in rows or ():
+        if row is None:
+            continue
+        clean = str(getattr(row, "text", "") or "").strip()
+        if not clean:
+            continue
+        score = getattr(row, "score", 1.0)
+        if isinstance(score, (int, float)) and score < 0.4:
+            continue
+        box = getattr(row, "box", None)
+        if not box or len(box) < 4:
+            continue
+        bx, by, bw, bh = int(box[0]), int(box[1]), int(box[2]), int(box[3])
+        cx, cy = bx + bw * 0.5, by + bh * 0.5
+        if 240 <= cy <= 410 and 380 <= cx <= 900 and _RE_NETWORK_NOTICE_BODY.search(clean):
+            has_body = True
+        if 415 <= cy <= 510:
+            if 380 <= cx <= 900 and _RE_NOTICE_CANCEL.search(clean):
+                has_cancel = True
+            if 525 <= cx <= 755 and confirm_box is None and _RE_NOTICE_CONFIRM.search(clean):
+                confirm_box = [bx, by, bw, bh]
+    if has_body and confirm_box is not None and not has_cancel:
+        return confirm_box
+    return None
 
 
 def find_blessing_overflow_cancel_box(rows):
@@ -917,6 +956,34 @@ class GameUI:
             self._last_disconnect_kind = kind
         return box
 
+    def network_notice_box(self, *, frame=None):
+        """Return the Confirm button box of the 「网络状况不佳」 notice, if visible."""
+        rows = self._modal_ocr_rows(DISCONNECT_NOTICE_ROI, frame=frame)
+        return find_network_notice_confirm_box(rows) if rows is not None else None
+
+    def dismiss_network_notice(self, *, box=None):
+        """Close the 「网络状况不佳，请稍后再试」 notice with its 确认 and wait until it is gone."""
+        target = box if box is not None else self.network_notice_box()
+        if target is None:
+            return None
+        self.rt.log("检测到「网络状况不佳」提示，正在点击确认后继续。")
+        for attempt in range(3):
+            if self.rt.stopped:
+                return False
+            if attempt > 0:
+                with self.rt.observe(fresh=True):
+                    target = self.network_notice_box()
+                if target is None:
+                    return True
+            if not self.click_box(target):
+                return False
+            if not self.rt.pause(.8):
+                return False
+            with self.rt.observe(fresh=True):
+                if self.network_notice_box() is None:
+                    return True
+        return False
+
     def blessing_overflow_cancel_box(self, *, frame=None):
         """Return the Cancel button box of the Eureka overflow warning modal, if visible."""
         rows = self._modal_ocr_rows(BLESSING_OVERFLOW_MODAL_ROI, frame=frame)
@@ -1380,6 +1447,7 @@ class GameUI:
         dismiss_rewards = not allow_reward and self.page_name(page) not in self.REWARD_TARGET_PAGES
         deadline = time.monotonic()+seconds
         confirmations = 0
+        next_network_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
         # If the first confirmation check started before deadline and matched,
         # allow one immediate follow-up capture even when that OCR call plus the
         # inter-frame pause crossed a tight deadline (such as 1.2s world prompts).
@@ -1426,6 +1494,14 @@ class GameUI:
                         return True
             else:
                 confirmations = 0
+                if time.monotonic() >= next_network_check:
+                    network_started = time.monotonic()
+                    network = self.dismiss_network_notice()
+                    if network is False:
+                        return False
+                    if network:
+                        deadline += time.monotonic()-network_started
+                    next_network_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
             if time.monotonic() >= deadline and confirmations == 0:
                 break
             if not self.rt.pause(.25):
@@ -1716,11 +1792,19 @@ class GameUI:
                         None if (safe_area_box is not None or expired_notice_box is not None)
                         else self.disconnect_notice_box()
                     )
-                    decompose_tutorial_target = (
+                    network_notice_box = (
                         None
                         if (safe_area_box is not None
                             or expired_notice_box is not None
                             or disconnect_notice_box is not None)
+                        else self.network_notice_box()
+                    )
+                    decompose_tutorial_target = (
+                        None
+                        if (safe_area_box is not None
+                            or expired_notice_box is not None
+                            or disconnect_notice_box is not None
+                            or network_notice_box is not None)
                         else self.blessing_decompose_tutorial_target()
                     )
                     blessing_overflow_box = (
@@ -1728,6 +1812,7 @@ class GameUI:
                         if (safe_area_box is not None
                             or expired_notice_box is not None
                             or disconnect_notice_box is not None
+                            or network_notice_box is not None
                             or decompose_tutorial_target is not None)
                         else self.blessing_overflow_cancel_box()
                     )
@@ -1736,6 +1821,7 @@ class GameUI:
                         if (safe_area_box is not None
                             or expired_notice_box is not None
                             or disconnect_notice_box is not None
+                            or network_notice_box is not None
                             or decompose_tutorial_target is not None
                             or blessing_overflow_box is not None)
                         else self.missing_resource_modal()
@@ -1746,6 +1832,8 @@ class GameUI:
                         page = "expired_notice"
                     elif disconnect_notice_box is not None:
                         page = "disconnect_notice"
+                    elif network_notice_box is not None:
+                        page = "network_notice"
                     elif decompose_tutorial_target is not None:
                         page = "decompose_tutorial"
                     elif blessing_overflow_box is not None:
@@ -1799,6 +1887,9 @@ class GameUI:
                     return False
             elif page == "expired_notice":
                 if self.dismiss_expired_notice(box=expired_notice_box) is not True:
+                    return False
+            elif page == "network_notice":
+                if self.dismiss_network_notice(box=network_notice_box) is not True:
                     return False
             elif page == "safe_area_return":
                 if self.dismiss_safe_area_return(box=safe_area_box, event=event) is not True:
