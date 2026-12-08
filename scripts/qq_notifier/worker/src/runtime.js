@@ -165,18 +165,21 @@ async function qqAccessToken(env) {
   return data.access_token;
 }
 
-async function enqueue(env, key, kind, parts, groupId = null, replyMsgId = null, changes = [], projectId = 'maanikki') {
+async function enqueue(env, key, kind, parts, groupId = null, replyMsgId = null, changes = [], projectId = 'maanikki', devOnly = false) {
   const now = seconds();
   const encoded = JSON.stringify(parts);
+  const devOnlyInt = devOnly ? 1 : 0;
   await env.DB.batch([
     ...changes,
     env.DB.prepare('INSERT OR IGNORE INTO events(id,kind,parts,created,project) VALUES(?,?,?,?,?)').bind(key, kind, encoded, now, projectId),
     env.DB.prepare(`INSERT OR IGNORE INTO notifications(id,event_id,group_id,parts,created,due,reply_msg_id)
       SELECT e.id || ':' || s.group_id,e.id,s.group_id,e.parts,?,?,? FROM events e CROSS JOIN subscriptions s
       WHERE e.id=? AND e.enqueued=0 AND s.enabled=1 AND s.project=e.project AND (? IS NULL OR s.group_id=?)
-        AND (? IS NOT NULL OR e.kind NOT IN ('issues','pull_request') OR s.dev_verify=1
-          OR NOT EXISTS (SELECT 1 FROM subscriptions sd WHERE sd.project=e.project AND sd.enabled=1 AND sd.dev_verify=1))`)
-      .bind(now, now, replyMsgId, key, groupId, groupId, groupId),
+        AND (? IS NOT NULL OR s.dev_verify=1 OR (? = 0 AND (
+          e.kind NOT IN ('issues','pull_request')
+          OR NOT EXISTS (SELECT 1 FROM subscriptions sd WHERE sd.project=e.project AND sd.enabled=1 AND sd.dev_verify=1)
+        )))`)
+      .bind(now, now, replyMsgId, key, groupId, groupId, groupId, devOnlyInt),
     env.DB.prepare('UPDATE events SET enqueued=1 WHERE id=?').bind(key),
   ]);
 }
@@ -373,7 +376,7 @@ async function githubWebhook(request, env, ctx) {
     if (!message) return Response.json({ ok: true });
     parts = [message];
   }
-  await enqueue(env, key, type, parts, null, null, [], project.id);
+  await enqueue(env, key, type, parts, null, null, [], project.id, Boolean(project.devOnlyRepo));
   ctx.waitUntil(dispatch(env));
   return Response.json({ ok: true });
 }

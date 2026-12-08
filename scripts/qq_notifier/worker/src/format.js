@@ -47,8 +47,10 @@ export function formatEvent(type, payload, env, project = null) {
   const text = (value, limit = 160) => clean(value, limit, showLinks);
   const actor = text(payload.sender?.login ?? 'GitHub', 50);
   const action = payload.action;
-  const repo = project?.repository || env.REPOSITORY;
-  const appName = project?.name || 'MaaNikki';
+  const repo = project?.activeRepository || project?.repository || env.REPOSITORY;
+  const appName = project?.devOnlyRepo
+    ? (String(repo || '').split('/')[1] || project?.name || 'MaaNikki')
+    : (project?.name || 'MaaNikki');
   const header = `【GitHub · ${repo}】`;
   let lines;
   let url;
