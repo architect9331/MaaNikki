@@ -14,6 +14,7 @@ export const LINK_GUARD_WHITELIST = [
   'biligame.com',
   'miyoushe.com',
   'mihoyo.com',
+  'mhyurl.cn',
   'hoyolab.com',
   'hoyoverse.com',
   'maa.plus',
@@ -23,15 +24,21 @@ export const LINK_GUARD_WHITELIST = [
   'taptap.com',
   'nga.cn',
   'ngabbs.com',
+  'xiaoheihe.cn',
+  'heybox.cn',
+  'heybox.com',
+  'maxjia.com',
   'microsoft.com',
   'sharechain.qq.com',
 ];
 
-// QQ internal media / sticker / emoji / avatar CDN hosts (never user-shared external links)
+// QQ internal media / sticker / emoji / avatar / file CDN hosts (never user-shared external links)
 const QQ_INTERNAL_MEDIA_HOSTS = [
   'qpic.cn',
   'qlogo.cn',
   'gtimg.cn',
+  'qq.ugcimg.cn',
+  'ftn.qq.com',
   'multimedia.nt.qq.com.cn',
   'gxh.vip.qq.com',
   'zb.vip.qq.com',
@@ -442,6 +449,13 @@ export function collectMessageArtifacts(event) {
     }
   };
 
+  const stripQqQuotedBlock = (raw) => {
+    const text = String(raw || '');
+    // QQ's serialized reply summary puts the quoted message under "[关联消息] --- 第1条 --- ..."
+    const idx = text.indexOf('[关联消息]');
+    return idx >= 0 ? text.slice(0, idx) : text;
+  };
+
   const walk = (node, depth = 0, isNested = false) => {
     if (!node || typeof node !== 'object' || depth > 4 || visited >= 60) return;
     const msgType = node.message_type !== undefined && node.message_type !== null ? Number(node.message_type) : null;
@@ -450,8 +464,9 @@ export function collectMessageArtifacts(event) {
     if (msgType !== null && Number.isFinite(msgType)) msgTypes.add(msgType);
     visited += 1;
     if (node.content) {
-      if (isNested) cardTexts.push(String(node.content));
-      else plainTexts.push(String(node.content));
+      const cleaned = stripQqQuotedBlock(node.content);
+      if (isNested) cardTexts.push(cleaned);
+      else plainTexts.push(cleaned);
     }
     if (node.ark_data) inspectArk(node.ark_data);
     if (node.attachments) inspectAttachments(node.attachments);
@@ -680,7 +695,7 @@ export async function handleLinkGuardMessage(env, { qqAccessToken }, groupId, ev
       : '非白名单外链';
   const detailLines = [
     `已撤回${targetDesc}，${muteNote}。`,
-    '当前允许直接发送：官网手册、GitHub、Mirror酱、B站、米游社、TapTap、NGA 等常用站点；其他内容请使用纯文字或联系管理员。',
+    '当前允许直接发送：官网手册、GitHub、Mirror酱、B站、米游社、小黑盒、TapTap、NGA、QQ收藏等常用站点；其他内容请使用纯文字或联系管理员。',
   ];
 
   await sendProactiveGroupMessage(
