@@ -7,6 +7,7 @@ export const LINK_GUARD_WHITELIST = [
   'maapetit.com',
   'maanikki.cn',
   'github.com',
+  'github.io',
   'githubusercontent.com',
   'mirrorchyan.com',
   'bilibili.com',
@@ -30,6 +31,9 @@ export const LINK_GUARD_WHITELIST = [
   'maxjia.com',
   'microsoft.com',
   'sharechain.qq.com',
+  'xbgd.sanha2333.cn',
+  'xbgd.pid.im',
+  'bugu.nsun200512.cc',
 ];
 
 // QQ internal media / sticker / emoji / avatar / file CDN hosts (never user-shared external links)
