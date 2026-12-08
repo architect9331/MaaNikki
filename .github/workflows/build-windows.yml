@@ -103,8 +103,38 @@ jobs:
           py_bin="$(uv python find 3.12.10 --managed-python)"
           py_home="$(cd "$(dirname "$py_bin")/.." && pwd -P)"
           echo "MACOS_PYTHON_HOME=$py_home" >> "$GITHUB_ENV"
+      - name: Import the macOS signing certificate
+        # Optional: without these secrets (forks, pull requests) the package is signed ad hoc.
+        # MACOS_SIGNING_CERT_P12: base64 of a .p12 holding the certificate and its private key.
+        env:
+          CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if [ -z "$CERT_P12" ]; then
+            echo "No MACOS_SIGNING_CERT_P12 secret; signing ad hoc."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/maanikki-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          rm -f "$RUNNER_TEMP/signing.p12"
+          # A self-signed certificate is listed as untrusted, which codesign accepts when the
+          # identity is given by its SHA-1 together with the keychain.
+          identity="$(security find-identity -p codesigning "$keychain" | grep -m1 -oE '\b[0-9A-F]{40}\b' || true)"
+          [ -n "$identity" ] || { security find-identity -p codesigning "$keychain"; echo "No code signing identity in MACOS_SIGNING_CERT_P12" >&2; exit 1; }
+          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "MACOS_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       - name: Build and verify macOS arm64 package
         run: bash scripts/package_macos.sh --python "$MACOS_PYTHON_HOME"
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          [ -z "${MACOS_SIGN_KEYCHAIN:-}" ] || security delete-keychain "$MACOS_SIGN_KEYCHAIN" || true
       - uses: actions/upload-artifact@v4
         with:
           name: MaaNikki-macOS-arm64
