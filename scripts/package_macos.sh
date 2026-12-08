@@ -159,7 +159,7 @@ echo "== Checking the agent imports with the bundled Python"
 sign_args=(--force --sign -)
 if [[ -n "$sign_identity" ]]; then
   echo "== Signing with certificate $sign_identity and zipping"
-  sign_args=(--force --sign "$sign_identity")
+  sign_args=(--force --sign "$sign_identity" --timestamp=none)
   [[ -n "$sign_keychain" ]] && sign_args+=(--keychain "$sign_keychain")
 else
   echo "== Signing ad hoc and zipping (no signing identity given)"
@@ -169,7 +169,12 @@ fi
 # bundle identifier the Info.plist declares.
 while IFS= read -r -d '' f; do
   if file -b "$f" | grep -q 'Mach-O'; then
-    codesign "${sign_args[@]}" "$f" 2>/dev/null || { echo "codesign failed: $f" >&2; exit 1; }
+    chmod u+w "$f"
+    if ! err="$(codesign "${sign_args[@]}" "$f" 2>&1)"; then
+      echo "codesign failed: $f" >&2
+      echo "$err" >&2
+      exit 1
+    fi
   fi
 done < <(find "$bin_dir" -type f -print0)
 codesign "${sign_args[@]}" --identifier org.maanikki.desktop "$bin_dir/MaaNikki"
