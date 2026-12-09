@@ -1,0 +1,17 @@
+[Unit]
+Description=QQ Bot GitHub Card Renderer (Pillow)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/qq-card-renderer
+EnvironmentFile=/etc/qq-card-renderer.env
+ExecStart=/usr/bin/python3 /opt/qq-card-renderer/server.py
+Restart=always
+RestartSec=2
+MemoryMax=220M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

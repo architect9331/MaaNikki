@@ -20,7 +20,8 @@ import {
   syncActivities,
   syncRedeemCodes,
 } from './feeds.js';
-import { formatEvent, formatReleaseParts, sanitizeUrls, splitAnnouncement } from './format.js';
+import { findReleaseCardAsset, formatEvent, formatReleaseParts, sanitizeUrls, splitAnnouncement } from './format.js';
+import { buildGitHubCardNotification } from './github_cards.js';
 import { getProjectAssistantConfig } from './knowledge.js';
 import {
   getDefaultProject,
@@ -176,7 +177,7 @@ async function enqueue(env, key, kind, parts, groupId = null, replyMsgId = null,
       SELECT e.id || ':' || s.group_id,e.id,s.group_id,e.parts,?,?,? FROM events e CROSS JOIN subscriptions s
       WHERE e.id=? AND e.enqueued=0 AND s.enabled=1 AND s.project=e.project AND (? IS NULL OR s.group_id=?)
         AND (? IS NOT NULL OR s.dev_verify=1 OR (? = 0 AND (
-          e.kind NOT IN ('push','issues','pull_request','workflow_run')
+          e.kind NOT IN ('push','issues','pull_request','workflow_run','issue_comment','pull_request_review','pull_request_review_comment')
           OR NOT EXISTS (SELECT 1 FROM subscriptions sd WHERE sd.project=e.project AND sd.enabled=1 AND sd.dev_verify=1)
         )))`)
       .bind(now, now, replyMsgId, key, groupId, groupId, groupId, devOnlyInt),
@@ -186,6 +187,92 @@ async function enqueue(env, key, kind, parts, groupId = null, replyMsgId = null,
 
 const RELEASE_CARD_CACHE_TTL_SEC = 86400;
 const MAX_RELEASE_CARD_BYTES = 8 * 1024 * 1024;
+const GH_CARD_TTL_SEC = 7 * 86400;
+const GH_CARD_CACHE_TTL_SEC = 86400;
+
+async function makeCardId(seed) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(seed)));
+  const hex = Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16).padStart(2, '0')).join('');
+  return `gh_${hex}`;
+}
+
+async function saveGitHubCardSpec(env, cardId, spec) {
+  const payload = JSON.stringify(spec).slice(0, 16000);
+  await env.DB.prepare(
+    'INSERT INTO runtime_state(key,value,expires_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at',
+  ).bind(`gh-card:${cardId}`, payload, seconds() + GH_CARD_TTL_SEC).run();
+}
+
+async function renderOrFetchGitHubCard(env, ctx, cardId, inlineSpec = null) {
+  if (!/^gh_[0-9a-f]{16,48}$/.test(cardId)) {
+    return new Response('Not Found', { status: 404 });
+  }
+  const cacheUrl = `https://qqbot.maanikki.cn/__cache/v1/gh-card/${encodeURIComponent(cardId)}.png`;
+  const cacheKey = new Request(cacheUrl, { method: 'GET' });
+  let edgeCache = null;
+  try {
+    edgeCache = caches?.default ?? null;
+    if (edgeCache) {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) return hit;
+    }
+  } catch {}
+
+  let specPayload = inlineSpec ? JSON.stringify(inlineSpec) : null;
+  if (!specPayload) {
+    const row = await env.DB.prepare('SELECT value FROM runtime_state WHERE key=? AND expires_at>?')
+      .bind(`gh-card:${cardId}`, seconds()).first().catch(() => null);
+    if (!row?.value) return new Response('Card not found', { status: 404 });
+    specPayload = row.value;
+  }
+
+  const rendererUrl = String(env.CARD_RENDERER_URL || 'https://diagnostics.maanikki.cn/qq-card-render').trim();
+  const rendererToken = String(env.CARD_RENDERER_TOKEN || '').trim();
+  if (!rendererUrl || !rendererToken) {
+    return new Response('Card renderer unavailable', { status: 503 });
+  }
+
+  let fetched = null;
+  try {
+    const res = await fetch(rendererUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${rendererToken}`,
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      body: specPayload,
+      signal: AbortSignal.timeout(9500),
+    });
+    if (res.ok) {
+      const ct = String(res.headers.get('content-type') || '').toLowerCase();
+      if (ct.startsWith('image/png')) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 100 && buf.byteLength <= MAX_RELEASE_CARD_BYTES) {
+          fetched = buf;
+        }
+      }
+    } else {
+      console.warn(JSON.stringify({ event: 'gh_card_render_http_error', status: res.status, cardId }));
+    }
+  } catch (error) {
+    console.warn(JSON.stringify({ event: 'gh_card_render_failed', cardId, error: String(error?.message || error).slice(0, 120) }));
+  }
+
+  if (!fetched) return new Response('Card render failed', { status: 503 });
+
+  const headers = {
+    'Content-Type': 'image/png',
+    'Cache-Control': `public, max-age=${GH_CARD_CACHE_TTL_SEC}, s-maxage=${GH_CARD_CACHE_TTL_SEC}`,
+    'Access-Control-Allow-Origin': '*',
+  };
+  const response = new Response(fetched, { status: 200, headers });
+  if (edgeCache) {
+    const putPromise = edgeCache.put(cacheKey, response.clone()).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+    else await putPromise;
+  }
+  return response;
+}
 
 async function handleReleaseCardProxy(request, env, ctx, projectId, tag) {
   const project = getProjectById(projectId, env);
@@ -356,18 +443,26 @@ async function sendNotificationPart(env, token, row, part) {
     }
   }
 
-  const response = await fetch(endpoint, {
+  const postPlainText = async (bodyText) => fetch(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify({
       msg_type: 0,
-      content: textContent,
+      content: bodyText,
       timestamp: row.created,
       ...replyMeta,
     }),
     signal: AbortSignal.timeout(8000),
   });
-  const data = await response.json().catch(() => ({}));
+  let response = await postPlainText(textContent);
+  let data = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 401 && !fatalGroupCodes.has(data.code)) {
+    const safeFallback = sanitizeUrls(textContent);
+    if (safeFallback !== textContent) {
+      response = await postPlainText(safeFallback);
+      data = await response.json().catch(() => ({}));
+    }
+  }
   if (!response.ok || !data.id) throw Object.assign(new Error('QQ delivery failed'), { qqStatus: response.status, code: data.code });
   return { mode: 'text', mentionedEveryone: false };
 }
@@ -429,18 +524,51 @@ async function githubWebhook(request, env, ctx) {
   if (!delivery || delivery.length > 100) return new Response('Invalid delivery ID', { status: 400 });
   let key = `delivery:${delivery}`;
   let parts;
+  let devOnly = Boolean(project.devOnlyRepo);
+  let cardJob = null;
+  const publicOrigin = new URL(request.url).origin;
+  const canRenderCard = Boolean(env.CARD_RENDERER_TOKEN);
+
   if (type === 'release') {
     if (!Number.isSafeInteger(payload.release?.id) || payload.release.id <= 0) return new Response('Invalid release ID', { status: 400 });
     key = `release:${payload.release.id}`;
-    parts = formatReleaseParts(payload, env, project, new URL(request.url).origin);
+    if (findReleaseCardAsset(payload) || !canRenderCard) {
+      parts = formatReleaseParts(payload, env, project, publicOrigin);
+    } else {
+      const cardId = await makeCardId(key);
+      const card = buildGitHubCardNotification('release', payload, env, project, publicOrigin, cardId);
+      if (card) {
+        parts = card.parts;
+        devOnly = card.devOnly;
+        cardJob = { cardId, spec: card.spec };
+      } else {
+        parts = formatReleaseParts(payload, env, project, publicOrigin);
+      }
+    }
     if (!parts || !parts.length) return Response.json({ ok: true });
+  } else if (canRenderCard) {
+    const cardId = await makeCardId(key);
+    const card = buildGitHubCardNotification(type, payload, env, project, publicOrigin, cardId);
+    if (!card) return Response.json({ ok: true });
+    parts = card.parts;
+    devOnly = card.devOnly;
+    cardJob = { cardId, spec: card.spec };
   } else {
     const message = formatEvent(type, payload, env, project);
     if (!message) return Response.json({ ok: true });
     parts = [message];
   }
-  await enqueue(env, key, type, parts, null, null, [], project.id, Boolean(project.devOnlyRepo));
-  ctx.waitUntil(dispatch(env));
+
+  if (cardJob) {
+    await saveGitHubCardSpec(env, cardJob.cardId, cardJob.spec);
+  }
+  await enqueue(env, key, type, parts, null, null, [], project.id, devOnly);
+  ctx.waitUntil((async () => {
+    if (cardJob) {
+      await renderOrFetchGitHubCard(env, ctx, cardJob.cardId, cardJob.spec).catch(() => {});
+    }
+    await dispatch(env);
+  })());
   return Response.json({ ok: true });
 }
 
@@ -1446,6 +1574,10 @@ export default {
       if (cardMatch) {
         return await handleReleaseCardProxy(request, env, ctx, cardMatch[1], cardMatch[2]);
       }
+      const ghCardMatch = request.method === 'GET' && url.pathname.match(/^\/v1\/gh-card\/(gh_[0-9a-f]{16,48})\.png$/);
+      if (ghCardMatch) {
+        return await renderOrFetchGitHubCard(env, ctx, ghCardMatch[1]);
+      }
       if (request.method === 'GET' && url.pathname === '/admin/status') {
         return env.ADMIN_TOKEN && equalSecret(request.headers.get('authorization') || '', `Bearer ${env.ADMIN_TOKEN}`)
           ? await status(env) : new Response('Unauthorized', { status: 401 });
@@ -1466,7 +1598,7 @@ export default {
         env.DB.prepare('DELETE FROM notifications WHERE sent=1 AND created<?').bind(seconds() - 30 * 86400),
         env.DB.prepare("DELETE FROM events WHERE kind NOT IN ('release','legacy_release','activity','redeem') AND created<? AND id NOT IN (SELECT event_id FROM notifications)").bind(seconds() - 7 * 86400),
         env.DB.prepare('DELETE FROM group_messages WHERE created<?').bind(seconds() - 7 * 86400),
-        env.DB.prepare("DELETE FROM runtime_state WHERE (key LIKE 'qq-cmd:%' OR key LIKE 'gh-oauth:%' OR key LIKE 'dev-join:%' OR key LIKE 'dev-kick-perm-backoff:%' OR key LIKE 'link-guard-msg:%' OR key LIKE 'link-strike:%') AND expires_at<?").bind(seconds()),
+        env.DB.prepare("DELETE FROM runtime_state WHERE (key LIKE 'qq-cmd:%' OR key LIKE 'gh-oauth:%' OR key LIKE 'dev-join:%' OR key LIKE 'dev-kick-perm-backoff:%' OR key LIKE 'link-guard-msg:%' OR key LIKE 'link-strike:%' OR key LIKE 'gh-card:%') AND expires_at<?").bind(seconds()),
       ]));
     }
   },
