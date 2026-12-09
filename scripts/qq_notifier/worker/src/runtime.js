@@ -242,10 +242,37 @@ async function handleReleaseCardProxy(request, env, ctx, projectId, tag) {
   return response;
 }
 
+async function sendEveryonePing(endpoint, headers, timestamp, bodyText) {
+  const safeBody = sanitizeUrls(String(bodyText || '').trim());
+  const tagged = `<qqbot-at-everyone /> ${safeBody}`.trim();
+  // Prefer Markdown (msg_type 2) where <qqbot-at-everyone /> is officially supported, then plain text (msg_type 0).
+  const attempts = [
+    { msg_type: 2, markdown: { content: tagged }, timestamp },
+    { msg_type: 0, content: tagged, timestamp },
+  ];
+  for (const payload of attempts) {
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.id) return { ok: true, msgType: payload.msg_type };
+      console.warn(JSON.stringify({ event: 'qq_everyone_ping_failed', msgType: payload.msg_type, status: res.status, code: data.code ?? null }));
+    } catch (error) {
+      console.warn(JSON.stringify({ event: 'qq_everyone_ping_error', msgType: payload.msg_type, error: String(error?.message || error).slice(0, 120) }));
+    }
+  }
+  return { ok: false };
+}
+
 async function sendNotificationPart(env, token, row, part) {
   const endpoint = `https://api.sgroup.qq.com/v2/groups/${encodeURIComponent(row.group_id)}/messages`;
   const headers = { Authorization: `QQBot ${token}`, 'X-Union-Appid': env.QQ_APP_ID, 'content-type': 'application/json' };
   const replyMeta = row.reply_msg_id ? { msg_id: row.reply_msg_id, msg_seq: row.next_part + 1 } : {};
+  const shouldMentionEveryone = row.event_kind === 'release' && Number(row.sub_dev_verify || 0) === 0 && row.next_part === 0;
 
   if (part && typeof part === 'object' && part.type === 'media' && part.imageUrl) {
     try {
@@ -281,7 +308,13 @@ async function sendNotificationPart(env, token, row, part) {
             mediaData = await mediaRes.json().catch(() => ({}));
           }
         }
-        if (mediaRes.ok && mediaData.id) return { mode: 'media' };
+        if (mediaRes.ok && mediaData.id) {
+          if (shouldMentionEveryone) {
+            const pingText = part.everyoneText || String(part.content || '').split('\n')[0] || '新版本已发布，更新内容见上图。';
+            await sendEveryonePing(endpoint, headers, row.created, pingText);
+          }
+          return { mode: 'media', mentionedEveryone: shouldMentionEveryone };
+        }
         if (mediaRes.status === 401 || fatalGroupCodes.has(mediaData.code)) {
           throw Object.assign(new Error('QQ media delivery failed'), { qqStatus: mediaRes.status, code: mediaData.code });
         }
@@ -296,6 +329,33 @@ async function sendNotificationPart(env, token, row, part) {
   }
 
   const textContent = typeof part === 'string' ? part : String(part?.fallbackText || part?.content || '');
+  if (shouldMentionEveryone) {
+    const taggedText = `<qqbot-at-everyone />\n${textContent}`;
+    const taggedAttempts = [
+      { msg_type: 2, markdown: { content: `<qqbot-at-everyone />\n${sanitizeUrls(textContent)}` }, timestamp: row.created, ...replyMeta },
+      { msg_type: 0, content: taggedText, timestamp: row.created, ...replyMeta },
+    ];
+    for (const payload of taggedAttempts) {
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(8000),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.id) return { mode: payload.msg_type === 2 ? 'markdown' : 'text', mentionedEveryone: true };
+        if (res.status === 401 || fatalGroupCodes.has(data.code)) {
+          throw Object.assign(new Error('QQ delivery failed'), { qqStatus: res.status, code: data.code });
+        }
+        console.warn(JSON.stringify({ event: 'qq_release_everyone_fallback', msgType: payload.msg_type, status: res.status, code: data.code ?? null }));
+      } catch (error) {
+        if (error.qqStatus === 401 || fatalGroupCodes.has(error.code)) throw error;
+        console.warn(JSON.stringify({ event: 'qq_release_everyone_error', msgType: payload.msg_type, error: String(error?.message || error).slice(0, 120) }));
+      }
+    }
+  }
+
   const response = await fetch(endpoint, {
     method: 'POST',
     headers,
@@ -309,7 +369,7 @@ async function sendNotificationPart(env, token, row, part) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || !data.id) throw Object.assign(new Error('QQ delivery failed'), { qqStatus: response.status, code: data.code });
-  return { mode: 'text' };
+  return { mode: 'text', mentionedEveryone: false };
 }
 
 async function dispatch(env) {
@@ -326,7 +386,10 @@ async function dispatch(env) {
   if (!acquired.meta.changes) return;
   try {
     for (let i = 0; i < 6 && Date.now() - started < 12000; i++) {
-      const row = await env.DB.prepare(`SELECT n.* FROM notifications n JOIN subscriptions s ON s.group_id=n.group_id
+      const row = await env.DB.prepare(`SELECT n.*, s.dev_verify AS sub_dev_verify, e.kind AS event_kind
+        FROM notifications n
+        JOIN subscriptions s ON s.group_id=n.group_id
+        LEFT JOIN events e ON e.id=n.event_id
         WHERE n.sent=0 AND n.attempts<12 AND n.due<=? AND s.enabled=1 ORDER BY n.created,n.id LIMIT 1`).bind(seconds()).first();
       if (!row) break;
       const rate = await env.DB.prepare("SELECT expires_at FROM runtime_state WHERE key='next-send'").first();

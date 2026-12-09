@@ -127,6 +127,7 @@ export function formatReleaseParts(payload, env, project = null, publicOrigin = 
     type: 'media',
     imageUrl: `${origin}/v1/release-card/${encodeURIComponent(project.id)}/${encodeURIComponent(safeTag)}.png`,
     content: captionLines.join('\n'),
+    everyoneText: `${appName} ${safeTag} 新版本已发布，更新亮点见上图，打开 ${appName} 检查更新即可升级。`,
     fallbackText: compactFallback,
   }];
 }
