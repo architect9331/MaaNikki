@@ -176,7 +176,7 @@ async function enqueue(env, key, kind, parts, groupId = null, replyMsgId = null,
       SELECT e.id || ':' || s.group_id,e.id,s.group_id,e.parts,?,?,? FROM events e CROSS JOIN subscriptions s
       WHERE e.id=? AND e.enqueued=0 AND s.enabled=1 AND s.project=e.project AND (? IS NULL OR s.group_id=?)
         AND (? IS NOT NULL OR s.dev_verify=1 OR (? = 0 AND (
-          e.kind NOT IN ('issues','pull_request')
+          e.kind NOT IN ('push','issues','pull_request','workflow_run')
           OR NOT EXISTS (SELECT 1 FROM subscriptions sd WHERE sd.project=e.project AND sd.enabled=1 AND sd.dev_verify=1)
         )))`)
       .bind(now, now, replyMsgId, key, groupId, groupId, groupId, devOnlyInt),
