@@ -437,6 +437,32 @@ def _poll_capture(controller, stopped_fn=None):
         return None
 
 
+def _reconnect_controller(controller, target_short_side: int | None = None, stopped_fn=None) -> bool:
+    """Reset the Win32 controller screencap instance after a resize.
+
+    MaaFramework's FramePoolScreencap::uninit() clears the capture session and frame
+    pool on window size change without releasing dxgi_swap_chain_/d3d_device_, so
+    D3D11CreateDeviceAndSwapChain can fail with DXGI_ERROR_INVALID_CALL on Windows 11
+    and leave every subsequent screencap failing for the rest of the task. Reconnecting
+    destroys and recreates the screencap unit cleanly.
+    """
+    if controller is None or (stopped_fn is not None and stopped_fn()):
+        return False
+    post_connection = getattr(controller, "post_connection", None)
+    if not callable(post_connection):
+        return False
+    try:
+        ok = bool(post_connection().wait().succeeded)
+    except Exception:
+        return False
+    if target_short_side is not None:
+        try:
+            controller.set_screenshot_target_short_side(int(target_short_side))
+        except Exception:
+            pass
+    return ok
+
+
 def _capture_snapshot(u32, hwnd: int) -> WindowSnapshot | None:
     with _per_monitor_dpi(u32):
         if not u32.IsWindow(hwnd):
@@ -753,10 +779,20 @@ def heal_16_9_window(controller=None, *, hwnd: int | None = None, context=None):
             )
     if not resized or controller is None:
         return None
+    null_capture_streak = 0
+    reconnected_capture = False
     for _ in range(8):
         time.sleep(0.1)
         frame = _poll_capture(controller)
-        if frame is not None and frame.shape[:2] == (720, 1280) and not is_clipped_game_frame(frame):
+        if frame is None:
+            null_capture_streak += 1
+            if not reconnected_capture and null_capture_streak >= 2:
+                reconnected_capture = True
+                _reconnect_controller(controller, BASE_CAPTURE_HEIGHT)
+                null_capture_streak = 0
+            continue
+        null_capture_streak = 0
+        if frame.shape[:2] == (720, 1280) and not is_clipped_game_frame(frame):
             return frame
     return None
 
@@ -953,6 +989,8 @@ def _apply_borderless_resolution(
     clamped_streak = 0
     stretched_streak = 0
     csize_mismatch_streak = 0
+    null_capture_streak = 0
+    reconnected_capture = False
     off_shape = None
     off_streak = 0
     for _ in range(16):
@@ -963,7 +1001,13 @@ def _apply_borderless_resolution(
         if frame is None:
             settled_streak = 0
             solid_streak = 0
+            null_capture_streak += 1
+            if not reconnected_capture and null_capture_streak >= 2:
+                reconnected_capture = True
+                _reconnect_controller(controller, int(target_short_side), stopped_fn)
+                null_capture_streak = 0
             continue
+        null_capture_streak = 0
         with _per_monitor_dpi(u32):
             csize = _client_size(u32, hwnd) if u32.IsWindow(hwnd) else None
         tol = 2 if nudged_capture else 0
@@ -1072,6 +1116,8 @@ def _apply_borderless_resolution(
                         time.sleep(0.20)
                 off_shape = None
                 off_streak = 0
+                null_capture_streak = 0
+                reconnected_capture = False
 
     return False, None, window_modified
 
@@ -1407,6 +1453,10 @@ def ensure_16_9_window(
                 _SESSION_16_9_SNAPSHOT.pop(target_hwnd, None)
         if modified:
             _restore_snapshot(u32, current_snap, controller=controller)
+            if controller is not None and (stopped_fn is None or not stopped_fn()):
+                time.sleep(0.2)
+                if _poll_capture(controller, stopped_fn) is None:
+                    _reconnect_controller(controller, BASE_CAPTURE_HEIGHT, stopped_fn)
         if warn_blocked:
             _emit_resolution_notice(
                 notify,
@@ -1494,15 +1544,25 @@ def temporary_window_resize(
             restored_frames_waited = True
             time.sleep(0.25)
             rendered_streak = 0
+            null_capture_streak = 0
+            reconnected_capture = False
             stopped_fn = lambda: bool(rt.stopped)
             for _ in range(20):
                 if rt.stopped:
                     break
                 time.sleep(0.12)
                 frame = _poll_capture(rt.controller, stopped_fn)
+                if frame is None:
+                    rendered_streak = 0
+                    null_capture_streak += 1
+                    if not reconnected_capture and null_capture_streak >= 2:
+                        reconnected_capture = True
+                        _reconnect_controller(rt.controller, BASE_CAPTURE_HEIGHT, stopped_fn)
+                        null_capture_streak = 0
+                    continue
+                null_capture_streak = 0
                 if (
-                    frame is not None
-                    and frame.shape[:2] == (BASE_CAPTURE_HEIGHT, BASE_CAPTURE_WIDTH)
+                    frame.shape[:2] == (BASE_CAPTURE_HEIGHT, BASE_CAPTURE_WIDTH)
                     and float(frame.mean()) > 8.0
                     and float(frame.std()) > 5.0
                     and float(frame[:, 960:].mean()) > 5.0
