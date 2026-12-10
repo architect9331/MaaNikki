@@ -42,6 +42,33 @@ export function splitAnnouncement(message) {
   return chunks.map((part, index) => `${header}（${index + 1}/${chunks.length}）\n${part}`);
 }
 
+export function shouldIgnorePushEvent(payload) {
+  if (!payload || typeof payload !== 'object') return true;
+  if (payload.deleted) return true;
+  const rawRef = String(payload.ref ?? '');
+  if (!rawRef.startsWith('refs/heads/')) return true;
+  const branch = rawRef.slice('refs/heads/'.length);
+  const defaultBranch = String(payload.repository?.default_branch || 'main').trim() || 'main';
+  if (branch !== defaultBranch) return true;
+  const commits = Array.isArray(payload.commits) ? payload.commits : [];
+  if (!commits.length) return true;
+
+  // Deduplicate GitHub-generated PR merge/squash pushes (already announced via pull_request merged).
+  const head = payload.head_commit || commits[commits.length - 1];
+  const committerName = String(head?.committer?.name || '').trim();
+  const committerEmail = String(head?.committer?.email || '').trim().toLowerCase();
+  const committerUsername = String(head?.committer?.username || '').trim().toLowerCase();
+  const isGitHubCommitter = committerName === 'GitHub'
+    || committerEmail === 'noreply@github.com'
+    || committerUsername === 'web-flow';
+  if (isGitHubCommitter) {
+    const headline = String(head?.message || '').split('\n')[0].trim();
+    if (/^Merge pull request #\d+\b/i.test(headline)) return true;
+    if (commits.length === 1 && /\(#\d+\)\s*$/.test(headline)) return true;
+  }
+  return false;
+}
+
 export function formatEvent(type, payload, env, project = null) {
   const showLinks = env.SHOW_LINKS === 'true';
   const text = (value, limit = 160) => clean(value, limit, showLinks);
@@ -55,7 +82,8 @@ export function formatEvent(type, payload, env, project = null) {
   let lines;
   let url;
   if (type === 'push') {
-    lines = [header, `${actor} ${payload.deleted ? '删除分支' : '推送提交'}：${text(String(payload.ref ?? '').replace(/^refs\/heads\//, ''))}`];
+    if (shouldIgnorePushEvent(payload)) return null;
+    lines = [header, `${actor} 推送提交：${text(String(payload.ref ?? '').replace(/^refs\/heads\//, ''))}`];
     const commits = payload.commits ?? [];
     for (const commit of commits.slice(0, 5)) lines.push(`${String(commit.id ?? '').slice(0, 7)} ${text(String(commit.message ?? '').split('\n')[0])}`);
     if (commits.length > 5) lines.push(`另有 ${commits.length - 5} 条提交`);
