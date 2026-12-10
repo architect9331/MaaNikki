@@ -3,10 +3,10 @@ const seconds = () => Math.floor(Date.now() / 1000);
 const VERIFY_BASE_URL = 'https://qqbot.maanikki.cn';
 const CALLBACK_URL = `${VERIFY_BASE_URL}/dev-verify/callback`;
 const DEFAULT_MUTE_SECONDS = 29 * 86400; // 29 days (safely under QQ's 30-day cap)
-const VERIFY_TIMEOUT_SECONDS = 3600; // 1 hour to complete verification before auto-kick
+const VERIFY_TIMEOUT_SECONDS = 5 * 60; // 5 minutes to complete verification before auto-kick
 const CODE_TTL_SECONDS = VERIFY_TIMEOUT_SECONDS;
 const KICK_PERMISSION_CODES = new Set([40103011, 40103012, 11253]);
-const STATE_TTL_SECONDS = 600;
+const STATE_TTL_SECONDS = 300;
 const MIN_ACCOUNT_AGE_DAYS = 30;
 const RECENT_EVENT_WINDOW_DAYS = 180;
 const DEV_EVENT_TYPES = new Set([
@@ -347,11 +347,11 @@ export async function handleDevGroupMemberJoin(env, { qqAccessToken }, groupId, 
     : `欢迎 ${joinTimeLabel} 新入群的成员加入 MaaPetit 开发群！`;
   const verifyUrl = `${VERIFY_BASE_URL}/dev-verify?code=${code}`;
   const commonBody = [
-    '为维护技术开发与代码贡献环境，新成员入群后将先进入禁言状态，请在 1 小时内完成 GitHub 开发者身份验证，通过后自动解除禁言；超时未通过将自动移出本群。',
+    '为维护技术开发与代码贡献环境，新成员入群后将先进入禁言状态，请在 5 分钟内完成 GitHub 开发者身份验证，通过后自动解除禁言；超时未通过将自动移出本群。',
     '',
     '请点击下方专属验证链接登录 GitHub（或打开群公告验证页手动输入验证码）：',
     `验证链接：${verifyUrl}`,
-    `专属验证码：${code}（1 小时内有效，超时未通过将自动移出，请核对是发给你的这条消息）`,
+    `专属验证码：${code}（5 分钟内有效，超时未通过将自动移出，请核对是发给你的这条消息）`,
     '',
     '※ 仅申请 GitHub 公开资料只读权限；日常使用问题请移步用户 1 群（1131051992）/ 2 群（1139251633）/ 3 群（1129074063）。',
   ];
@@ -480,7 +480,7 @@ export async function sweepExpiredDevVerifications(env, { qqAccessToken }, { tar
       const res = await removeGroupMember(env, qqAccessToken, row.group_id, row.member_openid);
       if (res.ok) {
         await env.DB.prepare(
-          "UPDATE dev_verifications SET status='kicked', reason='超过 1 小时未完成开发者验证，已自动移出' WHERE group_id=? AND member_openid=? AND status IN ('pending','rejected')",
+          "UPDATE dev_verifications SET status='kicked', reason='超过 5 分钟未完成开发者验证，已自动移出' WHERE group_id=? AND member_openid=? AND status IN ('pending','rejected')",
         ).bind(row.group_id, row.member_openid).run().catch(() => {});
         kicked += 1;
         const list = kickedByGroup.get(row.group_id) || [];
@@ -526,7 +526,7 @@ export async function sweepExpiredDevVerifications(env, { qqAccessToken }, { tar
     }
 
     for (const [groupId, items] of kickedByGroup.entries()) {
-      const notice = `⏱️ 已有 ${items.length} 名新成员超过 1 小时未完成开发者验证，已自动移出本群。`;
+      const notice = `⏱️ 已有 ${items.length} 名新成员超过 5 分钟未完成开发者验证，已自动移出本群。`;
       await sendProactiveGroupMessage(env, qqAccessToken, groupId, notice);
     }
 
@@ -748,7 +748,7 @@ function renderIndexPage(prefillCode = '', errorMsg = '') {
     badgeTone: 'info',
     heading: 'GitHub 开发者身份验证',
     bodyHtml: `
-      <p>输入机器人 <strong>Arc9332</strong> 在开发群内发送给你的 6 位数字验证码，并通过 GitHub 授权完成校验，通过后将自动解除禁言。<strong>入群后 1 小时内未完成验证将自动移出开发群。</strong></p>
+      <p>输入机器人 <strong>Arc9332</strong> 在开发群内发送给你的 6 位数字验证码，并通过 GitHub 授权完成校验，通过后将自动解除禁言。<strong>入群后 5 分钟内未完成验证将自动移出开发群。</strong></p>
       ${errHtml}
       <form method="GET" action="/dev-verify/start">
         <label for="code">6 位入群验证码</label>
@@ -802,13 +802,13 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
       });
     }
     if (row.status === 'kicked') {
-      return renderIndexPage('', '该验证码对应成员因超过 1 小时未完成验证已被移出开发群，如需参与开发交流请重新申请入群并在 1 小时内完成验证。');
+      return renderIndexPage('', '该验证码对应成员因超过 5 分钟未完成验证已被移出开发群，如需参与开发交流请重新申请入群并在 5 分钟内完成验证。');
     }
     if (row.status === 'left') {
       return renderIndexPage('', '该验证码对应成员已离开开发群，如需验证请重新入群获取新验证码。');
     }
     if (row.status === 'expired' || row.expires_at < seconds()) {
-      return renderIndexPage('', '该验证码已过期（有效期 1 小时），请重新进群获取新验证码或联系群主处理。');
+      return renderIndexPage('', '该验证码已过期（有效期 5 分钟），请重新进群获取新验证码或联系群主处理。');
     }
 
     const clientId = String(env.GITHUB_OAUTH_CLIENT_ID || '').trim();
@@ -890,7 +890,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
         badge: '验证码失效',
         badgeTone: 'warn',
         heading: '入群验证码已失效',
-        bodyHtml: '<p>该验证码已超过 1 小时有效期或成员已移出开发群，请重新进群获取新验证码或联系群主处理。</p>',
+        bodyHtml: '<p>该验证码已超过 5 分钟有效期或成员已移出开发群，请重新进群获取新验证码或联系群主处理。</p>',
         status: 400,
       });
     }
@@ -978,7 +978,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
             <p style="margin:6px 0 0;">${escapeHtml(evalResult.summary)}</p>
           </div>
           <p>如果你主要想咨询软件用法、反馈使用问题或日常闲聊，欢迎直接加入 <strong>用户 QQ 群：1131051992（1 群）/ 1139251633（2 群）/ 1129074063（3 群）</strong>。</p>
-          <p class="muted">如果你是真实开发者（例如代码都在私有库/公司内网），请尽快在入群 1 小时内将验证码 <span class="code-pill">${escapeHtml(verifyCode)}</span> 与你的 GitHub 账号发给群主人工解禁（超时未通过将自动移出）；若刚刚公开了仓库，也可以点击下方按钮立即重试。</p>
+          <p class="muted">如果你是真实开发者（例如代码都在私有库/公司内网），请尽快在入群 5 分钟内将验证码 <span class="code-pill">${escapeHtml(verifyCode)}</span> 与你的 GitHub 账号发给群主人工解禁（超时未通过将自动移出）；若刚刚公开了仓库，也可以点击下方按钮立即重试。</p>
           <a class="btn" href="/dev-verify?code=${escapeHtml(verifyCode)}">重新检查</a>
         `,
         status: 403,

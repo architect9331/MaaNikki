@@ -1200,7 +1200,7 @@ async function qqWebhook(request, env, ctx) {
                 checkGroupKickCapability(env, qqAccessToken, group),
               ]);
               const kickNote = kickCap.ok
-                ? '已确认移除成员权限正常（超 1 小时未验证将自动移出）。'
+                ? '已确认移除成员权限正常（超 5 分钟未验证将自动移出）。'
                 : `移除成员权限未开启（code=${kickCap.code ?? kickCap.status}：${kickCap.message || '请在群机器人设置中开启「移除群成员」权限'}），暂仅自动禁言。`;
               const msg = muteCap.ok
                 ? `已订阅 ${targetProject.repository} 通知，并开启开发群 GitHub 开发者验证（已确认群管理员禁言权限）。${kickNote}`
@@ -1255,8 +1255,8 @@ async function qqWebhook(request, env, ctx) {
               checkGroupKickCapability(env, qqAccessToken, group),
             ]);
             const kickNote = kickCap.ok
-              ? '超时 1 小时未验证将自动移出本群。'
-              : `当前未开启机器人「移除群成员」权限（code=${kickCap.code ?? kickCap.status}：${kickCap.message || '请群主在群机器人设置中打开移除群成员权限'}），开启后将自动移出超 1 小时未验证成员。`;
+              ? '超时 5 分钟未验证将自动移出本群。'
+              : `当前未开启机器人「移除群成员」权限（code=${kickCap.code ?? kickCap.status}：${kickCap.message || '请群主在群机器人设置中打开移除群成员权限'}），开启后将自动移出超 5 分钟未验证成员。`;
             const msg = muteCap.ok
               ? `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证（已确认机器人具备群管理员禁言权限）。新成员入群后将先自动禁言并下发 6 位验证码，通过验证后自动解禁；${kickNote}`
               : `本群已绑定 ${targetProject.repository} 并开启开发群 GitHub 开发者验证，但当前检测到禁言权限异常（${muteCap.message || muteCap.code || '未知错误'}）。请先在群设置中把机器人设为管理员，否则无法自动禁言/解禁。${kickNote}`;
@@ -1303,7 +1303,7 @@ async function qqWebhook(request, env, ctx) {
             if (res.permissionError) {
               msg = `无法执行移出（code=${res.permissionError.code ?? res.permissionError.status}）：${res.permissionError.message || '请群主在群机器人设置中开启「移除群成员」权限'}。`;
             } else if (res.checked === 0) {
-              msg = '当前没有超过 1 小时未完成验证的成员。';
+              msg = '当前没有超过 5 分钟未完成验证的成员。';
             } else {
               msg = `已检查 ${res.checked} 名超时未验证成员：成功移出 ${res.kicked} 人${res.skipped ? `，跳过 ${res.skipped} 人（可能已退群或无权移出）` : ''}。`;
             }
@@ -1353,7 +1353,7 @@ async function qqWebhook(request, env, ctx) {
           branch = 'status_bound';
           const counts = await env.DB.prepare('SELECT SUM(sent=0 AND attempts<12) AS pending,SUM(sent=0 AND attempts>=12) AS failed FROM notifications WHERE group_id=?').bind(group).first();
           const repoLabel = groupProject?.repository || groupSub.project;
-          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启（1 小时未验证自动移出）' : '未开启'}\n禁发外链：${groupSub.link_guard ? '已开启（白名单放行，触发禁言 1 分钟）' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
+          response = `${repoLabel}\n通知状态：${groupSub.enabled ? '接收中' : '已暂停，请开启主动消息后重新绑定'}\n开发群验证：${groupSub.dev_verify ? '已开启（5 分钟未验证自动移出）' : '未开启'}\n禁发外链：${groupSub.link_guard ? '已开启（白名单放行，触发禁言 1 分钟）' : '未开启'}\n待发送：${counts.pending ?? 0} 条；发送失败：${counts.failed ?? 0} 条`;
         }
       } else {
         branch = 'help';
