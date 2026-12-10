@@ -30,6 +30,7 @@ export const LINK_GUARD_WHITELIST = [
   'heybox.com',
   'maxjia.com',
   'microsoft.com',
+  'pd.qq.com',
   'sharechain.qq.com',
   'xbgd.sanha2333.cn',
   'xbgd.pid.im',

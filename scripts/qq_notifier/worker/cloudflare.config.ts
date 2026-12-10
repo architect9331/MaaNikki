@@ -18,6 +18,8 @@ export default defineConfig({
       SRA_ACTIVITY_URL: bindings.text('https://starrailassistant.top/api/v1/activity/infinitynikki.json'),
       REDEEM_TG_CHANNEL: bindings.text('infinity_nikki_weibo_code'),
       CARD_RENDERER_URL: bindings.text('https://diagnostics.maanikki.cn/qq-card-render'),
+      CHANNEL_SYNC_URL: bindings.text('https://diagnostics.maanikki.cn/qq-channel-sync'),
+      CHANNEL_SHARE_URL: bindings.text('https://pd.qq.com/s/0nekribfam'),
       QQ_APP_ID: bindings.secret(),
       QQ_APP_SECRET: bindings.secret(),
       GITHUB_WEBHOOK_SECRET: bindings.secret(),

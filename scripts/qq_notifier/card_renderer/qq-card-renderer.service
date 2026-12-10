@@ -5,11 +5,12 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/qq-card-renderer
+Environment=HOME=/root
 EnvironmentFile=/etc/qq-card-renderer.env
 ExecStart=/usr/bin/python3 /opt/qq-card-renderer/server.py
 Restart=always
 RestartSec=2
-MemoryMax=220M
+MemoryMax=320M
 NoNewPrivileges=true
 PrivateTmp=true
 

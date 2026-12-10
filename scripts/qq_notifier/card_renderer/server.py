@@ -8,12 +8,13 @@ import os
 import sys
 import time
 
+from channel_sync import handle_channel_sync
 from render_github_card import render_github_card_png
 
 HOST = os.environ.get("CARD_RENDERER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CARD_RENDERER_PORT", "9345"))
 TOKEN = os.environ.get("CARD_RENDERER_TOKEN", "").strip()
-MAX_BODY_BYTES = 128 * 1024
+MAX_BODY_BYTES = 256 * 1024
 
 
 def _authorized(header_value: str) -> bool:
@@ -45,7 +46,8 @@ class CardHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:
-        if self.path.rstrip("/") not in ("/render", "/qq-card-render"):
+        route = self.path.rstrip("/")
+        if route not in ("/render", "/qq-card-render", "/channel-sync", "/qq-channel-sync"):
             self._send_json(404, {"error": "not_found"})
             return
         if not _authorized(self.headers.get("Authorization", "")):
@@ -63,9 +65,22 @@ class CardHandler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             spec = json.loads(body.decode("utf-8"))
             if not isinstance(spec, dict):
-                raise ValueError("spec must be an object")
+                raise ValueError("payload must be an object")
         except Exception as exc:
             self._send_json(400, {"error": f"invalid_json: {exc}"})
+            return
+
+        if route in ("/channel-sync", "/qq-channel-sync"):
+            t0 = time.monotonic()
+            try:
+                res = handle_channel_sync(spec)
+            except Exception as exc:
+                sys.stderr.write(f"[qq-card-renderer] channel_sync_error: {exc}\n")
+                sys.stderr.flush()
+                self._send_json(500, {"ok": False, "error": "channel_sync_failed"})
+                return
+            res["ms"] = int((time.monotonic() - t0) * 1000)
+            self._send_json(200 if res.get("ok") else 502, res)
             return
 
         t0 = time.monotonic()

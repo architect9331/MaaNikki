@@ -719,3 +719,306 @@ export function buildGitHubCardNotification(type, payload, env, project, publicO
 
   return null;
 }
+
+function cleanMarkdownForChannelPost(rawBody, maxChars = 4200) {
+  let body = String(rawBody ?? '').replace(/\r\n?/g, '\n');
+  body = body.replace(/<!--[\s\S]*?-->/g, '');
+  // Strip topic syntax #[...]() which QQ Channel rejects in long posts.
+  body = body.replace(/#\[[^\]]+\]\([^)]*\)/g, '');
+  body = body.replace(/\n{3,}/g, '\n\n').trim();
+  if (body.length > maxChars) {
+    body = `${body.slice(0, maxChars - 20).trimEnd()}\n\n……（正文较长，请查看 GitHub 原文）`;
+  }
+  return body;
+}
+
+export function shouldNotifyQqGroup(type, payload, project, hasChannelSync) {
+  if (!hasChannelSync || project?.id !== 'maapetit') return true;
+  const action = String(payload?.action || '');
+  if (type === 'release') return true;
+  if (type === 'workflow_run') return true;
+  if (type === 'issues') return action === 'opened';
+  if (type === 'pull_request') {
+    return action === 'opened' || action === 'ready_for_review' || (action === 'closed' && Boolean(payload?.pull_request?.merged));
+  }
+  // issue_comment, pull_request_review, pull_request_review_comment, push -> QQ Channel only.
+  return false;
+}
+
+export function attachChannelLinkToParts(parts, shareUrl, label = '频道讨论') {
+  const url = String(shareUrl || '').trim();
+  if (!url || !Array.isArray(parts)) return parts;
+  return parts.map(part => {
+    if (typeof part === 'string') {
+      return part.includes(url) ? part : `${part}\n${label}：${url}`;
+    }
+    if (!part || typeof part !== 'object') return part;
+    const next = { ...part };
+    if (next.content && !String(next.content).includes(url)) {
+      next.content = `${next.content}\n${label}：${url}`.slice(0, 600);
+    }
+    if (next.fallbackText && !String(next.fallbackText).includes(url)) {
+      next.fallbackText = `${next.fallbackText}\n${label}：${url}`.slice(0, 1400);
+    }
+    return next;
+  });
+}
+
+export function buildChannelSyncPayload(type, payload, env, project, cardSpec = null) {
+  if (project?.id !== 'maapetit') return null;
+  const repo = project?.activeRepository || project?.repository || env.MAAPETIT_REPOSITORY || 'architect9331/MaaPetit';
+  const repoShort = String(repo).split('/')[1] || project?.name || 'MaaPetit';
+  const actor = clean(payload?.sender?.login ?? 'GitHub', 40, true);
+  const action = String(payload?.action || '');
+
+  if (type === 'issues') {
+    if (!['opened', 'closed', 'reopened'].includes(action)) return null;
+    const issue = payload.issue ?? {};
+    const num = issue.number ?? '';
+    const title = clean(issue.title, 120, true) || '(无标题)';
+    const url = String(issue.html_url || '');
+    const threadKey = `${repo.toLowerCase()}:issue:${num}`;
+    const bodyMd = cleanMarkdownForChannelPost(issue.body, 4000);
+    const labelText = extractLabels(issue.labels).map(l => `\`${l.name}\``).join(' ');
+    const parentMd = [
+      `> 仓库：**${repo}** · 作者：**@${actor}**${labelText ? ` · 标签：${labelText}` : ''}`,
+      '',
+      bodyMd || '（未填写正文描述）',
+      '',
+      url ? `[在 GitHub 查看原 Issue](${url})` : '',
+    ].filter(s => s !== null).join('\n');
+
+    if (action === 'opened') {
+      return {
+        mode: 'post',
+        board: 'issue',
+        threadKey,
+        title: `[${repoShort}] Issue #${num}：${title}`.slice(0, 80),
+        markdown: parentMd,
+        url,
+      };
+    }
+    const statusText = action === 'closed'
+      ? (issue.state_reason === 'not_planned' ? '关闭（不予计划）' : '关闭')
+      : '重新打开';
+    return {
+      mode: 'comment',
+      board: 'issue',
+      threadKey,
+      commentText: `@${actor} ${statusText}了 Issue #${num}。`,
+      url,
+      linkLabel: '查看 GitHub Issue',
+      parentPost: {
+        title: `[${repoShort}] Issue #${num}：${title}`.slice(0, 80),
+        markdown: parentMd,
+      },
+    };
+  }
+
+  if (type === 'pull_request') {
+    if (!['opened', 'closed', 'reopened', 'ready_for_review'].includes(action)) return null;
+    const pr = payload.pull_request ?? {};
+    const num = pr.number ?? '';
+    const title = clean(pr.title, 120, true) || '(无标题)';
+    const url = String(pr.html_url || '');
+    const threadKey = `${repo.toLowerCase()}:pr:${num}`;
+    const head = clean(pr.head?.ref, 48, true);
+    const base = clean(pr.base?.ref, 48, true);
+    const statLine = (typeof pr.additions === 'number' && typeof pr.deletions === 'number')
+      ? ` · \`+${pr.additions} / -${pr.deletions}\`（${pr.changed_files ?? 0} 文件）`
+      : '';
+    const bodyMd = cleanMarkdownForChannelPost(pr.body, 4000);
+    const parentMd = [
+      `> 仓库：**${repo}** · 作者：**@${actor}** · 分支：\`${head} → ${base}\`${statLine}`,
+      '',
+      bodyMd || '（未填写 PR 说明）',
+      '',
+      url ? `[在 GitHub 查看原 PR](${url})` : '',
+    ].filter(s => s !== null).join('\n');
+
+    if (action === 'opened') {
+      return {
+        mode: 'post',
+        board: 'pr',
+        threadKey,
+        title: `[${repoShort}] PR #${num}${pr.draft ? ' [Draft]' : ''}：${title}`.slice(0, 80),
+        markdown: parentMd,
+        url,
+      };
+    }
+    const merged = action === 'closed' && Boolean(pr.merged);
+    const verb = merged ? '合并了' : (action === 'closed' ? '关闭了' : (action === 'ready_for_review' ? '将 PR 标记为可评审' : '重新打开了'));
+    return {
+      mode: 'comment',
+      board: 'pr',
+      threadKey,
+      commentText: `@${actor} ${verb} PR #${num}${statLine.replace(/`/g, '')}。`,
+      url,
+      linkLabel: '查看 GitHub PR',
+      parentPost: {
+        title: `[${repoShort}] PR #${num}：${title}`.slice(0, 80),
+        markdown: parentMd,
+      },
+    };
+  }
+
+  if (type === 'issue_comment') {
+    if (action !== 'created' || isBotSender(payload)) return null;
+    const issue = payload.issue ?? {};
+    const comment = payload.comment ?? {};
+    const isPr = Boolean(issue.pull_request);
+    const num = issue.number ?? '';
+    const parentTitle = clean(issue.title, 120, true) || '(无标题)';
+    const parentUrl = String(issue.html_url || '');
+    const commentUrl = String(comment.html_url || parentUrl);
+    const threadKey = `${repo.toLowerCase()}:${isPr ? 'pr' : 'issue'}:${num}`;
+    const excerpt = blocksToPlainExcerpt(parseMarkdownBlocks(comment.body, 10).blocks, 500);
+    if (!excerpt && !(cardSpec?.imageCount > 0)) return null;
+    return {
+      mode: 'comment',
+      board: isPr ? 'pr' : 'issue',
+      threadKey,
+      commentText: `@${actor} ${isPr ? '评论了 PR' : '回复了 Issue'}：\n${excerpt || '[附带图片，见上方卡片与原链接]'}`,
+      url: commentUrl,
+      linkLabel: '查看 GitHub 回复',
+      parentPost: {
+        title: `[${repoShort}] ${isPr ? 'PR' : 'Issue'} #${num}：${parentTitle}`.slice(0, 80),
+        markdown: `> 仓库：**${repo}** · 历史讨论同步归档\n\n${parentUrl ? `[在 GitHub 查看原帖](${parentUrl})` : ''}`,
+      },
+    };
+  }
+
+  if (type === 'pull_request_review') {
+    if (action !== 'submitted' || isBotSender(payload)) return null;
+    const pr = payload.pull_request ?? {};
+    const review = payload.review ?? {};
+    const state = String(review.state || '').toLowerCase();
+    const hasBody = Boolean(String(review.body || '').trim());
+    if (state === 'commented' && !hasBody) return null;
+    if (!['approved', 'changes_requested', 'commented'].includes(state)) return null;
+    const num = pr.number ?? '';
+    const parentTitle = clean(pr.title, 120, true) || '(无标题)';
+    const parentUrl = String(pr.html_url || '');
+    const reviewUrl = String(review.html_url || parentUrl);
+    const threadKey = `${repo.toLowerCase()}:pr:${num}`;
+    const verb = { approved: '批准了合并', changes_requested: '请求修改', commented: '提交了评审意见' }[state];
+    const excerpt = blocksToPlainExcerpt(parseMarkdownBlocks(review.body, 10).blocks, 500);
+    return {
+      mode: 'comment',
+      board: 'pr',
+      threadKey,
+      commentText: `@${actor} ${verb}${excerpt ? `：\n${excerpt}` : '。'}`,
+      url: reviewUrl,
+      linkLabel: '查看 GitHub 评审',
+      parentPost: {
+        title: `[${repoShort}] PR #${num}：${parentTitle}`.slice(0, 80),
+        markdown: `> 仓库：**${repo}** · 历史 PR 同步归档\n\n${parentUrl ? `[在 GitHub 查看原 PR](${parentUrl})` : ''}`,
+      },
+    };
+  }
+
+  if (type === 'pull_request_review_comment') {
+    if (action !== 'created' || isBotSender(payload)) return null;
+    const pr = payload.pull_request ?? {};
+    const comment = payload.comment ?? {};
+    const num = pr.number ?? '';
+    const parentTitle = clean(pr.title, 120, true) || '(无标题)';
+    const parentUrl = String(pr.html_url || '');
+    const commentUrl = String(comment.html_url || parentUrl);
+    const threadKey = `${repo.toLowerCase()}:pr:${num}`;
+    const filePath = clean(comment.path, 100, true);
+    const lineNo = comment.line || comment.original_line || null;
+    const fileRef = filePath ? (lineNo ? `${filePath}:L${lineNo}` : filePath) : '代码变更';
+    const excerpt = blocksToPlainExcerpt(parseMarkdownBlocks(comment.body, 8).blocks, 450);
+    if (!excerpt && !(cardSpec?.imageCount > 0)) return null;
+    return {
+      mode: 'comment',
+      board: 'pr',
+      threadKey,
+      commentText: `@${actor} 在 ${fileRef} 添加代码批注：\n${excerpt || '[详见上图与 GitHub 原文]'}`,
+      url: commentUrl,
+      linkLabel: '查看代码批注',
+      parentPost: {
+        title: `[${repoShort}] PR #${num}：${parentTitle}`.slice(0, 80),
+        markdown: `> 仓库：**${repo}** · 历史 PR 同步归档\n\n${parentUrl ? `[在 GitHub 查看原 PR](${parentUrl})` : ''}`,
+      },
+    };
+  }
+
+  if (type === 'push') {
+    const rawRef = String(payload.ref ?? '');
+    if (rawRef.startsWith('refs/tags/')) return null;
+    const branch = clean(rawRef.replace(/^refs\/heads\//, ''), 50, true) || 'main';
+    const commits = Array.isArray(payload.commits) ? payload.commits : [];
+    const deleted = Boolean(payload.deleted);
+    const created = Boolean(payload.created);
+    if (!deleted && !created && !commits.length) return null;
+    const url = String(payload.compare || payload.repository?.html_url || '');
+    const lines = commits.slice(0, 10).map(c => `- \`${String(c.id || '').slice(0, 7)}\` ${clean(String(c.message || '').split('\n')[0], 140, true)}`);
+    if (commits.length > 10) lines.push(`- 另有 ${commits.length - 10} 条提交`);
+    return {
+      mode: 'post',
+      board: 'build',
+      threadKey: '',
+      title: deleted
+        ? `[${repoShort}] 删除分支 ${branch}`.slice(0, 80)
+        : `[${repoShort}] Push ${branch}（${commits.length || 1} 条动态）`.slice(0, 80),
+      markdown: [
+        `> 仓库：**${repo}** · 推送者：**@${actor}** · 分支：\`${branch}\``,
+        '',
+        lines.length ? lines.join('\n') : (deleted ? `分支 \`${branch}\` 已删除。` : `新建分支 \`${branch}\`。`),
+        '',
+        url ? `[在 GitHub 查看变更对比](${url})` : '',
+      ].filter(s => s !== null).join('\n'),
+      url,
+    };
+  }
+
+  if (type === 'workflow_run') {
+    if (action !== 'completed') return null;
+    const run = payload.workflow_run ?? {};
+    const resultLabel = { failure: '失败', timed_out: '超时', action_required: '待审批', startup_failure: '启动失败' }[run.conclusion];
+    if (!resultLabel) return null;
+    const wfName = clean(run.name || 'Workflow', 80, true);
+    const branch = clean(run.head_branch || 'main', 40, true);
+    const url = String(run.html_url || '');
+    return {
+      mode: 'post',
+      board: 'build',
+      threadKey: '',
+      title: `[${repoShort}] CI ${resultLabel}：${wfName} #${run.run_number ?? ''}`.slice(0, 80),
+      markdown: [
+        `> 仓库：**${repo}** · 分支：\`${branch}\` · 触发者：**@${actor}** · 结果：**${resultLabel}**`,
+        '',
+        run.head_commit?.message ? `关联提交：\`${String(run.head_sha || '').slice(0, 7)}\` ${clean(String(run.head_commit.message).split('\n')[0], 140, true)}` : '',
+        '',
+        url ? `[在 GitHub 查看运行日志](${url})` : '',
+      ].filter(Boolean).join('\n\n'),
+      url,
+    };
+  }
+
+  if (type === 'release') {
+    if (action !== 'published' || payload.release?.draft) return null;
+    const rel = payload.release ?? {};
+    const tag = clean(rel.tag_name || '新版本', 40, true);
+    const url = String(rel.html_url || '');
+    const bodyMd = cleanMarkdownForChannelPost(rel.body, 5000);
+    return {
+      mode: 'post',
+      board: 'build',
+      threadKey: '',
+      title: `[${repoShort}] 版本发布 ${tag}`.slice(0, 80),
+      markdown: [
+        `> 仓库：**${repo}** · 发布者：**@${actor}** · 版本：**${tag}**`,
+        '',
+        bodyMd || '新版本已发布。',
+        '',
+        url ? `[在 GitHub 查看 Release](${url})` : '',
+      ].filter(s => s !== null).join('\n'),
+      url,
+    };
+  }
+
+  return null;
+}

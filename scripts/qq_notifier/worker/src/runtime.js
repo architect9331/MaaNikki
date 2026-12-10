@@ -21,7 +21,12 @@ import {
   syncRedeemCodes,
 } from './feeds.js';
 import { findReleaseCardAsset, formatEvent, formatReleaseParts, sanitizeUrls, splitAnnouncement } from './format.js';
-import { buildGitHubCardNotification } from './github_cards.js';
+import {
+  attachChannelLinkToParts,
+  buildChannelSyncPayload,
+  buildGitHubCardNotification,
+  shouldNotifyQqGroup,
+} from './github_cards.js';
 import { getProjectAssistantConfig } from './knowledge.js';
 import {
   getDefaultProject,
@@ -272,6 +277,34 @@ async function renderOrFetchGitHubCard(env, ctx, cardId, inlineSpec = null) {
     else await putPromise;
   }
   return response;
+}
+
+async function syncToQqChannel(env, deliveryId, syncPayload, cardSpec) {
+  const url = String(env.CHANNEL_SYNC_URL || '').trim();
+  const token = String(env.CARD_RENDERER_TOKEN || '').trim();
+  const fallbackShare = String(env.CHANNEL_SHARE_URL || 'https://pd.qq.com/s/0nekribfam').trim();
+  if (!url || !token || !syncPayload) return { ok: false, shareUrl: fallbackShare };
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({ deliveryId, sync: syncPayload, cardSpec }),
+      signal: AbortSignal.timeout(18000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) {
+      console.warn(JSON.stringify({ event: 'qq_channel_sync_failed', status: res.status, error: String(data?.error || '').slice(0, 160) }));
+      return { ok: false, shareUrl: String(data?.shareUrl || fallbackShare) };
+    }
+    console.log(JSON.stringify({ event: 'qq_channel_synced', action: data.action || 'ok', ms: data.ms ?? null }));
+    return { ok: true, shareUrl: String(data.shareUrl || fallbackShare) };
+  } catch (error) {
+    console.warn(JSON.stringify({ event: 'qq_channel_sync_error', error: String(error?.message || error).slice(0, 140) }));
+    return { ok: false, shareUrl: fallbackShare };
+  }
 }
 
 async function handleReleaseCardProxy(request, env, ctx, projectId, tag) {
@@ -528,6 +561,7 @@ async function githubWebhook(request, env, ctx) {
   let cardJob = null;
   const publicOrigin = new URL(request.url).origin;
   const canRenderCard = Boolean(env.CARD_RENDERER_TOKEN);
+  const hasChannelSync = Boolean(env.CHANNEL_SYNC_URL && env.CARD_RENDERER_TOKEN && project.id === 'maapetit');
 
   if (type === 'release') {
     if (!Number.isSafeInteger(payload.release?.id) || payload.release.id <= 0) return new Response('Invalid release ID', { status: 400 });
@@ -546,7 +580,24 @@ async function githubWebhook(request, env, ctx) {
       }
     }
     if (!parts || !parts.length) return Response.json({ ok: true });
-  } else if (canRenderCard) {
+    const channelSync = hasChannelSync ? buildChannelSyncPayload('release', payload, env, project, cardJob?.spec || null) : null;
+    if (cardJob) {
+      await saveGitHubCardSpec(env, cardJob.cardId, cardJob.spec);
+    }
+    await enqueue(env, key, type, parts, null, null, [], project.id, devOnly);
+    ctx.waitUntil((async () => {
+      if (channelSync) {
+        await syncToQqChannel(env, key, channelSync, cardJob?.spec || null).catch(() => {});
+      }
+      if (cardJob) {
+        await renderOrFetchGitHubCard(env, ctx, cardJob.cardId, cardJob.spec).catch(() => {});
+      }
+      await dispatch(env);
+    })());
+    return Response.json({ ok: true });
+  }
+
+  if (canRenderCard) {
     const cardId = await makeCardId(key);
     const card = buildGitHubCardNotification(type, payload, env, project, publicOrigin, cardId);
     if (!card) return Response.json({ ok: true });
@@ -557,6 +608,32 @@ async function githubWebhook(request, env, ctx) {
     const message = formatEvent(type, payload, env, project);
     if (!message) return Response.json({ ok: true });
     parts = [message];
+  }
+
+  const channelSync = hasChannelSync ? buildChannelSyncPayload(type, payload, env, project, cardJob?.spec || null) : null;
+  const notifyGroup = shouldNotifyQqGroup(type, payload, project, hasChannelSync);
+  if (!notifyGroup && !channelSync) return Response.json({ ok: true });
+
+  if (channelSync && !notifyGroup) {
+    ctx.waitUntil(syncToQqChannel(env, key, channelSync, cardJob?.spec || null).catch(() => {}));
+    return Response.json({ ok: true });
+  }
+
+  if (channelSync && notifyGroup) {
+    if (cardJob) {
+      await saveGitHubCardSpec(env, cardJob.cardId, cardJob.spec);
+    }
+    ctx.waitUntil((async () => {
+      const syncRes = await syncToQqChannel(env, key, channelSync, cardJob?.spec || null);
+      const label = type === 'workflow_run' ? '频道动态' : '频道讨论';
+      const linkedParts = attachChannelLinkToParts(parts, syncRes.shareUrl, label);
+      await enqueue(env, key, type, linkedParts, null, null, [], project.id, devOnly);
+      if (cardJob) {
+        await renderOrFetchGitHubCard(env, ctx, cardJob.cardId, cardJob.spec).catch(() => {});
+      }
+      await dispatch(env);
+    })());
+    return Response.json({ ok: true });
   }
 
   if (cardJob) {
