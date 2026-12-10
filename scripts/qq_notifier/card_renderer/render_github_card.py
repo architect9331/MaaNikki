@@ -195,7 +195,7 @@ def is_beijing_night(now_bj: datetime | None = None) -> bool:
 
 
 def resolve_theme(spec: dict[str, Any]) -> str:
-    explicit = str(spec.get("theme") or os.environ.get("CARD_THEME", "auto")).strip().lower()
+    explicit = str(spec.get("theme") or os.environ.get("CARD_THEME", "dark")).strip().lower()
     if explicit in ("dark", "light"):
         return explicit
     return "dark" if is_beijing_night() else "light"
