@@ -25,7 +25,7 @@
 
 依赖版本见 `worker/package-lock.json`，配置字段见 `worker/cloudflare.config.ts`。QQ 凭据、GitHub Webhook Secret、绑定码、管理令牌及 LLM 接口配置通过 Worker Secrets 配置。
 
-将机器人加入目标 QQ 群（MaaNikki 群 **654174255** / MaaPetit 用户 1 群 **1131051992**、用户 2 群 **1139251633**、开发群 **1136899996**），在机器人资料中开启主动消息，然后在群内发送：
+将机器人加入目标 QQ 群（MaaNikki 群 **654174255** / MaaPetit 用户 1 群 **1131051992**、用户 2 群 **1139251633**、用户 3 群 **1129074063**、开发群 **1136899996**），在机器人资料中开启主动消息，然后在群内发送：
 
 ```text
 @机器人 绑定GitHub 绑定码                # 默认绑定 maanikki（含活动/兑换码与 AI 群助手）

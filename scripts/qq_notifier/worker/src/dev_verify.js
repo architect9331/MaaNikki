@@ -353,7 +353,7 @@ export async function handleDevGroupMemberJoin(env, { qqAccessToken }, groupId, 
     `验证链接：${verifyUrl}`,
     `专属验证码：${code}（1 小时内有效，超时未通过将自动移出，请核对是发给你的这条消息）`,
     '',
-    '※ 仅申请 GitHub 公开资料只读权限；日常使用问题请移步用户 1 群（1131051992，优先加入）或 2 群（1139251633）。',
+    '※ 仅申请 GitHub 公开资料只读权限；日常使用问题请移步用户 1 群（1131051992）/ 2 群（1139251633）/ 3 群（1129074063）。',
   ];
   const plainPrompt = [plainGreeting, ...commonBody].join('\n');
   const mdPrompt = [`${mentionTag} 欢迎加入 MaaPetit 开发群！`, ...commonBody].join('\n');
@@ -724,7 +724,7 @@ function renderPage({ title, badge, badgeTone = 'info', heading, bodyHtml, statu
     <span class="badge">${escapeHtml(badge)}</span>
     <h1>${escapeHtml(heading)}</h1>
     ${bodyHtml}
-    <div class="footer">MaaPetit 开发群（1136899996） · 日常使用交流请进用户 1 群 1131051992 / 2 群 1139251633</div>
+    <div class="footer">MaaPetit 开发群（1136899996） · 日常使用交流请进用户 1 群 1131051992 / 2 群 1139251633 / 3 群 1129074063</div>
   </main>
 </body>
 </html>`;
@@ -977,7 +977,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
             <strong>未通过原因：</strong>
             <p style="margin:6px 0 0;">${escapeHtml(evalResult.summary)}</p>
           </div>
-          <p>如果你主要想咨询软件用法、反馈使用问题或日常闲聊，欢迎直接加入 <strong>用户 QQ 群：1131051992（1 群）/ 1139251633（2 群）</strong>。</p>
+          <p>如果你主要想咨询软件用法、反馈使用问题或日常闲聊，欢迎直接加入 <strong>用户 QQ 群：1131051992（1 群）/ 1139251633（2 群）/ 1129074063（3 群）</strong>。</p>
           <p class="muted">如果你是真实开发者（例如代码都在私有库/公司内网），请尽快在入群 1 小时内将验证码 <span class="code-pill">${escapeHtml(verifyCode)}</span> 与你的 GitHub 账号发给群主人工解禁（超时未通过将自动移出）；若刚刚公开了仓库，也可以点击下方按钮立即重试。</p>
           <a class="btn" href="/dev-verify?code=${escapeHtml(verifyCode)}">重新检查</a>
         `,
