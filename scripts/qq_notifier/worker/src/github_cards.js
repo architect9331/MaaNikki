@@ -1,4 +1,4 @@
-import { clean, findReleaseCardAsset } from './format.js';
+import { clean, findReleaseCardAsset, shouldIgnorePushEvent } from './format.js';
 
 function formatBeijingTime(isoValue) {
   const ts = isoValue ? Date.parse(isoValue) : Date.now();
@@ -80,7 +80,16 @@ export function parseMarkdownBlocks(rawBody, maxBlocks = 14) {
     if (!quoteBuf.length) return;
     const text = cleanInlineMarkdown(quoteBuf.join(' '));
     quoteBuf = [];
-    if (text) pushBlock({ type: 'quote', text: text.slice(0, 320) });
+    if (!text) return;
+    // Merge adjacent quote blocks (e.g. multi-paragraph GitHub Quote Reply) so long quotes never starve the actual reply.
+    const prev = blocks[blocks.length - 1];
+    if (prev && prev.type === 'quote') {
+      if (prev.text.length < 220) {
+        prev.text = `${prev.text} ${text}`.slice(0, 220);
+      }
+      return;
+    }
+    pushBlock({ type: 'quote', text: text.slice(0, 220) });
   };
 
   for (const rawLine of lines) {
@@ -204,9 +213,12 @@ function extractLabels(rawLabels) {
 }
 
 function blocksToPlainExcerpt(blocks, maxChars = 220) {
+  const list = Array.isArray(blocks) ? blocks : [];
+  const nonQuotes = list.filter(b => b?.type !== 'quote' && String(b?.text || '').trim());
+  const source = nonQuotes.length ? nonQuotes : list;
   const parts = [];
   let len = 0;
-  for (const b of blocks || []) {
+  for (const b of source) {
     const t = String(b?.text || '').trim();
     if (!t) continue;
     const piece = b.type === 'bullet' || b.type === 'checkbox' ? `• ${t}` : t;
@@ -539,15 +551,12 @@ export function buildGitHubCardNotification(type, payload, env, project, publicO
     };
   }
 
-  // ---- 6. Push (commits / branch create / delete)
+  // ---- 6. Push (default branch commits only; ignore branch lifecycle & PR merge duplicates)
   if (type === 'push') {
+    if (shouldIgnorePushEvent(payload)) return null;
     const rawRef = String(payload.ref ?? '');
-    if (rawRef.startsWith('refs/tags/')) return null; // tags are announced via release
     const branch = clean(rawRef.replace(/^refs\/heads\//, ''), 60, true) || 'main';
     const rawCommits = Array.isArray(payload.commits) ? payload.commits : [];
-    const deleted = Boolean(payload.deleted);
-    const created = Boolean(payload.created);
-    if (!deleted && !created && !rawCommits.length) return null;
 
     const url = String(payload.compare || payload.repository?.html_url || '');
     const addedSet = new Set();
@@ -564,21 +573,17 @@ export function buildGitHubCardNotification(type, payload, env, project, publicO
       author: clean(c.author?.username || c.author?.name || '', 30, true),
     }));
     const forcedTag = payload.forced ? '（强推）' : '';
-    const title = deleted
-      ? `删除分支 ${branch}`
-      : (rawCommits.length
-        ? `推送 ${rawCommits.length} 条提交到 ${branch}${forcedTag}`
-        : `新建分支 ${branch}`);
+    const title = `推送 ${rawCommits.length} 条提交到 ${branch}${forcedTag}`;
     const spec = {
       kind: 'push',
       project: appName,
       repo,
       brand,
-      badge: deleted ? '删除分支' : (created && !rawCommits.length ? '新建分支' : `Push · ${branch}`),
-      tone: deleted ? 'red' : (created && !rawCommits.length ? 'green' : 'blue'),
+      badge: `Push · ${branch}`,
+      tone: 'blue',
       timestamp: formatBeijingTime(payload.head_commit?.timestamp),
       title,
-      actionLabel: `@${actor} ${deleted ? '删除了分支' : '推送了代码'}`,
+      actionLabel: `@${actor} 推送了代码`,
       branch: { head: branch },
       commits,
       extraCommits: Math.max(0, rawCommits.length - commits.length),

@@ -638,6 +638,10 @@ def _render_card_pass(spec: dict[str, Any], draw: ImageDraw.ImageDraw | None) ->
     used_lines = 0
     max_body_lines = int(spec.get("maxBodyLines") or 20)
     was_truncated = bool(spec.get("truncated"))
+    has_non_quote_blocks = any(
+        isinstance(b, dict) and str(b.get("type") or "paragraph") != "quote" and sanitize_text(b.get("text") or "").strip()
+        for b in blocks
+    )
 
     for blk in blocks:
         if used_lines >= max_body_lines:
@@ -667,10 +671,9 @@ def _render_card_pass(spec: dict[str, Any], draw: ImageDraw.ImageDraw | None) ->
                 y += 6
             if trunc:
                 was_truncated = True
-                break
 
         elif btype == "bullet":
-            lines, trunc = wrap_text(btext, f_body, CONTENT_W - 26, max_lines=min(4, remain))
+            lines, trunc = wrap_text(btext, f_body, CONTENT_W - 26, max_lines=min(6, remain))
             if lines:
                 if draw is not None:
                     draw.ellipse([x0 + 5, y + 11, x0 + 13, y + 19], fill=tone["bar"])
@@ -682,11 +685,10 @@ def _render_card_pass(spec: dict[str, Any], draw: ImageDraw.ImageDraw | None) ->
                 y += 4
             if trunc:
                 was_truncated = True
-                break
 
         elif btype == "checkbox":
             checked = bool(blk.get("checked"))
-            lines, trunc = wrap_text(btext, f_body, CONTENT_W - 32, max_lines=min(3, remain))
+            lines, trunc = wrap_text(btext, f_body, CONTENT_W - 32, max_lines=min(4, remain))
             if lines:
                 if draw is not None:
                     bx, by = x0 + 2, y + 5
@@ -703,10 +705,11 @@ def _render_card_pass(spec: dict[str, Any], draw: ImageDraw.ImageDraw | None) ->
                 y += 4
             if trunc:
                 was_truncated = True
-                break
 
         elif btype == "quote":
-            lines, trunc = wrap_text(btext, f_quote, CONTENT_W - 28, max_lines=min(4, remain))
+            # Keep quoted context compact (2 lines) when actual reply content follows, and never abort subsequent blocks.
+            quote_cap = 2 if has_non_quote_blocks else 4
+            lines, trunc = wrap_text(btext, f_quote, CONTENT_W - 28, max_lines=min(quote_cap, remain))
             if lines:
                 q_h = len(lines) * 31 + 14
                 if draw is not None:
@@ -717,11 +720,10 @@ def _render_card_pass(spec: dict[str, Any], draw: ImageDraw.ImageDraw | None) ->
                     if draw is not None:
                         _draw_text_y(draw, x0 + 18, qy, line, f_quote, INK_MUTED)
                     qy += 31
-                y += q_h + 10
+                y += q_h + 12
                 used_lines += len(lines)
-            if trunc:
+            if trunc and not has_non_quote_blocks:
                 was_truncated = True
-                break
 
         elif btype == "code":
             raw_lines = [sanitize_text(l).rstrip() for l in str(blk.get("text") or "").splitlines()]
@@ -741,7 +743,7 @@ def _render_card_pass(spec: dict[str, Any], draw: ImageDraw.ImageDraw | None) ->
                 used_lines += len(raw_lines)
 
         else:  # paragraph
-            lines, trunc = wrap_text(btext, f_body, CONTENT_W, max_lines=min(6, remain))
+            lines, trunc = wrap_text(btext, f_body, CONTENT_W, max_lines=min(10, remain))
             if lines:
                 for line in lines:
                     if draw is not None:
@@ -751,7 +753,6 @@ def _render_card_pass(spec: dict[str, Any], draw: ImageDraw.ImageDraw | None) ->
                 y += 8
             if trunc:
                 was_truncated = True
-                break
 
     # ---- 8. Commit List (for Push / Workflow head commit)
     if commits:
