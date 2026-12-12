@@ -373,7 +373,7 @@ class Gameplay:
 
     def dig(self):
         def steps():
-            if not self.ui.find_menu_entry(node="MaaNikki_Dig_Open"):
+            if not self.ui.find_menu_entry(node="MaaNikki_Dig_Open", scroll=True):
                 self.rt.log("未找到美鸭梨挖掘入口。")
                 return False
             if not self.rt.hit("MaaNikki_Dig_Gather"):
@@ -515,7 +515,7 @@ class Gameplay:
             pass
 
     def lookbook(self):
-        if not self.ui.find_menu_entry(node="MaaNikki_Xinghai_OpenLookbook"):
+        if not self.ui.find_menu_entry(node="MaaNikki_Xinghai_OpenLookbook", scroll=True):
             return False
         if not self.rt.click_template("MaaNikki_Xinghai_SelectPhoto"):
             self.rt.log("未能打开图册照片详情，本项停止。")

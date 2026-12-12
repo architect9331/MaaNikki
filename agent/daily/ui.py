@@ -1628,9 +1628,9 @@ class GameUI:
             if page == f"MaaNikki_{kind}_PageReady":
                 return self.realm(kind.lower())
         if page == "MaaNikki_Xinghai_LookbookReady":
-            return self.find_menu_entry(node="MaaNikki_Xinghai_OpenLookbook")
+            return self.find_menu_entry(node="MaaNikki_Xinghai_OpenLookbook", scroll=True)
         if page == "MaaNikki_Crown_PageReady":
-            return self.find_menu_entry(node="MaaNikki_Crown_Open")
+            return self.find_menu_entry(node="MaaNikki_Crown_Open", scroll=True)
         if page == "MaaNikki_CompendiumReady":
             return self.find_menu_entry(node="MaaNikki_Compendium_Entrance", scroll=True)
         if page == "MaaNikki_Compendium_ClothesReady":

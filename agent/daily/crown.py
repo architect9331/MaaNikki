@@ -416,7 +416,7 @@ class Crown(Runtime):
         raise RuntimeError(f"累计向前移动 {walked:.2f} 秒后仍未找到挑战对话按钮")
 
     def open_crown(self):
-        if not self.ui.find_menu_entry(node="MaaNikki_Crown_Open"):
+        if not self.ui.find_menu_entry(node="MaaNikki_Crown_Open", scroll=True):
             return False
         if self.hit("MaaNikki_Crown_ModeReady"):
             self.log("已进入奇迹之冠玩法选择页，正在选择搭配赛。", detail=True)
@@ -427,7 +427,7 @@ class Crown(Runtime):
                     lambda: self.click_template("MaaNikki_Crown_MatchOpen", attempts=1,
                                                 wait_seconds=0, verify=False),
                     "MaaNikki_Crown_MatchReady", source="MaaNikki_Crown_ModeReady",
-                    recover=lambda: self.ui.find_menu_entry(node="MaaNikki_Crown_Open"),
+                    recover=lambda: self.ui.find_menu_entry(node="MaaNikki_Crown_Open", scroll=True),
                     seconds=10)
         return self.hit("MaaNikki_Crown_MatchReady")
 
