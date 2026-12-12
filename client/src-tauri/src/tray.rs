@@ -66,8 +66,11 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 "quit" => {
-                    // 真正退出应用
-                    app.exit(0);
+                    // 真正退出应用（切出事件回调，避免同步销毁窗口触发 tao 事件循环重入）
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        app_handle.exit(0);
+                    });
                 }
                 _ => {}
             }
@@ -96,22 +99,28 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 显示主窗口
+/// 显示主窗口（异步切出事件回调，避免 Windows 下同步调用 ShowWindow/SetFocus 触发 tao 事件循环重入）
 fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    });
 }
 
 /// 处理窗口关闭请求，返回 true 表示应该阻止关闭（最小化到托盘）
 pub fn handle_close_requested(app: &AppHandle) -> bool {
     if get_minimize_to_tray() {
-        // 最小化到托盘而不是关闭
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-        }
+        // 异步隐藏窗口，避免在 CloseRequested 回调内同步调用 ShowWindow 触发 tao 事件循环重入崩溃
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.hide();
+            }
+        });
         true // 阻止关闭
     } else {
         false // 允许关闭
