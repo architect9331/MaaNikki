@@ -1,13 +1,21 @@
 //! Optional screenshot storage, independent of Sentry's attachment transport.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::{redirect::Policy, Url};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::task_diagnostics::ImageBundle;
+
+/// Serialize screenshot bundle uploads so 4–5 MiB payloads do not split residential
+/// uplink bandwidth and time out together; queued workers wait cancellably below.
+const MAX_CONCURRENT_UPLOADS: usize = 1;
+const SLOT_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+const SLOT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 static ACTIVE_UPLOADS: AtomicUsize = AtomicUsize::new(0);
 
@@ -16,6 +24,28 @@ struct UploadSlot;
 impl Drop for UploadSlot {
     fn drop(&mut self) {
         ACTIVE_UPLOADS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn acquire_upload_slot(allowed: &impl Fn() -> bool) -> Result<UploadSlot, String> {
+    let deadline = Instant::now() + SLOT_WAIT_TIMEOUT;
+    loop {
+        if !allowed() {
+            return Err("diagnostic upload cancelled".into());
+        }
+        if ACTIVE_UPLOADS
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                (count < MAX_CONCURRENT_UPLOADS).then_some(count + 1)
+            })
+            .is_ok()
+        {
+            return Ok(UploadSlot);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("diagnostic upload concurrency limit reached".to_string());
+        }
+        std::thread::sleep(remaining.min(SLOT_POLL_INTERVAL));
     }
 }
 
@@ -45,12 +75,6 @@ pub(super) fn upload(
     if !allowed() {
         return Err("diagnostic upload cancelled".into());
     }
-    ACTIVE_UPLOADS
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-            (count < 2).then_some(count + 1)
-        })
-        .map_err(|_| "diagnostic upload concurrency limit reached".to_string())?;
-    let _slot = UploadSlot;
     let endpoint = Url::parse(endpoint).map_err(|_| "invalid screenshot endpoint".to_string())?;
     if endpoint.scheme() != "https"
         || endpoint.host_str().is_none()
@@ -62,6 +86,7 @@ pub(super) fn upload(
     {
         return Err("screenshot endpoint must be an HTTPS upload URL".into());
     }
+    let _slot = acquire_upload_slot(&allowed)?;
     let bytes = bundle.buffer.len() as u64;
     let sha256 = format!("{:x}", Sha256::digest(&bundle.buffer));
     let data = std::mem::take(&mut bundle.buffer);
@@ -72,8 +97,8 @@ pub(super) fn upload(
     let receipt = runtime.block_on(async {
         let client = reqwest::Client::builder()
             .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|_| "diagnostic HTTP client unavailable".to_string())?;
         for attempt in 0..2 {
