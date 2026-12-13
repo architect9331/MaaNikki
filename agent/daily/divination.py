@@ -1,4 +1,4 @@
-"""Windows daily task for 真真占卜. Coordinates are in the framework's 720p frame."""
+"""Daily task for 真真占卜. Coordinates are in the framework's 720p frame."""
 from __future__ import annotations
 
 import math
