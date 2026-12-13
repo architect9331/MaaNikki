@@ -98,6 +98,10 @@ def crystal(gray):
     return find(gray, "ball", (452, 488, 369, 134))
 
 
+def skill_prompt(gray):
+    return find(gray, "skill", (340, 38, 594, 65))
+
+
 def result_action(gray):
     count = remaining(gray)
     if count is None:
@@ -269,12 +273,55 @@ class Divination:
                 self.interact()
         raise NavigationError("希比娅未开启占卜，请检查今日剩余次数和教学进度")
 
+    def wait_board_or_result(self, last, move, *, board_stable=2):
+        self.stage = "稳定的新牌面或结算页"
+        deadline = time.monotonic() + 14
+        prev, hits = None, 0
+        while time.monotonic() < deadline:
+            self.capture()
+            outcome = result_action(self.gray)
+            if outcome:
+                value, needed = outcome, 2
+            else:
+                board = read_board(self.image, self.gray)
+                value = board if board and (last is None or board.follows(last, move)) else None
+                needed = board_stable
+            hits = hits + 1 if value and value == prev else int(bool(value))
+            if hits >= needed:
+                return value
+            prev = value
+            self.pause(.18)
+        raise NavigationError("超时，未能确认稳定的新牌面或结算页")
+
+    def cast_skill_target(self, move):
+        """Confirm skill target-selection exits after clicking, retrying if swallowed."""
+        for attempt in range(1, 4):
+            self.click(CENTERS[move.index])
+            deadline = time.monotonic() + 1.2
+            while time.monotonic() < deadline:
+                self.capture()
+                if not skill_prompt(self.gray):
+                    return
+                self.pause(.18)
+            if attempt < 3:
+                self.rt.log(
+                    f"真真占卜：灵技目标选择未生效，重试点击第 {move.index//6+1} 行第 {move.index%6+1} 列（第 {attempt+1}/3 次）。",
+                    detail=True,
+                )
+                # Re-verify the banner is still open immediately before retrying so a
+                # delayed cast can never turn into an unintended ordinary card tap.
+                self.capture()
+                if not skill_prompt(self.gray):
+                    return
+        raise NavigationError("灵技目标点击未生效，仍停留在目标选择界面")
+
     def play(self):
         self.wait("水晶球或棋盘", lambda g: crystal(g) or on_board(g), 12)
         if crystal(self.gray):
             self.click((640, 348))
             self.wait("真真占卜棋盘", on_board, 12)
         last = move = None
+        last_footprints = 0
         for step in range(1, 41):
             # Moving off the grid removes the game's yellow preview and tooltips.
             self.fresh()
@@ -282,16 +329,11 @@ class Divination:
                 raise NavigationError("未能移开指针")
             self.pause(.28)
 
-            def state(g):
-                outcome = result_action(g)
-                if outcome:
-                    return outcome
-                board = read_board(self.image, g)
-                if board and (last is None or board.follows(last, move)):
-                    return board
-                return None
-
-            state_now = self.wait("稳定的新牌面或结算页", state, 14, stable=2)
+            # Footprint draws resolve after the refill with a brief gap between
+            # cascades and counter ticks; require a longer unchanged window then.
+            state_now = self.wait_board_or_result(
+                last, move, board_stable=5 if last_footprints else 2,
+            )
             if isinstance(state_now, tuple):
                 return state_now
             board = state_now
@@ -300,8 +342,10 @@ class Divination:
                 self.log("已解锁线索，继续获取占卜馈赠。")
             if move.skill:
                 self.click(SKILLS[move.skill])
-                self.wait("灵技目标选择", lambda g: find(g, "skill", (340, 38, 594, 65)))
-            self.click(CENTERS[move.index])
+                self.wait("灵技目标选择", skill_prompt, stable=2)
+                self.cast_skill_target(move)
+            else:
+                self.click(CENTERS[move.index])
             reward = board.rewards(move)
             phase = "收集馈赠" if board.unlocked else "解读好运牌"
             if board.progress:
@@ -312,6 +356,7 @@ class Divination:
                         f"启示 {reward.insight_delta:+d}。",
                         detail=True)
             last = board
+            last_footprints = reward.footprints
             self.pause(1.05 + 1.25 * reward.footprints)
         raise NavigationError("单局操作达到上限")
 
