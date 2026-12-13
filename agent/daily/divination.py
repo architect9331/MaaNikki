@@ -28,6 +28,13 @@ WALK = Route("divination", STREET.id, (
 TENT = Point(177, 106.5)
 # The prompt follows the NPC on screen. Side-on approaches put it near x=320.
 TALK_ROI = (140, 150, 1000, 390)
+# Full right column of the 西西亚 Whim Calendar page: 真真占卜 sits in row 1
+# (y≈251) when no other card precedes it, or lower rows (y≈436+) otherwise.
+CALENDAR_CARD_ROI = (645, 95, 540, 550)
+# South-west quadrant around the centered 真真占卜 pin: covers both zoomed-out
+# (≈577, 432) and zoomed-in (≈525, 488 or closer) map views without reaching
+# the eastern spire (x≈722) or western island spires (x<200).
+SPIRE_ROI = (430, 371, 205, 155)
 MAIN = "MaaNikki_MainDetected"
 ENTRY = "MaaNikki_Divination"
 PARK = (953, 97)
@@ -83,6 +90,11 @@ def detail(gray):
     if find(gray, "destination", (93, 489, 235, 96)):
         return find(gray, "teleport", (932, 602, 295, 113))
     return None
+
+
+def spire_on_map(gray):
+    return (find(gray, "map", (94, 490, 205, 90))
+            and find(gray, "spire", SPIRE_ROI, .77))
 
 
 def destination(gray):
@@ -146,13 +158,27 @@ class Divination:
         if not self.rt.pause(seconds):
             raise TaskStopped("真真占卜已停止")
 
-    def wait(self, label, detect, seconds=8, *, stable=1):
+    def _dismiss_tutorial(self):
+        ui = getattr(self.rt, "ui", None)
+        dismiss = getattr(ui, "dismiss_tutorial", None)
+        if not callable(dismiss):
+            return False
+        result = dismiss()
+        if result is False:
+            raise NavigationError("功能教程未能关闭")
+        return result is True
+
+    def wait(self, label, detect, seconds=8, *, stable=1, allow_tutorial=False):
         self.stage = label
         deadline = time.monotonic() + seconds
         last, hits = None, 0
         while time.monotonic() < deadline:
             self.capture()
             value = detect(self.gray)
+            if not value and allow_tutorial and self._dismiss_tutorial():
+                deadline = time.monotonic() + seconds
+                last, hits = None, 0
+                continue
             hits = hits + 1 if value and value == last else int(bool(value))
             if hits >= stable:
                 return value
@@ -175,6 +201,28 @@ class Divination:
         if not self.rt.key("interact", .45):
             raise NavigationError("交互按键失败")
 
+    def select_spire(self, spire):
+        """Click the nearby spire and retry if the map transition swallows the click."""
+        for attempt in range(1, 4):
+            self.click(spire)
+            try:
+                return self.wait("露珀之家", destination, 3.5)
+            except NavigationError:
+                if attempt == 3:
+                    raise
+                self.capture()
+                found = destination(self.gray)
+                if found:
+                    return found
+                next_spire = spire_on_map(self.gray)
+                if not next_spire:
+                    raise
+                spire = next_spire
+                self.rt.log(
+                    f"真真占卜：流转之柱点击未生效，重试选中露珀之家（第 {attempt+1}/3 次）。",
+                    detail=True,
+                )
+
     def travel(self, locator, inputs):
         self.stage = "打开奇想日历"
         self.log("前往露珀之家。")
@@ -183,13 +231,10 @@ class Divination:
         self.wait("奇想日历", lambda _: self.rt.hit("MaaNikki_CalendarReady", image=self.image))
         self.click((94, 273))
         card = self.wait("西西亚的真真占卜入口",
-                         lambda g: find(g, "calendar", (645, 285, 540, 303)))
+                         lambda g: find(g, "calendar", CALENDAR_CARD_ROI))
         self.click(card)
-        spire = self.wait("占卜店附近的流转之柱", lambda g:
-                          find(g, "map", (94, 490, 205, 90))
-                          and find(g, "spire", (490, 371, 145, 150), .77), 16, stable=2)
-        self.click(spire)
-        selected = self.wait("露珀之家", destination)
+        spire = self.wait("占卜店附近的流转之柱", spire_on_map, 16, stable=3)
+        selected = self.select_spire(spire)
         if selected[0] == "list":
             self.click(selected[1])
         target = self.wait("露珀之家传送按钮", detail, stable=2)
@@ -262,7 +307,7 @@ class Divination:
         self.approach(locator)
         chosen = False
         for _ in range(12):
-            self.wait("希比娅对话或水晶球", lambda g: crystal(g) or dialogue(g))
+            self.wait("希比娅对话或水晶球", lambda g: crystal(g) or dialogue(g), allow_tutorial=True)
             if crystal(self.gray):
                 return
             start = find(self.gray, "start", (825, 337, 391, 133))
@@ -338,11 +383,38 @@ class Divination:
                     return
         raise NavigationError("灵技目标点击未生效，仍停留在目标选择界面")
 
+    def _enter_board(self):
+        """Enter the board from the crystal ball screen, dismissing first-time tutorials."""
+        self.stage = "水晶球或棋盘"
+        deadline = time.monotonic() + 18
+        crystal_clicks = 0
+        last_crystal_click = -float("inf")
+        while time.monotonic() < deadline:
+            self.capture()
+            if on_board(self.gray):
+                return
+            if crystal(self.gray):
+                now = time.monotonic()
+                if now - last_crystal_click >= 2.5:
+                    if crystal_clicks >= 3:
+                        raise NavigationError("多次点击水晶球后仍未进入占卜棋盘")
+                    self.stage = "真真占卜棋盘"
+                    self.click((640, 348))
+                    crystal_clicks += 1
+                    last_crystal_click = now
+                    self.pause(.4)
+                    continue
+            elif self._dismiss_tutorial():
+                # A first-time illustrated guide leaves the crystal ball behind
+                # it; allow an immediate click once the overlay closes.
+                deadline = time.monotonic() + 18
+                last_crystal_click = -float("inf")
+                continue
+            self.pause(.18)
+        raise NavigationError("超时，未能确认" + self.stage)
+
     def play(self):
-        self.wait("水晶球或棋盘", lambda g: crystal(g) or on_board(g), 12)
-        if crystal(self.gray):
-            self.click((640, 348))
-            self.wait("真真占卜棋盘", on_board, 12)
+        self._enter_board()
         last = move = None
         last_footprints = 0
         for step in range(1, 41):
