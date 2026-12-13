@@ -11,7 +11,9 @@ from navigation.models import MapSpec, NavigationError, Point, Route
 from navigation.vision import Locator
 from task_control import TaskStopped, task_time as time
 from vision import prepared_template
-from .divination_board import CENTERS, SKILLS, find, match, on_board, read_board, remaining
+from .divination_board import (
+    CENTERS, SKILLS, find, match, on_board, read_board, read_counters, remaining,
+)
 from .settings import ROOT
 
 # The atlas covers only the street from the spire to the tent. Its pixels
@@ -120,8 +122,16 @@ class Divination:
     def log(self, text):
         self.rt.log("真真占卜：" + text)
 
-    def capture(self):
-        image = self.rt.capture()
+    def _window_input_active(self):
+        active = getattr(self.rt, "_active_inputs", None)
+        use_window = getattr(self.rt, "_use_window_input", None)
+        return bool(callable(active) and callable(use_window) and use_window(active()) is True)
+
+    def capture(self, *, parked=False):
+        if parked and self._window_input_active() and hasattr(self.rt, "capture_parked"):
+            image = self.rt.capture_parked(PARK, settle_s=.12)
+        else:
+            image = self.rt.capture()
         if self.rt.stopped:
             raise TaskStopped("真真占卜已停止")
         if image is None:
@@ -129,7 +139,8 @@ class Divination:
         self.image = image
         self.gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         self.generation = self.rt.observation_generation()
-        self.focus = self.rt._focus_generation
+        seamless = getattr(self.rt, "_seamless_background", None)
+        self.focus = None if (callable(seamless) and seamless() is True) else self.rt._focus_generation
 
     def pause(self, seconds):
         if not self.rt.pause(seconds):
@@ -277,8 +288,10 @@ class Divination:
         self.stage = "稳定的新牌面或结算页"
         deadline = time.monotonic() + 14
         prev, hits = None, 0
+        use_parked = False
+        last_repark = 0.0
         while time.monotonic() < deadline:
-            self.capture()
+            self.capture(parked=use_parked)
             outcome = result_action(self.gray)
             if outcome:
                 value, needed = outcome, 2
@@ -286,6 +299,16 @@ class Divination:
                 board = read_board(self.image, self.gray)
                 value = board if board and (last is None or board.follows(last, move)) else None
                 needed = board_stable
+                if (board is None and on_board(self.gray)
+                        and read_counters(self.image[:, :, 2], self.gray) is not None):
+                    # Board HUD is settled but a tile failed color matching (e.g. a
+                    # yellow hover preview when the user's cursor rests over the grid).
+                    if self._window_input_active():
+                        use_parked = True
+                    elif time.monotonic() - last_repark >= .6:
+                        last_repark = time.monotonic()
+                        self.fresh()
+                        self.rt.action("TouchMove", target=list(PARK), focus_generation=self.focus)
             hits = hits + 1 if value and value == prev else int(bool(value))
             if hits >= needed:
                 return value
