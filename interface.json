@@ -115,6 +115,7 @@
     "tasks/WeeklyHomeShop.json",
     "tasks/MonthlyPass.json",
     "tasks/Mailbox.json",
+    "tasks/Divination.json",
     "tasks/RedeemCodes.json",
     "tasks/WeeklyFreeGifts.json",
     "tasks/MonthlyCrystalExchange.json",

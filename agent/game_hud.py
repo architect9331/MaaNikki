@@ -67,6 +67,7 @@ NODE_PREFIX_LABELS = (
     ("MaaNikki_MonthlyCrystal", "每月五抽兑换"),
     ("MaaNikki_Monthly", "奇迹之旅"),
     ("MaaNikki_Mailbox", "邮箱领取"),
+    ("MaaNikki_Divination", "真真占卜"),
     ("MaaNikki_RedeemCodes", "兑换码领取"),
     ("MaaNikki_Redeem", "兑换码领取"),
     ("MaaNikki_WeeklyFreeGifts", "每周免费礼包"),
