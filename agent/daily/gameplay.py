@@ -17,6 +17,8 @@ class Gameplay:
     # Minimum energy for one challenge, not the selected batch's total cost.
     MIN_ENERGY = {"jihua": 10, "bless": 40, "monster": 40, "weekly": 60, "fearless": 20}
     PARADISE_CLAIM_LIMIT = 5
+    # The dig queue shows 0/4 until its data loads after the page frame.
+    DIG_QUEUE_SETTLE_SECONDS = 5
     REALM_LEVEL_ROI = [145, 90, 410, 600]
     # Region accordion headers ("心愿原野" / "伊赞之土") have no left icon and sit at x=90..255.
     REALM_HEADER_ROI = [65, 85, 440, 605]
@@ -376,12 +378,21 @@ class Gameplay:
             if not self.ui.find_menu_entry(node="MaaNikki_Dig_Open", scroll=True):
                 self.rt.log("未找到美鸭梨挖掘入口。")
                 return False
-            if not self.rt.hit("MaaNikki_Dig_Gather"):
+            # The queue reads 0/4 until the dig data loads after the page frame
+            # appears; keep re-reading before treating it as empty.
+            deadline = time.monotonic() + self.DIG_QUEUE_SETTLE_SECONDS
+            while True:
+                gather = self.rt.hit("MaaNikki_Dig_Gather")
+                if gather:
+                    break
                 raw = self.ui.text(self.ui.roi("AreaDigingNumText"))
                 count = re.search(r"(\d+)\s*[/／]", raw)
                 if count is None:
                     count = self.read_dig_queue_count()
                 active = bool(count and int(count.group(1)) > 0)
+                if active or time.monotonic() >= deadline or not self.rt.pause(0.5):
+                    break
+            if not gather:
                 if not active and not self.rt.stopped:
                     self.rt.diagnostic(
                         "dig",
