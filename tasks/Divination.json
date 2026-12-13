@@ -1,0 +1,13 @@
+{
+  "task": [
+    {
+      "name": "divination",
+      "label": "真真占卜",
+      "entry": "MaaNikki_Divination",
+      "group": ["daily"],
+      "controller": ["nikki_windows"],
+      "default_check": false,
+      "description": "仅支持 Windows 简体中文。需先完成教学并解锁「露珀之家」流转之柱。自动前往希比娅处占卜，消耗当日占卜次数和局内启示。每次最多三局，取得线索后继续收集馈赠，不自动寻宝。"
+    }
+  ]
+}

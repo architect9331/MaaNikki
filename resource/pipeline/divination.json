@@ -1,0 +1,10 @@
+{
+  "MaaNikki_Divination": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.gameplay",
+    "custom_action_param": {"kind": "divination"},
+    "post_delay": 0,
+    "next": []
+  }
+}

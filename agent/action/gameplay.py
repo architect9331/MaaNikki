@@ -42,6 +42,9 @@ class GameplayAction(CustomAction):
             options = parse_custom_param(argv.custom_action_param)
             kind = options["kind"]
             game = Gameplay(runtime)
+            if kind == "divination":
+                from daily.divination import Divination
+                return Divination(runtime).run()
             if kind == "weekly_shop":
                 from daily.shop import WeeklyShop
                 return WeeklyShop(runtime).run()

@@ -84,6 +84,8 @@
 | `agent/game_view.py` | 游戏截图统一采用 1280×720 基准；尺寸校验供日常、祝福闪光、自定义识别和导航共用，启动器截图不经过此入口。 |
 | `agent/diagnostics.py` | 共用失败现场、近期识别记录和截图保存；完整画面只遮 UID，局部截图在遮罩后按显式 ROI 裁切。 |
 | `agent/daily/ui.py` | 页面入口、局部特征确认、等待和页面恢复。页面跳转通过现有 `enter_page` 等入口。 |
+| `agent/daily/divination.py` | 真真占卜的传送、摊位交互、单步操作与结算。局部地图 `resource/navigation/divination.png` 只覆盖露珀之家到摊位的路段，不能用于大地图重定位。 |
+| `agent/daily/divination_board.py` | 识别 6×6 牌面与计数，分别计算普通连锁和灵技范围。每次操作后重新确认牌面及计数。离线回归可运行 `python -B scripts/test_divination.py`。 |
 | `agent/client_config.py` | 解析当前控制器，优先使用提交任务时的 `PI_CONTROLLER`，缺省时读取保存的实例；统一判断前台输入能力。 |
 | `agent/daily/settings.py` | 任务设置及控制器能力的业务入口，不重新解释控制器格式。 |
 | `agent/navigation/controller.py` | 前台输入、焦点暂停和按键释放。任务不得绕过输入所有权自行维护另一套按键状态。 |
