@@ -703,6 +703,61 @@ async function getRecentProjectUpdates(env, project = null) {
   }
 }
 
+const NON_IMAGE_EXT_RE = /\.(?:zip|rar|7z|tar|gz|bz2|xz|log|txt|md|csv|json|xml|pdf|docx?|xlsx?|pptx?|mp4|mov|mkv|avi|webm|mp3|wav|ogg|m4a|amr|silk|exe|msi|dll|apk|ipa|patch)$/i;
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)(?:\?|$)/i;
+const PURE_FACE_RE = /^(?:\[表情\]|\s)+$/;
+const FILE_PLACEHOLDER_RE = /^(?:\[文件(?:\/非文本消息|:[^\]]+)?\]|\s)+$/;
+const HISTORY_IMAGE_REF_RE = /(?:看看上面|帮[他她]看|帮看|楼上|上面(?:那张|的)?图|上面的?(?:截图|报错|问题)|这张图|图里|截图里|看图|这个界面|这个页面)/;
+
+function normalizeMediaUrl(rawUrl) {
+  let u = String(rawUrl ?? '').trim();
+  if (!u) return '';
+  if (u.startsWith('//')) return `https:${u}`;
+  if (!/^https?:\/\//i.test(u)) return `https://${u.replace(/^\/+/, '')}`;
+  return u;
+}
+
+function formatAttachmentFileLabel(att) {
+  const name = String(att?.filename ?? att?.file_name ?? att?.name ?? '').trim();
+  if (name) return `[文件: ${name.slice(0, 80)}]`;
+  return '[文件]';
+}
+
+function isNonImageAttachment(att) {
+  const filename = String(att?.filename ?? att?.file_name ?? att?.name ?? '').trim();
+  const ct = String(att?.content_type ?? '').trim().toLowerCase();
+  if (ct === 'file' || ct.startsWith('application/') || ct.startsWith('text/') || ct.startsWith('video/') || ct.startsWith('audio/')) {
+    return true;
+  }
+  if (filename && NON_IMAGE_EXT_RE.test(filename)) return true;
+  return false;
+}
+
+function isImageAttachment(att, rawUrl) {
+  if (!rawUrl || isNonImageAttachment(att)) return false;
+  const filename = String(att?.filename ?? att?.file_name ?? att?.name ?? '').trim();
+  const ct = String(att?.content_type ?? '').trim().toLowerCase();
+  return ct.startsWith('image/')
+    || (filename && IMAGE_EXT_RE.test(filename))
+    || IMAGE_EXT_RE.test(rawUrl)
+    || rawUrl.includes('multimedia.nt.qq.com.cn');
+}
+
+function formatBjTime(epochSec) {
+  const sec = Number(epochSec || 0);
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const d = new Date((sec + 8 * 3600) * 1000);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function formatRelativeAge(ageSec) {
+  const s = Math.max(1, Math.floor(Number(ageSec || 0)));
+  if (s < 60) return `${s} 秒前`;
+  return `${Math.max(1, Math.round(s / 60))} 分钟前`;
+}
+
 function extractMessageInfo(event, isExplicitAt, strictAtMention = false) {
   const raw = String(event.content ?? '').replace(/<faceType=[^>]+>/g, '[表情]');
   const hasBotAtTag = /<@!?(?:\d+|7165D8ED90FF2AE58C3E181A57B5CF42)>/i.test(raw);
@@ -714,6 +769,7 @@ function extractMessageInfo(event, isExplicitAt, strictAtMention = false) {
       || cleanText.match(/^(?:Arc9332|MaaNikki|机器人|小助手)(?:[，,：:\s]+|$)/i));
   if (prefixMatch) cleanText = cleanText.slice(prefixMatch[0].length).replace(/^[“"'「『\s]+|[”"'」』\s]+$/g, '').trim();
   const mentioned = Boolean(isExplicitAt || hasBotAtTag || prefixMatch);
+  const isPureFace = Boolean(cleanText && PURE_FACE_RE.test(cleanText));
   const senderId = String(event.author?.member_openid ?? event.author?.id ?? 'unknown');
   const rawName = String(event.author?.username ?? event.author?.nick ?? '').trim();
   const senderName = rawName || `群友${senderId.slice(-4)}`;
@@ -724,24 +780,101 @@ function extractMessageInfo(event, isExplicitAt, strictAtMention = false) {
     if (typeof item === 'string' && item.startsWith('msg_idx=')) msgIdx = item.slice(8);
     else if (typeof item === 'string' && item.startsWith('ref_msg_idx=')) refMsgIdx = item.slice(12);
   }
+
   const imageUrls = [];
-  if (Array.isArray(event.attachments)) {
-    for (const att of event.attachments) {
-      let u = String(att?.url ?? '').trim();
-      if (!u) continue;
-      const ct = String(att?.content_type ?? '').toLowerCase();
-      if (ct.startsWith('image/') || /\.(?:png|jpe?g|webp|gif)(?:\?|$)/i.test(u) || u.includes('multimedia.nt.qq.com.cn')) {
-        if (u.startsWith('//')) u = `https:${u}`;
-        else if (!u.startsWith('http')) u = `https://${u.replace(/^\/+/, '')}`;
-        imageUrls.push(u);
+  const seenImgUrls = new Set();
+  const fileLabels = [];
+  const seenFileLabels = new Set();
+  const inlineQuoteParts = [];
+
+  const collectAttachments = (atts, targetFiles, collectImages) => {
+    if (!Array.isArray(atts)) return;
+    for (const att of atts) {
+      if (!att || typeof att !== 'object') continue;
+      const rawUrl = String(att.url ?? '').trim();
+      if (collectImages && !isPureFace && isImageAttachment(att, rawUrl)) {
+        const u = normalizeMediaUrl(rawUrl);
+        if (u && !seenImgUrls.has(u)) {
+          seenImgUrls.add(u);
+          imageUrls.push(u);
+        }
+        continue;
+      }
+      if (!isPureFace) {
+        const filename = String(att.filename ?? att.file_name ?? att.name ?? '').trim();
+        const ct = String(att.content_type ?? '').trim().toLowerCase();
+        if (isNonImageAttachment(att) || filename || (ct && !ct.startsWith('image/'))) {
+          const label = formatAttachmentFileLabel(att);
+          if (!targetFiles.includes(label)) targetFiles.push(label);
+        }
       }
     }
-  }
-  return { cleanText, mentioned, hasOtherAtTag, senderId, senderName, msgIdx, refMsgIdx, imageUrls };
+  };
+
+  const pushOwnFiles = (files) => {
+    for (const label of files) {
+      if (!seenFileLabels.has(label)) {
+        seenFileLabels.add(label);
+        fileLabels.push(label);
+      }
+    }
+  };
+
+  const ownFilesTmp = [];
+  collectAttachments(event.attachments, ownFilesTmp, true);
+  pushOwnFiles(ownFilesTmp);
+
+  const inspectQuoteNode = (node) => {
+    if (!node || typeof node !== 'object') return;
+    const text = String(node.content ?? '').replace(/<faceType=[^>]+>/g, '[表情]').replace(/<@!?[0-9A-Za-z_]+>/g, '').trim();
+    if (text && !inlineQuoteParts.includes(text.slice(0, 160))) inlineQuoteParts.push(text.slice(0, 160));
+    const qFiles = [];
+    collectAttachments(node.attachments, qFiles, false);
+    const directName = String(node.filename ?? node.file_name ?? '').trim();
+    if (directName) {
+      const lbl = `[文件: ${directName.slice(0, 80)}]`;
+      if (!qFiles.includes(lbl)) qFiles.push(lbl);
+    }
+    for (const f of qFiles) {
+      if (!inlineQuoteParts.includes(f)) inlineQuoteParts.push(f);
+    }
+  };
+
+  if (event.reply && typeof event.reply === 'object') inspectQuoteNode(event.reply);
+
+  const walkElements = (elements, depth = 0) => {
+    if (!Array.isArray(elements) || depth > 3) return;
+    for (const elem of elements) {
+      if (!elem || typeof elem !== 'object') continue;
+      const msgType = elem.message_type !== undefined && elem.message_type !== null ? Number(elem.message_type) : null;
+      if (msgType === 103) {
+        inspectQuoteNode(elem);
+        continue;
+      }
+      const elemFiles = [];
+      collectAttachments(elem.attachments, elemFiles, true);
+      const directName = String(elem.filename ?? elem.file_name ?? '').trim();
+      if (!isPureFace && directName) {
+        const lbl = `[文件: ${directName.slice(0, 80)}]`;
+        if (!elemFiles.includes(lbl)) elemFiles.push(lbl);
+      }
+      pushOwnFiles(elemFiles);
+      if (Array.isArray(elem.msg_elements)) walkElements(elem.msg_elements, depth + 1);
+    }
+  };
+  walkElements(event.msg_elements, 0);
+
+  const inlineQuoteText = inlineQuoteParts.join(' ').trim().slice(0, 200);
+  return { cleanText, mentioned, hasOtherAtTag, senderId, senderName, msgIdx, refMsgIdx, imageUrls, fileLabels, inlineQuoteText };
 }
 
-async function traceQuoteChain(env, group, startRefIdx, maxDepth = 5) {
-  if (!startRefIdx) return { directQuoteText: '', quoteChainText: '', quoteImageUrls: [] };
+async function traceQuoteChain(env, group, startRefIdx, maxDepth = 5, inlineQuoteText = '') {
+  if (!startRefIdx) {
+    if (inlineQuoteText) {
+      return { directQuoteText: inlineQuoteText.slice(0, 160), quoteChainText: inlineQuoteText.slice(0, 260), quoteImages: [] };
+    }
+    return { directQuoteText: '', quoteChainText: '', quoteImages: [] };
+  }
   const visited = new Set();
   const nodes = [];
   let legacyRoot = '';
@@ -752,16 +885,23 @@ async function traceQuoteChain(env, group, startRefIdx, maxDepth = 5) {
       'SELECT msg_idx, ref_msg_idx, sender_name, content, quote_text, image_urls FROM group_messages WHERE group_id=? AND msg_idx=? ORDER BY id DESC LIMIT 1',
     ).bind(group, currentIdx).first().catch(() => null);
     if (!row) break;
+    const rawContent = String(row.content || '').trim();
+    const isSticker = Boolean(rawContent && PURE_FACE_RE.test(rawContent));
     let imgs = [];
-    if (row.image_urls) {
+    if (row.image_urls && !isSticker) {
       try {
         const parsed = JSON.parse(row.image_urls);
         if (Array.isArray(parsed)) imgs = parsed.filter(u => typeof u === 'string' && u);
       } catch {}
     }
+    let displayContent = rawContent.slice(0, 200);
+    if (!displayContent) {
+      if (depth === 0 && inlineQuoteText) displayContent = inlineQuoteText.slice(0, 200);
+      else displayContent = imgs.length ? '[图片]' : '[文件/非文本消息]';
+    }
     nodes.push({
       who: row.sender_name || '群友',
-      content: String(row.content || '').slice(0, 200),
+      content: displayContent,
       imgs,
     });
     if (row.ref_msg_idx) {
@@ -771,16 +911,21 @@ async function traceQuoteChain(env, group, startRefIdx, maxDepth = 5) {
       break;
     }
   }
-  if (!nodes.length) return { directQuoteText: '', quoteChainText: '', quoteImageUrls: [] };
+  if (!nodes.length) {
+    if (inlineQuoteText) {
+      return { directQuoteText: inlineQuoteText.slice(0, 160), quoteChainText: inlineQuoteText.slice(0, 260), quoteImages: [] };
+    }
+    return { directQuoteText: '', quoteChainText: '', quoteImages: [] };
+  }
 
   const directQuoteText = `${nodes[0].who}: ${nodes[0].content.slice(0, 160)}`;
-  const quoteImageUrls = [];
+  const quoteImages = [];
   const seenImgs = new Set();
   for (const node of nodes) {
     for (const u of node.imgs) {
-      if (!seenImgs.has(u) && quoteImageUrls.length < 2) {
+      if (!seenImgs.has(u) && quoteImages.length < 2) {
         seenImgs.add(u);
-        quoteImageUrls.push(u);
+        quoteImages.push({ url: u, who: node.who, content: node.content.slice(0, 80) });
       }
     }
   }
@@ -795,12 +940,15 @@ async function traceQuoteChain(env, group, startRefIdx, maxDepth = 5) {
     lines.push(`${prefix}${n.who}: ${n.content}${imgTag}`);
   }
   const quoteChainText = lines.length > 1 ? `\n${lines.join('\n')}` : directQuoteText;
-  return { directQuoteText, quoteChainText, quoteImageUrls };
+  return { directQuoteText, quoteChainText, quoteImages };
 }
 
 async function recordGroupMessage(env, group, msgId, info, isBot = 0) {
   const now = seconds();
-  const traced = await traceQuoteChain(env, group, info.refMsgIdx, 5);
+  const traced = await traceQuoteChain(env, group, info.refMsgIdx, 5, info.inlineQuoteText || '');
+  const fileSuffix = Array.isArray(info.fileLabels) && info.fileLabels.length ? info.fileLabels.join(' ') : '';
+  const storedContent = [info.cleanText, fileSuffix].filter(Boolean).join(' ').trim()
+    || (info.imageUrls?.length ? '[图片]' : '[文件/非文本消息]');
   await env.DB.prepare(`INSERT INTO group_messages(group_id,msg_id,msg_idx,ref_msg_idx,sender_id,sender_name,role,is_bot,mentioned,content,quote_text,image_urls,created)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
     group,
@@ -812,12 +960,12 @@ async function recordGroupMessage(env, group, msgId, info, isBot = 0) {
     isBot ? 'assistant' : 'user',
     isBot ? 1 : 0,
     info.mentioned ? 1 : 0,
-    info.cleanText || (info.imageUrls?.length ? '[图片]' : ''),
+    storedContent,
     traced.directQuoteText || null,
     info.imageUrls?.length ? JSON.stringify(info.imageUrls) : null,
     now,
   ).run().catch(() => {});
-  return { quoteText: traced.quoteChainText, quoteImageUrls: traced.quoteImageUrls };
+  return { quoteText: traced.quoteChainText, quoteImages: traced.quoteImages };
 }
 
 function clampContextLimit(value, fallback = DEFAULT_CONTEXT_LIMIT) {
@@ -887,7 +1035,8 @@ function canConsiderAutonomous(text, imageUrls, state, senderId, hasOtherAtTag =
   const t = String(text ?? '').trim();
   if (!t && (!imageUrls || !imageUrls.length)) return false;
   if (t.startsWith('/')) return false;
-  if (/^(?:哈哈+|666+|牛逼|收到|好的|好滴|谢谢|多谢|嗯+|哦+|草+|卧槽|\?+|？+|!+|！+|\.+|。+|\[表情\]|\s)+$/i.test(t)) return false;
+  if (FILE_PLACEHOLDER_RE.test(t) && (!imageUrls || !imageUrls.length)) return false;
+  if (/^(?:哈哈+|666+|牛逼|收到|好的|好滴|好嘞|谢谢|多谢了?|感谢|原来如此|明白了?|懂了|了解了?|这样啊|确实|好耶|赞|行|可以|ok|嗯+|哦+|草+|卧槽|\?+|？+|!+|！+|\.+|。+|\[表情\]|\s)+$/i.test(t)) return false;
   const now = seconds();
   if (state.muted_until > now) return false;
   if (state.last_reply_sender === senderId && now - (state.last_reply_at || 0) <= 90) return true;
@@ -923,19 +1072,25 @@ function cleanAssistantReply(raw, maxLen = 450) {
 async function fetchGroupHistory(env, group, limit, sinceSec = 0) {
   const safeLimit = clampContextLimit(limit, DEFAULT_CONTEXT_LIMIT);
   const query = sinceSec > 0
-    ? env.DB.prepare('SELECT sender_name,is_bot,content,quote_text,image_urls,created FROM group_messages WHERE group_id=? AND created>=? ORDER BY created DESC LIMIT ?')
+    ? env.DB.prepare('SELECT id,sender_id,sender_name,is_bot,content,quote_text,image_urls,created FROM group_messages WHERE group_id=? AND created>=? ORDER BY created DESC LIMIT ?')
       .bind(group, sinceSec, safeLimit + 1)
-    : env.DB.prepare('SELECT sender_name,is_bot,content,quote_text,image_urls,created FROM group_messages WHERE group_id=? ORDER BY created DESC LIMIT ?')
+    : env.DB.prepare('SELECT id,sender_id,sender_name,is_bot,content,quote_text,image_urls,created FROM group_messages WHERE group_id=? ORDER BY created DESC LIMIT ?')
       .bind(group, safeLimit + 1);
   const rows = await query.all().catch(() => ({ results: [] }));
   const rawResults = rows.results || [];
   const hasMore = rawResults.length > safeLimit;
   const history = rawResults.slice(0, safeLimit).reverse();
   const formatted = history.map(r => {
+    const ts = formatBjTime(r.created);
+    const tsPrefix = ts ? `[${ts}] ` : '';
     const who = r.is_bot ? '[机器人]' : `[${r.sender_name || '群友'}]`;
     const q = r.quote_text ? ` (引用 ${r.quote_text})` : '';
-    const img = r.image_urls ? ' [含图片]' : '';
-    return `${who}${q}: ${r.content || ''}${img}`;
+    const rawContent = String(r.content || '').trim();
+    const isSticker = Boolean(rawContent && PURE_FACE_RE.test(rawContent));
+    const hasRealImg = Boolean(r.image_urls && !isSticker);
+    const body = rawContent || (hasRealImg ? '[图片]' : '[文件/非文本消息]');
+    const img = hasRealImg && body !== '[图片]' ? ' [含图片]' : '';
+    return `${tsPrefix}${who}${q}: ${body}${img}`;
   });
   const trimmedLines = [];
   let totalChars = 0;
@@ -985,7 +1140,11 @@ async function callAssistantLLM(env, group, info, quoteInfo, mode, project = nul
   const activeProject = project || getDefaultProject(env);
   const { knowledgePrompt } = getProjectAssistantConfig(activeProject.id);
   const quoteText = typeof quoteInfo === 'string' ? quoteInfo : (quoteInfo?.quoteText || '');
-  const quoteImageUrls = typeof quoteInfo === 'string' ? [] : (quoteInfo?.quoteImageUrls || []);
+  const quoteImages = typeof quoteInfo === 'string'
+    ? []
+    : (Array.isArray(quoteInfo?.quoteImages)
+      ? quoteInfo.quoteImages
+      : (quoteInfo?.quoteImageUrls || []).map(url => ({ url, who: '被引用消息', content: '' })));
   const apiKey = String(env.LLM_API_KEY || '').trim();
   const endpoints = String(env.LLM_API_BASE || '').split(',')
     .map(s => s.trim())
@@ -1003,54 +1162,106 @@ async function callAssistantLLM(env, group, info, quoteInfo, mode, project = nul
 
   const recentUpdates = await getRecentProjectUpdates(env, activeProject);
   const model = env.LLM_MODEL || 'gpt-6.1-sol';
+  const capabilityReminder = '\n重要边界：你是群内自动答疑机器人，无法下载、解压或读取任何日志压缩包（.zip）/群文件，也无法按编号查询 GitHub Issue；严禁让用户“把日志重发/附到这条消息”“提供群文件名”或“提供 Issue 编号”，也不要冒充开发者说“收到故障时间/方便对应排查”。若用户上传/引用了日志文件找你看，直接简短说明你无法读取日志文件，发在群里等群主/开发者查看即可（若上下文中开发者已回复如“在修”，直接告知开发者已跟进）。只依据已明确标注来源的附图作答，切勿把其他人的旧截图当成当前用户的附图。';
 
   const buildAndRun = async (limit, sinceSec, label, allowExpand) => {
     const { history, contextLines, hasMore } = await fetchGroupHistory(env, group, limit, sinceSec);
+    const now = seconds();
     const seenUrls = new Set();
-    const candidateUrls = [];
-    for (const u of [...(info.imageUrls || []), ...quoteImageUrls]) {
-      if (u && !seenUrls.has(u) && candidateUrls.length < 2) {
-        seenUrls.add(u);
-        candidateUrls.push(u);
-      }
+    const candidateImages = [];
+    const addCandidate = (url, sourceLabel) => {
+      if (!url || seenUrls.has(url) || candidateImages.length >= 2) return;
+      seenUrls.add(url);
+      candidateImages.push({ url, sourceLabel });
+    };
+
+    for (const u of info.imageUrls || []) {
+      addCandidate(u, `当前触发消息直接附带的图片（发送者：${info.senderName}）`);
     }
-    if (candidateUrls.length < 2) {
-      for (let i = history.length - 1; i >= 0 && candidateUrls.length < 2; i--) {
-        if (history[i].image_urls) {
+    for (const qImg of quoteImages) {
+      addCandidate(qImg.url, `当前消息所引用消息中的图片（发送者：${qImg.who || '群友'}）`);
+    }
+
+    // Only backfill historical images when current message & quoted chain have no images AND
+    // either the user explicitly refers to earlier images/messages, or the same sender sent a
+    // screenshot shortly before without quoting a different message.
+    if (candidateImages.length === 0) {
+      const userRefsHistoryImage = (!info.cleanText && !quoteText && mode === 'explicit')
+        || HISTORY_IMAGE_REF_RE.test(info.cleanText || '');
+      if (userRefsHistoryImage) {
+        for (let i = history.length - 1; i >= 0 && candidateImages.length < 2; i--) {
+          const row = history[i];
+          if (row.is_bot || !row.image_urls) continue;
+          const rowContent = String(row.content || '').trim();
+          if (rowContent && PURE_FACE_RE.test(rowContent)) continue;
+          const age = now - Number(row.created || 0);
+          if (age > 300) continue;
           try {
-            for (const u of JSON.parse(history[i].image_urls)) {
-              if (u && !seenUrls.has(u) && candidateUrls.length < 2) {
-                seenUrls.add(u);
-                candidateUrls.push(u);
-              }
+            for (const u of JSON.parse(row.image_urls)) {
+              addCandidate(u, `群聊近期历史图片（发送者：${row.sender_name || '群友'}，${formatRelativeAge(age)}，非本条消息直接附带；请先核对是否与当前提问有关，无关请忽略）`);
+            }
+          } catch {}
+        }
+      } else if (!info.refMsgIdx) {
+        for (let i = history.length - 1; i >= 0 && candidateImages.length < 2; i--) {
+          const row = history[i];
+          if (row.is_bot || !row.image_urls || row.sender_id !== info.senderId) continue;
+          const rowContent = String(row.content || '').trim();
+          if (rowContent && PURE_FACE_RE.test(rowContent)) continue;
+          const age = now - Number(row.created || 0);
+          if (age > 180) continue;
+          try {
+            for (const u of JSON.parse(row.image_urls)) {
+              addCandidate(u, `发送者 ${info.senderName} ${formatRelativeAge(age)} 发送的历史图片（非本条消息直接附带；请确认是否与当前消息相关）`);
             }
           } catch {}
         }
       }
     }
-    const dataUrls = [];
-    for (const u of candidateUrls.slice(0, 2)) {
-      const d = await fetchImageAsDataUrl(u);
-      if (d) dataUrls.push(d);
+
+    const loadedImages = [];
+    for (const item of candidateImages.slice(0, 2)) {
+      const dataUrl = await fetchImageAsDataUrl(item.url);
+      if (dataUrl) loadedImages.push({ dataUrl, sourceLabel: item.sourceLabel });
     }
 
     const canExpand = allowExpand && mode === 'explicit' && hasMore && limit < MAX_CONTEXT_LIMIT;
     const expandHint = canExpand
       ? `\n注意：当前仅附带了 ${history.length} 条群聊记录，群里还有更早的记录。如果你从用户语义判断需要看更早的聊天（如总结前面的讨论、查找更早提到的报错或建议）而当前记录不够，请只输出 [[NEED_CONTEXT:60]]（数字可填 ${Math.min(MAX_CONTEXT_LIMIT, Math.max(limit + 20, 40))}~${MAX_CONTEXT_LIMIT}）不要输出任何其他字符，系统会自动补充更早记录后让你重新作答。`
       : '';
-    const modeRule = mode === 'explicit'
-      ? `当前模式：用户主动 @ 了你（或对你的回复追问）。请结合上方群聊上下文（当前范围：${label}，共 ${contextLines.length} 条）、引用内容及附图，直接给出准确、干练的解答。如果用户说「看看上面」「帮他解答」，请针对上下文里群友遇到的问题作答。${expandHint}`
-      : '当前模式：群聊旁听自动触发（用户未 @ 你）。请严格判断：只有当该消息确实是在询问 MaaNikki 或无限暖暖活动/兑换码/自动化相关问题、求助报错、且上下文里还没有人给出准确解答时，才简短解答；如果是群友之间闲聊、开玩笑、与本工具及暖暖活动无关、已有人解答、或你拿不准，请只输出 [[QQ_SILENT]] 不要输出任何其他字符！';
+    let modeRule;
+    if (mode === 'explicit') {
+      const imgPhrase = loadedImages.length ? '及已标注来源的附图' : '';
+      modeRule = `当前模式：用户主动 @ 了你。请结合上方群聊上下文（当前范围：${label}，共 ${contextLines.length} 条）${quoteText ? '、引用内容' : ''}${imgPhrase}，直接给出准确、干练的解答。如果用户说「看看上面」「帮他解答」，请针对上下文里群友遇到的问题作答。${capabilityReminder}${expandHint}`;
+    } else if (mode === 'followup') {
+      modeRule = `当前模式：群聊旁听（该用户 90 秒内刚收到过你的回复，但本次未 @ 你）。请严格判断：只有当该消息确实是在向你追问或补充技术问题时才简短解答；如果只是感叹/致谢（如“原来如此”“看来是我没发现”）、转而与其他群友聊天、单纯上传日志给开发者、已有人解答或无需再插话，请只输出 [[QQ_SILENT]] 不要输出任何其他字符！${capabilityReminder}`;
+    } else {
+      modeRule = `当前模式：群聊旁听自动触发（用户未 @ 你）。请严格判断：只有当该消息确实是在询问 MaaNikki 或无限暖暖活动/兑换码/自动化相关问题、求助报错、且上下文里还没有人给出准确解答时，才简短解答；如果是群友之间闲聊、开玩笑、单纯上传日志给开发者、与本工具及暖暖活动无关、已有人解答、或你拿不准，请只输出 [[QQ_SILENT]] 不要输出任何其他字符！${capabilityReminder}`;
+    }
+    const fileNote = Array.isArray(info.fileLabels) && info.fileLabels.length
+      ? `附带文件：${info.fileLabels.join('、')}（机器人无法读取文件内容）`
+      : '';
+    const imageNote = loadedImages.length
+      ? `已附带图片：${loadedImages.length} 张（详见下方每张图的来源说明）`
+      : '已附带图片：无（本条消息未附带可读取的截图，请勿把历史里其他人的截图当成当前附图）';
     const userPrompt = [
       `【群聊上下文（${label}，按时间从旧到新，共 ${contextLines.length} 条）】`,
       contextLines.join('\n') || '（无历史消息）',
       '',
       `【当前触发消息】发送者：${info.senderName}`,
       quoteText ? `引用内容：${quoteText}` : '',
-      `消息内容：${info.cleanText || '（用户仅 @ 了你或发送了图片，请结合上下文与图片解答）'}`,
+      fileNote,
+      imageNote,
+      `消息内容：${info.cleanText || (fileNote ? '（用户仅发送了文件）' : (loadedImages.length ? '（用户仅发送了图片，请结合上下文与附图解答）' : '（用户仅 @ 了你，未附带文字或图片，请结合上下文解答）'))}`,
     ].filter(Boolean).join('\n');
-    const contentParts = dataUrls.length
-      ? [{ type: 'text', text: userPrompt }, ...dataUrls.map(url => ({ type: 'image_url', image_url: { url } }))]
+    const contentParts = loadedImages.length
+      ? [
+          { type: 'text', text: userPrompt },
+          ...loadedImages.flatMap((img, idx) => [
+            { type: 'text', text: `【附图 ${idx + 1} 来源】${img.sourceLabel}` },
+            { type: 'image_url', image_url: { url: img.dataUrl } },
+          ]),
+        ]
       : userPrompt;
     const systemPrompt = [knowledgePrompt, recentUpdates, modeRule].filter(Boolean).join('\n\n');
     const isLargeContext = limit >= 30 || sinceSec > 0;
@@ -1115,7 +1326,7 @@ async function sendAndRecordBotReply(env, group, messageId, text, senderId, isAu
 async function handleAssistantTurn(env, group, msgId, info, quoteText, mode, project = null) {
   const reply = await callAssistantLLM(env, group, info, quoteText, mode, project);
   if (!reply) return;
-  await sendAndRecordBotReply(env, group, msgId, reply, info.senderId, mode === 'autonomous');
+  await sendAndRecordBotReply(env, group, msgId, reply, info.senderId, mode !== 'explicit');
 }
 
 async function handleAutonomousMessage(env, group, msgId, info, quoteText, project = null) {
@@ -1135,7 +1346,7 @@ async function handleAutonomousMessage(env, group, msgId, info, quoteText, proje
   for (const r of newer.results || []) {
     if (r.is_bot || r.mentioned || r.sender_id === info.senderId) return;
   }
-  await handleAssistantTurn(env, group, msgId, info, quoteText, isFollowUp ? 'explicit' : 'autonomous', project);
+  await handleAssistantTurn(env, group, msgId, info, quoteText, isFollowUp ? 'followup' : 'autonomous', project);
 }
 
 async function setGroupMute(env, group, minutes) {
