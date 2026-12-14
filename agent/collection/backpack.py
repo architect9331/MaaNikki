@@ -547,22 +547,23 @@ def _grid_box(frame: np.ndarray) -> tuple[int, int]:
     return GRID_TOP + 6, max(GRID_TOP + 120, frame.shape[0] - GRID_BOTTOM_MARGIN - 6)
 
 
-def _detect_occupied_grid_rows(frame: np.ndarray, row_ys: list[int]) -> tuple[list[tuple[int, list[int]]], bool]:
-    """Return ([(cy, occupied_cols)], reached_list_end) without probing empty space past list tail."""
+def _detect_occupied_grid_rows(frame: np.ndarray, row_ys: list[int]) -> list[tuple[int, list[int]]]:
+    """Return [(cy, occupied_cols)] for the rendered block of occupied grid rows in this frame.
+
+    Note: an empty row below occupied rows does NOT guarantee the scrollable list has ended —
+    in 1280x5120 tall windows, the game's virtualized/masked backpack grid only renders ~38 rows
+    (down to y≈4430), leaving the remaining rows blank even when more items exist below.
+    End-of-list must therefore always be confirmed by scrolling.
+    """
     rows: list[tuple[int, list[int]]] = []
-    reached_end = False
     for cy in row_ys:
         occ_cols = [col for col in range(8) if is_cell_occupied(frame, cy, col)]
         if not occ_cols:
             if rows:
-                reached_end = True
                 break
             continue
         rows.append((cy, occ_cols))
-        if occ_cols[-1] < 7:
-            reached_end = True
-            break
-    return rows, reached_end
+    return rows
 
 
 def _same_grid(
@@ -623,7 +624,7 @@ def _scroll_to_top(rt) -> np.ndarray | None:
             return None
         grid_bottom = frame.shape[0] - GRID_BOTTOM_MARGIN
         row_ys = detect_grid_rows(frame, grid_top=GRID_TOP, grid_bottom=grid_bottom)
-        occ_rows, _ = _detect_occupied_grid_rows(frame, row_ys)
+        occ_rows = _detect_occupied_grid_rows(frame, row_ys)
         occ_anchors = [(cy, len(cols)) for cy, cols in occ_rows]
         after = _scroll_grid_and_park(rt, scroll_dy, 0.28)
         if after is None:
@@ -643,7 +644,13 @@ def _measure_scroll_delta(
         return None
     grid_bottom = before.shape[0] - GRID_BOTTOM_MARGIN
     # Anchor against the lowest occupied rows with sufficient width & vertical travel room.
-    picks = [(cy, n_cols) for cy, n_cols in reversed(anchors) if cy >= GRID_TOP + 4][:2]
+    eligible = [(cy, n_cols) for cy, n_cols in anchors if cy >= GRID_TOP + 4]
+    if len(eligible) >= 10:
+        # In tall windows, skip the lowest 2 rendered rows so bottom fade/clipping cannot
+        # distort template matching once those rows scroll into the clear area.
+        picks = list(reversed(eligible[:-2]))[:3]
+    else:
+        picks = list(reversed(eligible))[:2]
     b_gray = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
     a_gray = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
     votes: list[int] = []
@@ -749,7 +756,8 @@ def _scan_tab(
     px_per_unit: float | None = None
     at_bottom_stuck = False
 
-    for _page in range(48):
+    max_pages = 64 if is_tall else 120
+    for _page in range(max_pages):
         if rt.stopped:
             return counts, stats, deferred_slots
         row_ys = detect_grid_rows(frame, grid_top=GRID_TOP, grid_bottom=grid_bottom)
@@ -762,13 +770,14 @@ def _scan_tab(
         if first_row_y is None:
             first_row_y = row_ys[0]
 
-        occ_rows, reached_list_end = _detect_occupied_grid_rows(frame, row_ys)
+        occ_rows = _detect_occupied_grid_rows(frame, row_ys)
         if not occ_rows:
             if _page == 0 and target_slots is None:
                 stats["traversed"] = True
                 finish()
             break
         occ_anchors = [(cy, max(cols) + 1) for cy, cols in occ_rows]
+        last_occ_cy = occ_rows[-1][0]
 
         safe_min_y, safe_max_y = safe_capture_y_range(
             hwnd,
@@ -864,9 +873,12 @@ def _scan_tab(
                 if qty is not None:
                     counts[storage_key] = counts.get(storage_key, 0) + int(qty)
                     stats["items"] += 1
-                elif cy + 90 > grid_bottom - BADGE_FADE_MARGIN and not reached_list_end:
-                    # The lowest visible row sits under the list's bottom fade, which hides
-                    # the quantity badge. Re-read the row after the next scroll lifts it.
+                elif not at_bottom_stuck and (
+                    cy + 90 > grid_bottom - BADGE_FADE_MARGIN
+                    or (cy == last_occ_cy and blocked_cy is None)
+                ):
+                    # The lowest rendered row may sit under the list's bottom fade (or at the
+                    # tall-window render cutoff), hiding its badge. Re-read after scrolling up.
                     seen_slots.discard(slot_key)
                     fade_pending.add(slot_key)
                 else:
@@ -874,13 +886,9 @@ def _scan_tab(
                     rt.log(f"背包数量未读出：第 {tab} 页 屏幕 y={cy} 列 {col}，材料 {storage_key}。", detail=True)
 
         remaining_targets = (target_slots - seen_slots - deferred_slots) if target_slots is not None else set()
-        if (
-            at_bottom_stuck
-            or (reached_list_end and blocked_cy is None and not remaining_targets)
-            or (target_slots is not None and not remaining_targets)
-        ):
+        if at_bottom_stuck or (target_slots is not None and not remaining_targets):
             if target_slots is None:
-                stats["traversed"] = (at_bottom_stuck or reached_list_end) and blocked_cy is None
+                stats["traversed"] = at_bottom_stuck and blocked_cy is None
             else:
                 stats["traversed"] = not remaining_targets
             finish()
@@ -888,9 +896,9 @@ def _scan_tab(
 
         if blocked_cy is not None and is_tall:
             desired_y = max(GRID_TOP + 80, min(safe_max_y - ICON_SIZE - 48, safe_max_y // 2))
-            want_px = max(240, blocked_cy - desired_y)
+            want_px = min(2400, max(240, blocked_cy - desired_y))
             rate = px_per_unit if px_per_unit is not None else 0.45
-            step_dy = -max(360, min(4200, round(want_px / rate / 120.0) * 120))
+            step_dy = -max(360, min(6000, round(want_px / rate / 120.0) * 120))
         elif target_slots is not None and not is_tall and remaining_targets and max_visible_row >= 0:
             min_target_row = min(r for r, _ in remaining_targets)
             if min_target_row > max_visible_row + 1:
@@ -899,6 +907,10 @@ def _scan_tab(
                 step_dy = -max(960, min(2400, round(want_px / rate / 120.0) * 120))
             else:
                 step_dy = -960
+        elif is_tall and px_per_unit is not None:
+            # Advance ~2000px (~18 rows) per tall page, keeping generous overlap inside the
+            # ~38-row rendered tall viewport while avoiding overshoots on high scroll sensitivity.
+            step_dy = -max(1200, min(6000, round(2000.0 / px_per_unit / 120.0) * 120))
         else:
             step_dy = -4200 if is_tall else -960
         if sys.platform == "darwin" and not is_tall:
@@ -932,7 +944,10 @@ def _scan_tab(
                         at_bottom_stuck = True
                         moved = True
                         break
-                    stats["traversed"] = True
+                    if target_slots is None:
+                        stats["traversed"] = True
+                    else:
+                        stats["traversed"] = not remaining_targets
                     finish()
                     return counts, stats, deferred_slots
             rt.log(f"背包滚动：第 {tab} 页 dy={attempt_dy}，测得位移 {delta}，"
