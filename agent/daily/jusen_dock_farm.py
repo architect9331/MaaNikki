@@ -56,6 +56,9 @@ STEER_MAX_STEPS = 12
 MAX_CONSECUTIVE_REALM_FAILURES = 3
 MAX_REVIVE_RECOVERIES = 3
 REALM_LOAD_TIMEOUT_SECONDS = 30.0
+REALM_ENTER_LOAD_MIN_SECONDS = 2.0
+REALM_DELAYED_ENTER_WATCH_SECONDS = 15.0
+REALM_EXIT_LOAD_MIN_SECONDS = 1.5
 EXIT_CONFIRM_WAIT_SECONDS = 4.5
 
 # 1280x720 ROIs for cap notices, exit confirmation modals, and left pickup toasts.
@@ -241,6 +244,8 @@ class JusenDockFarmRun(Runtime):
         max_steps: int = STEER_MAX_STEPS,
     ) -> bool:
         """Close-range omnidirectional WASD positioning without rotating the camera."""
+        best_dist: float | None = None
+        stagnant_steps = 0
         for _ in range(max_steps):
             if self.stopped:
                 return False
@@ -250,6 +255,17 @@ class JusenDockFarmRun(Runtime):
             dist = math.hypot(target_x - pose.x, target_y - pose.y)
             if dist <= arrive_radius_px:
                 return True
+            if best_dist is None or dist < best_dist - 0.35:
+                best_dist = dist
+                stagnant_steps = 0
+            else:
+                stagnant_steps += 1
+                if stagnant_steps >= 2:
+                    self.log(
+                        f"微调站位未见位移进展（距目标点仍为 {dist:.1f}px），停止继续按方向键。",
+                        detail=True,
+                    )
+                    return False
             step = self._steer_keys(pose, target_x, target_y)
             if step is None:
                 return False
@@ -273,39 +289,106 @@ class JusenDockFarmRun(Runtime):
     def _enter_jihua_realm(self) -> str:
         """Open Material Escalation Realm via Whim Calendar and click 前往.
 
-        Returns one of: 'entered', 'map_redirect', 'failed', 'stopped'.
+        Requires observing an actual loading-screen transition (>= REALM_ENTER_LOAD_MIN_SECONDS)
+        before declaring 'entered'. Clicking 前往 occasionally closes the realm UI back to the
+        overworld HUD for several seconds before the teleport loading screen begins (or drops
+        the teleport altogether); returning early on that brief HUD flash would invert the
+        enter/exit phases and cast combat skills inside the realm.
+
+        Returns one of: 'entered', 'not_loaded', 'realm_blocked', 'map_redirect', 'failed', 'stopped'.
         """
         if self.stopped:
             return "stopped"
         if not self.ui.realm("jihua"):
-            return "stopped" if self.stopped else "failed"
+            if self.stopped:
+                return "stopped"
+            if self.hit("MaaNikki_CalendarReady"):
+                return "realm_blocked"
+            return "failed"
 
-        def click_go():
-            return self.click_template(
-                "MaaNikki_Jihua_Go",
-                attempts=1,
-                wait_seconds=0,
-                verify=False,
-            )
-
-        def entered_or_map():
-            with self.observe():
-                return bool(
-                    self.hit("MaaNikki_MainDetected")
-                    or self.hit("MaaNikki_Navigation_MapFeature")
-                )
-
-        if not self.ui.enter_page(
-            click_go,
-            entered_or_map,
-            source="MaaNikki_Jihua_PageReady",
-            attempts=2,
-            seconds=REALM_LOAD_TIMEOUT_SECONDS,
+        if not self.click_template(
+            "MaaNikki_Jihua_Go",
+            attempts=1,
+            wait_seconds=0,
+            verify=False,
         ):
             return "stopped" if self.stopped else "failed"
-        if self.hit("MaaNikki_Navigation_MapFeature"):
-            return "map_redirect"
-        return "entered"
+
+        click_at = time.monotonic()
+        if not self.pause(0.35):
+            return "stopped"
+
+        deadline = click_at + REALM_LOAD_TIMEOUT_SECONDS
+        page_closed = False
+        retried_click = False
+        loading_started_at: float | None = None
+        hud_flashed_at: float | None = None
+
+        while not self.stopped and time.monotonic() < deadline:
+            frame = self.capture()
+            if frame is None:
+                return "stopped" if self.stopped else "failed"
+            now = time.monotonic()
+
+            if self.hit("MaaNikki_Navigation_MapFeature", image=frame):
+                return "map_redirect"
+
+            if self.hit("MaaNikki_MainDetected", image=frame):
+                page_closed = True
+                if (
+                    loading_started_at is not None
+                    and (now - loading_started_at) >= REALM_ENTER_LOAD_MIN_SECONDS
+                ):
+                    if not self.pause(0.35):
+                        return "stopped"
+                    if self.hit("MaaNikki_Navigation_MapFeature"):
+                        return "map_redirect"
+                    return "entered"
+
+                # Overworld HUD reappeared before a real loading screen completed.
+                loading_started_at = None
+                if hud_flashed_at is None:
+                    hud_flashed_at = now
+                    self.log(
+                        "点击前往后暂回到大世界主界面，等待进入素材激化幻境的读图触发…",
+                        detail=True,
+                    )
+                elif (now - hud_flashed_at) >= REALM_DELAYED_ENTER_WATCH_SECONDS:
+                    self.log(
+                        f"点击前往后超过 {int(REALM_DELAYED_ENTER_WATCH_SECONDS)} 秒仍未触发进境读图，本次未进入幻境。",
+                        detail=True,
+                    )
+                    return "not_loaded"
+            else:
+                if not page_closed and self.hit("MaaNikki_Jihua_PageReady", image=frame):
+                    if not retried_click and (now - click_at) >= 2.5:
+                        retried_click = True
+                        if self.click_template(
+                            "MaaNikki_Jihua_Go",
+                            attempts=1,
+                            wait_seconds=0,
+                            verify=False,
+                        ):
+                            click_at = time.monotonic()
+                            deadline = max(deadline, click_at + REALM_LOAD_TIMEOUT_SECONDS)
+                            if not self.pause(0.35):
+                                return "stopped"
+                            continue
+                else:
+                    page_closed = True
+                    if loading_started_at is None:
+                        loading_started_at = now
+                        if hud_flashed_at is not None:
+                            self.log(
+                                "已检测到延迟触发进入素材激化幻境读图，等待加载完成…",
+                                detail=True,
+                            )
+                            deadline = max(deadline, now + REALM_LOAD_TIMEOUT_SECONDS)
+
+            if not self.pause(0.25):
+                return "stopped"
+
+        return "stopped" if self.stopped else "failed"
 
     def _try_click_exit_modal(self, frame) -> bool:
         """Click confirm if pressing Backspace opens an exit confirmation modal."""
@@ -326,12 +409,60 @@ class JusenDockFarmRun(Runtime):
                 return True
         return False
 
+    def _wait_exit_loading_finish(self, loading_started_at: float) -> bool:
+        """Wait for an in-progress exit loading screen to finish and return to MainDetected."""
+        deadline = time.monotonic() + REALM_LOAD_TIMEOUT_SECONDS
+        modal_clicked = False
+        while not self.stopped and time.monotonic() < deadline:
+            frame = self.capture()
+            if frame is None:
+                return False
+            now = time.monotonic()
+            if self.hit("MaaNikki_MainDetected", image=frame):
+                return (now - loading_started_at) >= REALM_EXIT_LOAD_MIN_SECONDS
+            if not modal_clicked and (now - loading_started_at) < EXIT_CONFIRM_WAIT_SECONDS:
+                if self._try_click_exit_modal(frame):
+                    modal_clicked = True
+                    loading_started_at = time.monotonic()
+                    if not self.pause(0.35):
+                        return False
+                    continue
+            if not self.pause(0.25):
+                return False
+        return False
+
+    def _try_single_backspace_exit(self, inputs: ForegroundInput, *, watch_seconds: float = EXIT_CONFIRM_WAIT_SECONDS) -> bool:
+        """Press Backspace once and return True only if a real exit loading transition completes."""
+        inputs.hold("exit", 0.12, restore=False)
+        if not self.pause(0.35):
+            return False
+
+        modal_clicked = False
+        watch_deadline = time.monotonic() + watch_seconds
+        while not self.stopped and time.monotonic() < watch_deadline:
+            frame = self.capture()
+            if frame is None:
+                return False
+            if not self.hit("MaaNikki_MainDetected", image=frame):
+                if not modal_clicked and self._try_click_exit_modal(frame):
+                    modal_clicked = True
+                    watch_deadline = time.monotonic() + watch_seconds
+                    if not self.pause(0.35):
+                        return False
+                    continue
+                if self._wait_exit_loading_finish(time.monotonic()):
+                    return bool(self.pause(0.5))
+                return False
+            if not self.pause(0.2):
+                return False
+        return False
+
     def _exit_jihua_to_camp(self, inputs: ForegroundInput) -> bool:
         """Exit Material Escalation Realm back to the Jusen Dock camp.
 
         Material Escalation Realm retains the overworld minimap before the exit
         loading screen begins, so camp minimap matching is only valid *after*
-        observing MainDetected disappear into the loading transition and return.
+        observing MainDetected disappear into a real loading transition and return.
         """
         if not self.pause(0.85):
             return False
@@ -340,34 +471,7 @@ class JusenDockFarmRun(Runtime):
             if self.stopped:
                 return False
             self.log(f"正在退出素材激化幻境返回巨森码头营地（第 {attempt} 次）…", detail=True)
-            inputs.hold("exit", 0.12, restore=False)
-            if not self.pause(0.35):
-                return False
-
-            left_main = False
-            modal_clicked = False
-            watch_deadline = time.monotonic() + EXIT_CONFIRM_WAIT_SECONDS
-            while not self.stopped and time.monotonic() < watch_deadline:
-                frame = self.capture()
-                if frame is None:
-                    return False
-                if not self.hit("MaaNikki_MainDetected", image=frame):
-                    if not modal_clicked and self._try_click_exit_modal(frame):
-                        modal_clicked = True
-                        watch_deadline = time.monotonic() + EXIT_CONFIRM_WAIT_SECONDS
-                        if not self.pause(0.35):
-                            return False
-                        continue
-                    left_main = True
-                    break
-                if not self.pause(0.2):
-                    return False
-
-            if left_main:
-                if not self.ui.wait_page("MaaNikki_MainDetected", seconds=REALM_LOAD_TIMEOUT_SECONDS):
-                    return False
-                if not self.pause(0.5):
-                    return False
+            if self._try_single_backspace_exit(inputs, watch_seconds=EXIT_CONFIRM_WAIT_SECONDS):
                 for _ in range(4):
                     if self.stopped:
                         return False
@@ -383,13 +487,73 @@ class JusenDockFarmRun(Runtime):
                 )
                 return True
 
-        # Fallback: walk backward through the realm exit portal (same strategy as Gameplay.jihua_leave).
+        # Fallback (only reachable after a confirmed enter-realm loading screen):
+        # walk backward in short slices through the realm exit portal and require
+        # observing an actual exit loading transition before returning True.
         if not self.stopped and self.main():
             self.log("快捷键离境未触发读图，尝试后退穿过传送门离开素材激化幻境…", detail=True)
-            self._hold_movement_keys(inputs, ("backward",), 3.0)
-            if self.ui.wait_page("MaaNikki_MainDetected", seconds=REALM_LOAD_TIMEOUT_SECONDS):
-                if self.pause(0.5) and self._locate_camp(max_radius_px=CAMP_VERIFY_RADIUS_PX) is not None:
+            left_main_at: float | None = None
+            for _ in range(6):
+                if self.stopped:
+                    return False
+                self._hold_movement_keys(inputs, ("backward",), 0.5)
+                if not self.hit("MaaNikki_MainDetected"):
+                    left_main_at = time.monotonic()
+                    break
+            if left_main_at is None:
+                watch_deadline = time.monotonic() + 3.0
+                while not self.stopped and time.monotonic() < watch_deadline:
+                    if not self.hit("MaaNikki_MainDetected"):
+                        left_main_at = time.monotonic()
+                        break
+                    if not self.pause(0.2):
+                        return False
+            if left_main_at is not None and self._wait_exit_loading_finish(left_main_at):
+                if self.pause(0.5):
                     return True
+        return False
+
+    def _recover_blocked_realm_entry(
+        self,
+        inputs: ForegroundInput,
+        *,
+        route_name: str,
+        navigate: bool,
+        stats: dict,
+        attempt_num: int,
+    ) -> bool:
+        """Recover when 奇想日历 -> 幻境挑战 is blocked (trapped in realm or stuck in overworld)."""
+        if self.stopped:
+            return False
+        if not self.main():
+            return False
+        # Pressing Backspace is a no-op in the overworld, but immediately exits
+        # Material Escalation Realm if Nikki was somehow left inside it.
+        self.log("检测到幻境挑战入口不可用，尝试先执行一次离境以确认是否滞留幻境内…", detail=True)
+        if self._try_single_backspace_exit(inputs, watch_seconds=3.5):
+            self.log("已通过离境返回大世界，准备继续刷怪。", detail=True)
+            return True
+        if self.stopped:
+            return False
+        # Otherwise we are in the overworld (e.g. stuck on slope/water/combat); wait briefly,
+        # and on repeated failure re-run the approach route if automatic navigation is enabled.
+        if not self.pause(1.2):
+            return False
+        if attempt_num >= 2 and navigate and stats["revive_recoveries"] < MAX_REVIVE_RECOVERIES:
+            stats["revive_recoveries"] += 1
+            self.log(
+                f"幻境入口持续不可用，正在重新从「巨森码头」传送并跑回营地以重置状态"
+                f"（第 {stats['revive_recoveries']}/{MAX_REVIVE_RECOVERIES} 次）…"
+            )
+            nav_ok = self._run_approach_route(route_name)
+            focus_game(self, inputs)
+            if self.stopped:
+                return False
+            pose = self._locate_camp(max_radius_px=POST_ROUTE_RADIUS_PX)
+            if nav_ok or pose is not None:
+                if pose is not None and math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
+                    self._nudge_to_point(inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
+                return True
         return False
 
     def _inspect_drops_and_caps(self, frame, stats: dict) -> str | None:
@@ -482,8 +646,11 @@ class JusenDockFarmRun(Runtime):
     ) -> None:
         """Walk to the camp reset anchor, press Q, and return to the combat anchor."""
         self.log("本批刷怪完成，回退至营地后点按 Q 并回正站位…", detail=True)
-        self._nudge_to_point(inputs, CAMP_RESET_X, CAMP_RESET_Y, arrive_radius_px=2.2, max_steps=8)
+        reached_reset = self._nudge_to_point(inputs, CAMP_RESET_X, CAMP_RESET_Y, arrive_radius_px=2.2, max_steps=8)
         if self.stopped:
+            return
+        if not reached_reset:
+            self.log("未能移动到营地回退点，跳过本次按 Q，下一轮将自动校准站位。", detail=True)
             return
         self._hold_binding(inputs, q_binding, 0.11)
         inputs.wait(0.35, restore=False)
@@ -654,14 +821,19 @@ class JusenDockFarmRun(Runtime):
                 )
 
                 consecutive_realm_failures = 0
-                for round_num in range(1, max_rounds + 1):
+                last_progress_round = 0
+                while stats["completed_rounds"] < max_rounds:
                     if self.stopped:
                         stats["stop_reason"] = "stopped"
                         break
 
-                    if round_num == 1 or round_num % 5 == 0 or round_num == max_rounds:
+                    next_round = stats["completed_rounds"] + 1
+                    if next_round != last_progress_round and (
+                        next_round == 1 or next_round % 5 == 0 or next_round == max_rounds
+                    ):
+                        last_progress_round = next_round
                         self.log(
-                            f"巨森码头刷怪进度：第 {round_num}/{max_rounds} 轮"
+                            f"巨森码头刷怪进度：第 {next_round}/{max_rounds} 轮"
                             f"（已完成 {stats['completed_rounds']} 轮）…",
                             live=True,
                         )
@@ -686,13 +858,29 @@ class JusenDockFarmRun(Runtime):
                     if enter_state != "entered":
                         consecutive_realm_failures += 1
                         stats["failed_realm_cycles"] += 1
-                        self.log(
-                            f"进入素材激化幻境失败（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
-                        )
+                        if enter_state == "not_loaded":
+                            self.log(
+                                f"点击前往后未触发进入素材激化幻境读图"
+                                f"（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次），准备重试。"
+                            )
+                        else:
+                            self.log(
+                                f"进入素材激化幻境失败（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
+                            )
                         if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
                             stats["stop_reason"] = "realm_enter_failed"
                             return False
-                        self.main()
+                        if enter_state == "realm_blocked":
+                            self._recover_blocked_realm_entry(
+                                fg_inputs,
+                                route_name=route_name,
+                                navigate=navigate,
+                                stats=stats,
+                                attempt_num=consecutive_realm_failures,
+                            )
+                        else:
+                            self.main()
+                            self.pause(1.0)
                         continue
 
                     if not self._exit_jihua_to_camp(fg_inputs):
@@ -711,7 +899,7 @@ class JusenDockFarmRun(Runtime):
                         continue
 
                     consecutive_realm_failures = 0
-                    is_batch_end = (round_num % batch_size == 0) and (round_num < max_rounds)
+                    is_batch_end = (next_round % batch_size == 0) and (next_round < max_rounds)
                     self._execute_combat_burst(
                         fg_inputs,
                         skill_binding=skill_binding,
