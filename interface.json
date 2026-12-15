@@ -125,6 +125,7 @@
     "tasks/Gungunji.json",
     "tasks/OpenWorldCollect.json",
     "tasks/MinigameBling.json",
+    "tasks/PaintCoins.json",
     "tasks/JusenDockFarm.json",
     "tasks/CustomRoute.json",
     "tasks/CloseGame.json",

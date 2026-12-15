@@ -44,7 +44,7 @@ def game_day(now=None):
 
 def period_key(task, now=None):
     day = game_day(now)
-    if task in ("weekly_free_gifts", "weekly_home_shop"):
+    if task in ("weekly_free_gifts", "weekly_home_shop", "paint_coins"):
         return (day - timedelta(days=day.weekday())).isoformat()
     if task == "crown":
         return f"{day:%Y-%m}-{'01' if day.day < 16 else '16'}"

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import cv2
-from client_config import parse_custom_param
+from client_config import node_action_params, parse_custom_param
 from registration import agent_action
 from task_control import TaskStopped
 from maa.custom_action import CustomAction
@@ -41,6 +41,12 @@ class GameplayAction(CustomAction):
         try:
             options = parse_custom_param(argv.custom_action_param)
             kind = options["kind"]
+            if kind == "paint_coins":
+                from daily.paint_coins import PaintCoins
+                return PaintCoins(runtime, {
+                    "target": node_action_params(context, "MaaNikki_PaintCoins_Target")["value"],
+                    "limit": node_action_params(context, "MaaNikki_PaintCoins_Limit")["value"],
+                }).run()
             game = Gameplay(runtime)
             if kind == "divination":
                 from daily.divination import Divination

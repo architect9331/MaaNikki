@@ -1,0 +1,58 @@
+{
+  "task": [
+    {
+      "name": "paint_coins",
+      "label": "小游戏刷金币",
+      "entry": "MaaNikki_PaintCoins",
+      "group": ["daily", "periodic"],
+      "controller": ["nikki_windows", "nikki_macos"],
+      "default_check": false,
+      "description": "自动挑战巴赛勒的彩桶小游戏，每周最多领取 30,000 金币。仅支持简体中文。请先完成教学并解锁「地下·锈舌巷」流转之柱。从大世界、巴赛勒摊位或新局启动。选中紫桶会失去本局奖金，默认重复挑战至本周创作预算用尽。Windows 跟随「游戏离开前台时」设置，后台运行时会短暂借用鼠标，请勿最小化游戏。macOS 需保持游戏在前台。",
+      "option": ["PaintCashOut", "PaintLimit"]
+    }
+  ],
+  "option": {
+    "PaintCashOut": {
+      "type": "select",
+      "label": "收手时机",
+      "default_case": "Four",
+      "cases": [
+        {
+          "name": "Four",
+          "label": "四黄收手（2,500）",
+          "pipeline_override": {
+            "MaaNikki_PaintCoins_Target": {"custom_action_param": {"value": 4}}
+          }
+        },
+        {
+          "name": "Three",
+          "label": "三黄收手（1,500）",
+          "pipeline_override": {
+            "MaaNikki_PaintCoins_Target": {"custom_action_param": {"value": 3}}
+          }
+        }
+      ]
+    },
+    "PaintLimit": {
+      "type": "select",
+      "label": "运行目标",
+      "default_case": "Weekly",
+      "cases": [
+        {
+          "name": "Weekly",
+          "label": "刷完剩余创作预算",
+          "pipeline_override": {
+            "MaaNikki_PaintCoins_Limit": {"custom_action_param": {"value": 0}}
+          }
+        },
+        {
+          "name": "Once",
+          "label": "仅玩一局（成功或失败后退出）",
+          "pipeline_override": {
+            "MaaNikki_PaintCoins_Limit": {"custom_action_param": {"value": 1}}
+          }
+        }
+      ]
+    }
+  }
+}
