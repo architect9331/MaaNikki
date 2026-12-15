@@ -44,11 +44,11 @@ CAMP_FIGHT_X = 3785.24
 CAMP_FIGHT_Y = 9591.85
 
 # Proximity and repositioning radii (in Miraland map pixels; 1 px = 0.90 m).
-SKIP_ROUTE_RADIUS_PX = 5.5
+SKIP_ROUTE_RADIUS_PX = 12.0
 POST_ROUTE_RADIUS_PX = 14.0
 MANUAL_START_RADIUS_PX = 18.0
 CAMP_VERIFY_RADIUS_PX = 28.0
-CAMP_VERIFY_MIN_SCORE = 0.48
+CAMP_VERIFY_MIN_SCORE = 0.22
 DRIFT_REPOSITION_RADIUS_PX = 4.5
 ANCHOR_ARRIVE_RADIUS_PX = 2.0
 STEER_MAX_STEPS = 12
@@ -327,7 +327,12 @@ class JusenDockFarmRun(Runtime):
         return False
 
     def _exit_jihua_to_camp(self, inputs: ForegroundInput) -> bool:
-        """Exit Material Escalation Realm back to the Jusen Dock camp and verify via minimap."""
+        """Exit Material Escalation Realm back to the Jusen Dock camp.
+
+        Material Escalation Realm retains the overworld minimap before the exit
+        loading screen begins, so camp minimap matching is only valid *after*
+        observing MainDetected disappear into the loading transition and return.
+        """
         if not self.pause(0.85):
             return False
 
@@ -336,6 +341,8 @@ class JusenDockFarmRun(Runtime):
                 return False
             self.log(f"正在退出素材激化幻境返回巨森码头营地（第 {attempt} 次）…", detail=True)
             inputs.hold("exit", 0.12, restore=False)
+            if not self.pause(0.35):
+                return False
 
             left_main = False
             modal_clicked = False
@@ -353,25 +360,32 @@ class JusenDockFarmRun(Runtime):
                         continue
                     left_main = True
                     break
-                if self._locate_camp(max_radius_px=CAMP_VERIFY_RADIUS_PX, frame=frame) is not None:
-                    return True
-                if not self.pause(0.25):
+                if not self.pause(0.2):
                     return False
 
             if left_main:
                 if not self.ui.wait_page("MaaNikki_MainDetected", seconds=REALM_LOAD_TIMEOUT_SECONDS):
                     return False
-                if not self.pause(0.4):
+                if not self.pause(0.5):
                     return False
-                if self._locate_camp(max_radius_px=CAMP_VERIFY_RADIUS_PX) is not None:
-                    return True
-                # Give minimap one extra frame to finish fading in after loading.
-                if self.pause(0.5) and self._locate_camp(max_radius_px=CAMP_VERIFY_RADIUS_PX) is not None:
-                    return True
+                for _ in range(4):
+                    if self.stopped:
+                        return False
+                    if self._locate_camp(max_radius_px=CAMP_VERIFY_RADIUS_PX) is not None:
+                        return True
+                    if not self.pause(0.35):
+                        return False
+                # A confirmed exit loading transition already returned to the overworld HUD;
+                # do not press Backspace again or walk backward blindly off the cliff.
+                self.log(
+                    f"已完成离境读图回到主界面（小地图暂未确认：{self._describe_pose()}），继续执行攻击。",
+                    detail=True,
+                )
+                return True
 
         # Fallback: walk backward through the realm exit portal (same strategy as Gameplay.jihua_leave).
         if not self.stopped and self.main():
-            self.log("快捷键离境未确认返回营地，尝试后退穿过传送门离开素材激化幻境…", detail=True)
+            self.log("快捷键离境未触发读图，尝试后退穿过传送门离开素材激化幻境…", detail=True)
             self._hold_movement_keys(inputs, ("backward",), 3.0)
             if self.ui.wait_page("MaaNikki_MainDetected", seconds=REALM_LOAD_TIMEOUT_SECONDS):
                 if self.pause(0.5) and self._locate_camp(max_radius_px=CAMP_VERIFY_RADIUS_PX) is not None:
@@ -442,6 +456,7 @@ class JusenDockFarmRun(Runtime):
         with_batch_tail: bool,
         stats: dict,
     ) -> None:
+        self.log("已回到巨森码头营地，正在释放神女战技与弓箭攻击…", detail=True)
         inputs.wait(0.45, restore=False)
         self._hold_binding(inputs, skill_binding, 0.11)
         inputs.wait(0.55, restore=False)
