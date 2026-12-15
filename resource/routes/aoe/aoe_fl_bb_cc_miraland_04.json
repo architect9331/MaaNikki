@@ -1,0 +1,116 @@
+{
+  "schema_version": 3,
+  "id": "aoe_fl_bb_cc_miraland_04",
+  "title": "【花影+栖骨联捕·西西亚】西西亚城·西西亚艺术学院前广场（预计77个/38秒）",
+  "map": "miraland",
+  "gather_profile": "forest_light_bonebloom",
+  "start_radius": 12,
+  "timeout": 136,
+  "teleport": {
+    "name": "西西亚艺术学院前广场",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 18274.457,
+    "y": 5877.963
+  },
+  "material": "花影+栖骨联捕·西西亚",
+  "count_materials": [
+    "发卡蚱蜢",
+    "珠链蝶",
+    "美食家蜜蜂",
+    "芭蕾豆娘",
+    "小号庆典天牛",
+    "长号庆典天牛",
+    "圆号庆典天牛"
+  ],
+  "capacity": 77,
+  "points": [
+    {
+      "x": 18274.46,
+      "y": 5877.96,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18274.84,
+      "y": 5875.75,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18271.84,
+      "y": 5872.75,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18265.84,
+      "y": 5842.75,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 28
+      }
+    },
+    {
+      "x": 18277.84,
+      "y": 5830.75,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18283.84,
+      "y": 5815.75,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18280.84,
+      "y": 5803.75,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18250.84,
+      "y": 5782.75,
+      "radius": 3.2,
+      "jump": true,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 37
+      }
+    },
+    {
+      "x": 18221.84,
+      "y": 5783.75,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 12
+      }
+    }
+  ]
+}

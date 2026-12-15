@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "kind": "route_collection",
-  "id": "gb_col_05_legendary_daily",
-  "title": "【姜饼人合集】每日传奇动物与稀有材料综合巡猎（13条）",
+  "id": "gb_col_06_legendary_daily",
+  "title": "【姜饼人合集】每日传奇动物与稀有材料综合巡猎（14条）",
   "continue_on_failure": true,
   "routes": [
     {
@@ -11,27 +11,31 @@
     },
     {
       "route": "gb_cat_rare_legendary_animal_miraland_02",
-      "title": "【贵族卷毛】微风绿野·捕虫小屋（2个/61秒）"
+      "title": "【天星之羽】石树田无人区·星空钓场顶端（1个/28秒）"
     },
     {
       "route": "gb_cat_rare_legendary_animal_miraland_03",
-      "title": "【鹿冠毛团】祈愿树林·巨树浅滩（1个/42秒）"
+      "title": "【贵族卷毛】微风绿野·捕虫小屋（2个/61秒）"
     },
     {
       "route": "gb_cat_rare_legendary_animal_miraland_04",
-      "title": "【贵族卷毛】微风绿野·绿野货运码头（2个/90秒）"
+      "title": "【鹿冠毛团】祈愿树林·巨树浅滩（1个/42秒）"
     },
     {
       "route": "gb_cat_rare_legendary_animal_miraland_05",
+      "title": "【贵族卷毛】微风绿野·绿野货运码头（2个/90秒）"
+    },
+    {
+      "route": "gb_cat_rare_legendary_animal_miraland_06",
       "title": "【鹿冠毛团】祈愿树林·花谷瀑布（1个/45秒）"
     },
     {
       "route": "gb_cat_rare_rare_flora_miraland_01",
-      "title": "【蓝鳞晶】埋骨地·疗愈地（6个/37秒）"
+      "title": "【烛融花/烛荧花】埋骨地·纪念地（6个/40秒）"
     },
     {
       "route": "gb_cat_rare_rare_flora_miraland_02",
-      "title": "【烛融花/烛荧花】埋骨地·纪念地（11个/80秒）"
+      "title": "【蓝鳞晶】埋骨地·疗愈地（8个/60秒）"
     },
     {
       "route": "gb_cat_rare_rare_flora_miraland_03",

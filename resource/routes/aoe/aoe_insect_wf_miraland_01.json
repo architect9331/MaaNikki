@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "id": "aoe_insect_wf_miraland_01",
-  "title": "【栖骨捕虫·心愿原野】微风绿野·捕虫小屋（预计113个/104秒）",
+  "title": "【栖骨捕虫·心愿原野】微风绿野·捕虫小屋（预计112个/104秒）",
   "map": "miraland",
   "gather_profile": "bonebloom",
   "start_radius": 12,
-  "timeout": 294,
+  "timeout": 295,
   "teleport": {
     "name": "捕虫小屋",
     "province": "心愿原野",
@@ -19,7 +19,7 @@
     "发卡蚱蜢",
     "芭蕾豆娘"
   ],
-  "capacity": 113,
+  "capacity": 112,
   "points": [
     {
       "x": 10143.9,
@@ -30,16 +30,16 @@
       "params": {}
     },
     {
-      "x": 10131.04,
-      "y": 10453.2,
+      "x": 10131.05,
+      "y": 10453.21,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10123.04,
-      "y": 10445.2,
+      "x": 10123.05,
+      "y": 10445.21,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -50,8 +50,32 @@
       }
     },
     {
-      "x": 10146.04,
-      "y": 10417.01,
+      "x": 10140.05,
+      "y": 10435.0,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10143.05,
+      "y": 10438.0,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10149.05,
+      "y": 10438.0,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10155.05,
+      "y": 10423.0,
       "radius": 2.8,
       "jump": false,
       "action": "",
@@ -59,9 +83,9 @@
     },
     {
       "x": 10154.31,
-      "y": 10421.01,
+      "y": 10421.0,
       "radius": 3.2,
-      "jump": true,
+      "jump": false,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
@@ -83,42 +107,42 @@
     },
     {
       "x": 10228.6,
-      "y": 10415.5,
+      "y": 10415.51,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10233.63,
-      "y": 10410.5,
+      "x": 10233.64,
+      "y": 10410.51,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 14
+        "expected_count": 13
       }
     },
     {
-      "x": 10232.63,
-      "y": 10445.5,
+      "x": 10232.64,
+      "y": 10445.51,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 10253.63,
-      "y": 10475.5,
+      "x": 10253.64,
+      "y": 10475.51,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10252.73,
+      "x": 10252.74,
       "y": 10477.98,
       "radius": 3.2,
       "jump": false,
@@ -130,16 +154,16 @@
       }
     },
     {
-      "x": 10263.73,
-      "y": 10459.46,
+      "x": 10263.74,
+      "y": 10459.45,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10265.66,
-      "y": 10439.46,
+      "x": 10265.67,
+      "y": 10439.45,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -150,24 +174,24 @@
       }
     },
     {
-      "x": 10243.69,
-      "y": 10453.46,
+      "x": 10243.68,
+      "y": 10453.45,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 10207.69,
-      "y": 10456.46,
+      "x": 10207.68,
+      "y": 10456.45,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10181.69,
-      "y": 10467.6,
+      "x": 10181.68,
+      "y": 10467.58,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -179,7 +203,7 @@
     },
     {
       "x": 10152.12,
-      "y": 10490.6,
+      "y": 10490.58,
       "radius": 2.8,
       "jump": false,
       "action": "",
@@ -187,7 +211,7 @@
     },
     {
       "x": 10147.12,
-      "y": 10501.49,
+      "y": 10501.47,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -199,7 +223,7 @@
     },
     {
       "x": 10170.12,
-      "y": 10497.49,
+      "y": 10497.47,
       "radius": 2.8,
       "jump": false,
       "action": "",
@@ -219,7 +243,7 @@
     },
     {
       "x": 10230.85,
-      "y": 10552.47,
+      "y": 10552.45,
       "radius": 3.2,
       "jump": true,
       "action": "aoe_gather",

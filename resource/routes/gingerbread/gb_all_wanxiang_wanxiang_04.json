@@ -1,65 +1,67 @@
 {
   "schema_version": 3,
   "id": "gb_all_wanxiang_wanxiang_04",
-  "title": "【全材料·万相境】万相境·彩靥城近郊（6个/50秒）",
+  "title": "【全材料·万相境】万相境·深谷幽泉（6个/50秒）",
   "map": "wanxiang",
   "start_radius": 12,
-  "timeout": 154,
+  "timeout": 155,
   "teleport": {
-    "name": "彩靥城近郊",
+    "name": "深谷幽泉",
     "province": "伊赞之土",
     "region": "万相境",
-    "x": 1598.932,
-    "y": 983.366
+    "x": 2136.137,
+    "y": 1326.019
   },
   "material": "全材料·万相境",
   "count_materials": [
+    "小绵菊",
     "荷包草",
-    "蓝珀鸟羽",
-    "画眉毛团"
+    "名流鸦羽"
   ],
   "capacity": 6,
   "points": [
     {
-      "x": 1598.93,
-      "y": 983.37,
+      "x": 2136.14,
+      "y": 1326.02,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 1603.93,
-      "y": 979.37,
+      "x": 2141.14,
+      "y": 1343.02,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 1606.93,
-      "y": 982.37,
+      "x": 2141.14,
+      "y": 1361.02,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 7.5
+      }
+    },
+    {
+      "x": 2144.14,
+      "y": 1373.02,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 1609.93,
-      "y": 985.37,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 1609.33,
-      "y": 997.85,
+      "x": 2148.2,
+      "y": 1386.63,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 29.3
+        "seconds": 11.6
       }
     }
   ]

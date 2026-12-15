@@ -1,0 +1,121 @@
+{
+  "schema_version": 3,
+  "id": "gb_cat_insect_miraland_07",
+  "title": "【全昆虫速刷】西西亚城·瓦芙洛尔村（92个/394秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 900,
+  "teleport": {
+    "name": "瓦芙洛尔村",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 17515.428,
+    "y": 5834.065
+  },
+  "material": "全昆虫速刷",
+  "count_materials": [
+    "珠链蝶",
+    "晴露蜜伞",
+    "小绵菊",
+    "满满果",
+    "美食家蜜蜂",
+    "纽扣松果",
+    "兔兔妆粉",
+    "漆彩瓢虫"
+  ],
+  "capacity": 92,
+  "points": [
+    {
+      "x": 17515.43,
+      "y": 5834.06,
+      "radius": 8.5,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 42.7
+      }
+    },
+    {
+      "x": 17520.98,
+      "y": 5854.06,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17493.98,
+      "y": 5878.06,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 45.9
+      }
+    },
+    {
+      "x": 17469.98,
+      "y": 5902.06,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 38.2
+      }
+    },
+    {
+      "x": 17436.98,
+      "y": 5920.06,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17428.98,
+      "y": 5929.13,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 17442.98,
+      "y": 5894.0,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 59.0
+      }
+    },
+    {
+      "x": 17448.98,
+      "y": 5858.0,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17457.98,
+      "y": 5855.0,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17467.05,
+      "y": 5868.0,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

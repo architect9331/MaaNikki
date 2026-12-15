@@ -1,45 +1,88 @@
 {
   "schema_version": 3,
   "id": "gb_cat_insect_miraland_04",
-  "title": "【全昆虫速刷】磐城·街区钟塔（47个/220秒）",
+  "title": "【全昆虫速刷】茜尔梅斯·澄净之冠（116个/340秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 530,
+  "timeout": 793,
   "teleport": {
-    "name": "街区钟塔",
-    "province": "伊赞之土",
-    "region": "磐城",
-    "x": 3841.69,
-    "y": 4046.966
+    "name": "澄净之冠",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 16135.52,
+    "y": 7168.007
   },
   "material": "全昆虫速刷",
   "count_materials": [
-    "探险家蜜蜂",
-    "小野菊",
-    "蓝玉甲虫",
     "珠链蝶",
-    "风舞花",
-    "满满果",
-    "金轴蜻蜓",
-    "珠坠甲虫",
-    "蜜妆粉",
-    "晶球绵蚧"
+    "发卡蚱蜢",
+    "小绵菊",
+    "圣忆花璃蝶",
+    "花曲天牛",
+    "蜜噜卜",
+    "揉纱鸢尾",
+    "漆星瓢虫",
+    "未坠之露"
   ],
-  "capacity": 47,
+  "capacity": 116,
   "points": [
     {
-      "x": 3841.69,
-      "y": 4046.97,
+      "x": 16135.52,
+      "y": 7168.01,
       "radius": 8.5,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 11.9
+        "seconds": 10.4
       }
     },
     {
-      "x": 3692.52,
-      "y": 4055.99,
+      "x": 16132.74,
+      "y": 7194.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16123.74,
+      "y": 7191.01,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 35.0
+      }
+    },
+    {
+      "x": 16120.74,
+      "y": 7188.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16111.74,
+      "y": 7200.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16108.74,
+      "y": 7209.01,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 17.3
+      }
+    },
+    {
+      "x": 16084.74,
+      "y": 7209.01,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
@@ -48,23 +91,119 @@
       }
     },
     {
-      "x": 3649.17,
-      "y": 4047.55,
-      "radius": 3.2,
+      "x": 16084.74,
+      "y": 7203.01,
+      "radius": 2.8,
       "jump": true,
-      "action": "wait",
-      "params": {
-        "seconds": 32.2
-      }
+      "action": "",
+      "params": {}
     },
     {
-      "x": 3661.22,
-      "y": 3970.7,
+      "x": 16090.74,
+      "y": 7191.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16087.74,
+      "y": 7182.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16085.74,
+      "y": 7177.55,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 38.9
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16087.74,
+      "y": 7179.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16087.74,
+      "y": 7200.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16084.74,
+      "y": 7203.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16084.74,
+      "y": 7209.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16108.74,
+      "y": 7209.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16114.74,
+      "y": 7191.82,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16117.74,
+      "y": 7173.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16111.74,
+      "y": 7152.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16105.74,
+      "y": 7131.82,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16101.31,
+      "y": 7129.82,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
       }
     }
   ]

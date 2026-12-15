@@ -1,0 +1,65 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_cicia_city_miraland_05",
+  "title": "【全材料·西西亚城】西西亚城·瓦芙洛尔村东侧河畔（34个/180秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 440,
+  "teleport": {
+    "name": "瓦芙洛尔村东侧河畔",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 17586.272,
+    "y": 5618.461
+  },
+  "material": "全材料·西西亚城",
+  "count_materials": [
+    "珠链蝶",
+    "小绵菊",
+    "漆彩瓢虫",
+    "满满果",
+    "纽扣松果",
+    "花香羊毛"
+  ],
+  "capacity": 34,
+  "points": [
+    {
+      "x": 17586.27,
+      "y": 5618.46,
+      "radius": 8.5,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 62.2
+      }
+    },
+    {
+      "x": 17559.61,
+      "y": 5644.46,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 12.6
+      }
+    },
+    {
+      "x": 17535.61,
+      "y": 5668.46,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17518.61,
+      "y": 5666.58,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

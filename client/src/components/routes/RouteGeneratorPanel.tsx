@@ -133,11 +133,15 @@ const LEGENDARY_SET = new Set([
   '鹿冠毛团',
   '涅拉羽',
   '裙撑萤',
+  '萦花绒团',
+  '嫩绿萦芽绒团',
+  '淡红萦芽绒团',
+  '鹅黄萦芽绒团',
 ]);
 
 const MAP_OPTIONS = [
   ['', '全地图智能优选'],
-  ['miraland', '奇迹大陆（心愿原野 / 伊赞之土）'],
+  ['miraland', '奇迹大陆（心愿原野 / 伊赞之土 / 西西亚）'],
   ['wanxiang', '万相境'],
   ['danqing', '丹青屿'],
   ['firework', '花焰群岛'],
@@ -154,6 +158,9 @@ const MIRALAND_REGIONS = [
   '巨木之森',
   '蜗牛城',
   '埋骨地',
+  '西西亚城',
+  '茜尔梅斯',
+  '茜尔梅斯·浊息之沼',
 ] as const;
 
 export function RouteGeneratorModal({

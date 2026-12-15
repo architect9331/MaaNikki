@@ -1,51 +1,115 @@
 {
   "schema_version": 3,
   "id": "gb_all_breezy_miraland_03",
-  "title": "【全材料·微风绿野】微风绿野·河畔山地林间道（13个/75秒）",
+  "title": "【全材料·微风绿野】微风绿野·废弃疯愿之子营地前哨站（11个/62秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 210,
+  "timeout": 182,
   "teleport": {
-    "name": "河畔山地林间道",
+    "name": "废弃疯愿之子营地前哨站",
     "province": "心愿原野",
     "region": "微风绿野",
-    "x": 10608.939,
-    "y": 11286.416
+    "x": 10097.693,
+    "y": 11432.88
   },
   "material": "全材料·微风绿野",
   "count_materials": [
-    "小绵菊",
     "纽扣松果",
-    "发卡蚱蜢"
+    "小绵菊",
+    "织衣蛛"
   ],
-  "capacity": 13,
+  "capacity": 11,
   "points": [
     {
-      "x": 10608.94,
-      "y": 11286.42,
+      "x": 10097.69,
+      "y": 11432.88,
       "radius": 8.5,
       "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 17.9
-      }
+      "action": "",
+      "params": {}
     },
     {
-      "x": 10588.76,
-      "y": 11282.42,
+      "x": 10096.69,
+      "y": 11436.54,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10556.76,
-      "y": 11286.76,
+      "x": 10111.69,
+      "y": 11451.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10114.69,
+      "y": 11451.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10117.69,
+      "y": 11448.54,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 4.8
+      }
+    },
+    {
+      "x": 10120.69,
+      "y": 11451.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10123.69,
+      "y": 11454.54,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10135.69,
+      "y": 11448.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10144.69,
+      "y": 11448.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10150.69,
+      "y": 11427.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10156.51,
+      "y": 11419.54,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 27.6
+        "seconds": 22.1
       }
     }
   ]

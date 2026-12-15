@@ -2,7 +2,7 @@
   "schema_version": 1,
   "kind": "route_collection",
   "id": "aoe_col_07_forestlight_bonebloom",
-  "title": "【花影+栖骨合集】80m 走廊聚虫一网全收（10条）",
+  "title": "【花影+栖骨合集】80m 走廊聚虫一网全收（14条）",
   "continue_on_failure": true,
   "routes": [
     {
@@ -19,11 +19,11 @@
     },
     {
       "route": "aoe_fl_bb_wf_miraland_04",
-      "title": "【花影+栖骨联捕·心愿原野】小石树田村·村居岔路（预计136个/103秒）"
+      "title": "【花影+栖骨联捕·心愿原野】小石树田村·村居岔路（预计108个/74秒）"
     },
     {
       "route": "aoe_fl_bb_iz_miraland_01",
-      "title": "【花影+栖骨联捕·伊赞之土】埋骨地·古息坡道（预计151个/62秒）"
+      "title": "【花影+栖骨联捕·伊赞之土】埋骨地·古息坡道（预计148个/63秒）"
     },
     {
       "route": "aoe_fl_bb_iz_miraland_02",
@@ -36,6 +36,22 @@
     {
       "route": "aoe_fl_bb_iz_miraland_04",
       "title": "【花影+栖骨联捕·伊赞之土】巨木之森·巨兽堡垒断桥旁（预计96个/104秒）"
+    },
+    {
+      "route": "aoe_fl_bb_cc_miraland_01",
+      "title": "【花影+栖骨联捕·西西亚】西西亚城·百舸街入口（预计266个/113秒）"
+    },
+    {
+      "route": "aoe_fl_bb_cc_miraland_02",
+      "title": "【花影+栖骨联捕·西西亚】西西亚城·法以亚大酒店（预计274个/123秒）"
+    },
+    {
+      "route": "aoe_fl_bb_cc_miraland_03",
+      "title": "【花影+栖骨联捕·西西亚】茜尔梅斯·圣枢隐修院（预计48个/23秒）"
+    },
+    {
+      "route": "aoe_fl_bb_cc_miraland_04",
+      "title": "【花影+栖骨联捕·西西亚】西西亚城·西西亚艺术学院前广场（预计77个/38秒）"
     },
     {
       "route": "aoe_fl_bb_is_danqing_01",

@@ -1,80 +1,83 @@
 {
   "schema_version": 3,
-  "id": "gb_cat_plant_serenity_04",
-  "title": "【全植物速刷】无忧岛·守望之地（14个/57秒）",
-  "map": "serenity",
+  "id": "gb_cat_rare_legendary_animal_miraland_06",
+  "title": "【鹿冠毛团】祈愿树林·花谷瀑布（1个/45秒）",
+  "map": "miraland",
   "start_radius": 12,
-  "timeout": 171,
+  "timeout": 143,
   "teleport": {
-    "name": "守望之地",
+    "name": "花谷瀑布",
     "province": "心愿原野",
-    "region": "无忧岛",
-    "x": 795.589,
-    "y": 511.792
+    "region": "祈愿树林",
+    "x": 12166.382,
+    "y": 9190.78
   },
-  "material": "全植物速刷",
+  "material": "鹿冠毛团",
   "count_materials": [
+    "发卡蚱蜢",
+    "珠链蝶",
+    "花环毛团",
     "小绵菊",
-    "风絮草"
+    "鹿冠毛团"
   ],
   "capacity": 14,
   "points": [
     {
-      "x": 795.59,
-      "y": 511.79,
+      "x": 12166.38,
+      "y": 9190.78,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 797.59,
-      "y": 513.79,
+      "x": 12166.65,
+      "y": 9186.7,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 806.59,
-      "y": 510.79,
+      "x": 12151.65,
+      "y": 9171.7,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 815.59,
-      "y": 516.79,
+      "x": 12133.65,
+      "y": 9165.7,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 815.59,
-      "y": 522.79,
+      "x": 12109.65,
+      "y": 9141.7,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12076.65,
+      "y": 9132.7,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 809.59,
-      "y": 537.79,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 800.88,
-      "y": 535.58,
+      "x": 12071.65,
+      "y": 9136.7,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 33.0
+        "seconds": 10.7
       }
     }
   ]

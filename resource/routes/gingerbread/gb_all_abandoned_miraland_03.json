@@ -1,49 +1,124 @@
 {
   "schema_version": 3,
   "id": "gb_all_abandoned_miraland_03",
-  "title": "【全材料·石树田无人区】石树田无人区·麦田旁（6个/57秒）",
+  "title": "【全材料·石树田无人区】石树田无人区·乘风磨坊入口（11个/118秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 170,
+  "timeout": 304,
   "teleport": {
-    "name": "麦田旁",
+    "name": "乘风磨坊入口",
     "province": "心愿原野",
     "region": "石树田无人区",
-    "x": 8758.97,
-    "y": 10201.562
+    "x": 7767.721,
+    "y": 9965.897
   },
   "material": "全材料·石树田无人区",
   "count_materials": [
-    "蓝珀鸟羽",
-    "花香羊毛",
-    "珠链蝶"
+    "发卡蚱蜢",
+    "长袜羊毛",
+    "兔尾绒团",
+    "兔兔妆粉"
   ],
-  "capacity": 6,
+  "capacity": 11,
   "points": [
     {
-      "x": 8758.97,
-      "y": 10201.56,
+      "x": 7767.72,
+      "y": 9965.9,
       "radius": 8.5,
       "jump": false,
-      "action": "",
-      "params": {}
+      "action": "wait",
+      "params": {
+        "seconds": 12.3
+      }
     },
     {
-      "x": 8755.38,
-      "y": 10203.56,
+      "x": 7769.58,
+      "y": 9970.18,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 8744.38,
-      "y": 10203.44,
+      "x": 7784.58,
+      "y": 9982.18,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7766.58,
+      "y": 9991.18,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7730.58,
+      "y": 9988.18,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7694.58,
+      "y": 9988.18,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7661.58,
+      "y": 9985.18,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7646.58,
+      "y": 9970.18,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7646.58,
+      "y": 9940.18,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7637.58,
+      "y": 9931.18,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7637.58,
+      "y": 9928.18,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7635.58,
+      "y": 9926.18,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 38.1
+        "seconds": 51.3
       }
     }
   ]

@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "id": "aoe_plant_is_serenity_01",
-  "title": "【森之涟双倍·群岛秘境】无忧岛·守望之地（预计24个(催熟×1)/29秒）",
+  "title": "【森之涟双倍·群岛秘境】无忧岛·守望之地（预计24个(催熟×1)/27秒）",
   "map": "serenity",
   "gather_profile": "firefly_elf_regrow",
   "start_radius": 12,
@@ -37,15 +37,7 @@
       "params": {}
     },
     {
-      "x": 806.59,
-      "y": 510.79,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 815.59,
+      "x": 800.59,
       "y": 516.79,
       "radius": 2.8,
       "jump": false,
@@ -53,15 +45,23 @@
       "params": {}
     },
     {
-      "x": 815.59,
+      "x": 803.59,
       "y": 522.79,
       "radius": 2.8,
-      "jump": true,
+      "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 809.59,
+      "x": 812.59,
+      "y": 528.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 806.59,
       "y": 537.79,
       "radius": 2.8,
       "jump": false,
@@ -69,8 +69,8 @@
       "params": {}
     },
     {
-      "x": 798.59,
-      "y": 534.87,
+      "x": 798.61,
+      "y": 534.88,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",

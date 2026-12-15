@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
   "id": "gb_cat_plant_miraland_01",
-  "title": "【全植物速刷】小石树田村·斯切尔托老宅（65个/219秒）",
+  "title": "【全植物速刷】小石树田村·斯切尔托老宅（47个/184秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 527,
+  "timeout": 449,
   "teleport": {
     "name": "斯切尔托老宅",
     "province": "心愿原野",
@@ -18,9 +18,9 @@
     "纽扣松果",
     "路灯花",
     "小绵菊",
-    "兔兔妆粉"
+    "花伞藤萝"
   ],
-  "capacity": 65,
+  "capacity": 47,
   "points": [
     {
       "x": 9071.79,
@@ -63,17 +63,17 @@
       "params": {}
     },
     {
-      "x": 9135.33,
+      "x": 9135.32,
       "y": 10418.08,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 38.1
+        "seconds": 38.0
       }
     },
     {
-      "x": 9135.9,
+      "x": 9135.89,
       "y": 10426.08,
       "radius": 2.8,
       "jump": false,
@@ -81,7 +81,7 @@
       "params": {}
     },
     {
-      "x": 9123.9,
+      "x": 9123.89,
       "y": 10435.08,
       "radius": 2.8,
       "jump": true,
@@ -89,7 +89,7 @@
       "params": {}
     },
     {
-      "x": 9126.9,
+      "x": 9126.89,
       "y": 10444.08,
       "radius": 2.8,
       "jump": false,
@@ -97,91 +97,73 @@
       "params": {}
     },
     {
-      "x": 9130.9,
-      "y": 10453.24,
+      "x": 9130.89,
+      "y": 10453.23,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 45.7
+        "seconds": 45.8
       }
     },
     {
-      "x": 9126.9,
-      "y": 10473.24,
+      "x": 9123.89,
+      "y": 10437.73,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9126.89,
+      "y": 10419.73,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9123.89,
+      "y": 10383.73,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 9120.9,
-      "y": 10482.24,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 9114.9,
-      "y": 10503.24,
+      "x": 9124.89,
+      "y": 10381.73,
       "radius": 3.2,
-      "jump": true,
+      "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 8.8
+        "seconds": 21.8
       }
     },
     {
-      "x": 9117.9,
-      "y": 10515.24,
+      "x": 9107.06,
+      "y": 10378.28,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 9138.9,
-      "y": 10521.24,
+      "x": 9107.06,
+      "y": 10375.28,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9099.06,
+      "y": 10370.28,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 14.4
-      }
-    },
-    {
-      "x": 9150.9,
-      "y": 10518.24,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 9165.9,
-      "y": 10503.24,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 9180.9,
-      "y": 10497.24,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 9187.25,
-      "y": 10501.67,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 34.4
+        "seconds": 11.7
       }
     }
   ]

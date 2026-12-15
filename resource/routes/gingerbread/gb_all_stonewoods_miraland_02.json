@@ -35,58 +35,42 @@
       }
     },
     {
-      "x": 9346.38,
-      "y": 10406.19,
+      "x": 9348.39,
+      "y": 10409.19,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 9346.38,
-      "y": 10433.19,
+      "x": 9345.39,
+      "y": 10439.19,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 9343.38,
-      "y": 10436.19,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 9341.38,
+      "x": 9340.39,
       "y": 10439.77,
       "radius": 3.2,
-      "jump": false,
+      "jump": true,
       "action": "wait",
       "params": {
         "seconds": 65.0
       }
     },
     {
-      "x": 9343.38,
-      "y": 10436.15,
+      "x": 9369.39,
+      "y": 10439.15,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 9349.38,
-      "y": 10430.15,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 9370.38,
-      "y": 10433.15,
+      "x": 9372.39,
+      "y": 10439.15,
       "radius": 2.8,
       "jump": false,
       "action": "",
@@ -96,7 +80,7 @@
       "x": 9374.6,
       "y": 10437.15,
       "radius": 3.2,
-      "jump": false,
+      "jump": true,
       "action": "wait",
       "params": {
         "seconds": 65.0

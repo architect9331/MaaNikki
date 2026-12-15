@@ -2,7 +2,7 @@
   "schema_version": 1,
   "kind": "route_collection",
   "id": "aoe_col_04_godmother_rare_animals",
-  "title": "【仙踪绮遇合集】传奇稀有动物 26.5m 巡猎（5条）",
+  "title": "【仙踪绮遇合集】传奇稀有动物 26.5m 巡猎（6条）",
   "continue_on_failure": true,
   "routes": [
     {
@@ -24,6 +24,10 @@
     {
       "route": "aoe_animal_rare_miraland_05",
       "title": "【仙踪动物清·传奇稀有毛羽】祈愿树林·巨树浅滩（预计1个/23秒）"
+    },
+    {
+      "route": "aoe_animal_rare_miraland_06",
+      "title": "【仙踪动物清·传奇稀有毛羽】祈愿树林·花谷瀑布（预计2个/60秒）"
     }
   ]
 }

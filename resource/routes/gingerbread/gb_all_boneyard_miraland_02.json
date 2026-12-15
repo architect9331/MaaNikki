@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "id": "gb_all_boneyard_miraland_02",
-  "title": "【全材料·埋骨地】埋骨地·大拉姆居落迎厅入口（139个/401秒）",
+  "title": "【全材料·埋骨地】埋骨地·大拉姆居落迎厅入口（150个/473秒）",
   "map": "miraland",
   "start_radius": 12,
   "timeout": 900,
@@ -19,9 +19,10 @@
     "风舞花",
     "蓝珀鸟羽",
     "满满果",
-    "木夹跳甲"
+    "木夹跳甲",
+    "名流鸦羽"
   ],
-  "capacity": 139,
+  "capacity": 150,
   "points": [
     {
       "x": 6985.2,
@@ -131,7 +132,7 @@
     },
     {
       "x": 6949.13,
-      "y": 4563.03,
+      "y": 4563.02,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
@@ -140,16 +141,16 @@
       }
     },
     {
-      "x": 6940.42,
-      "y": 4559.03,
+      "x": 6939.67,
+      "y": 4556.02,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 6922.42,
-      "y": 4568.03,
+      "x": 6921.67,
+      "y": 4571.02,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
@@ -158,16 +159,26 @@
       }
     },
     {
-      "x": 6901.42,
-      "y": 4571.03,
+      "x": 6918.67,
+      "y": 4568.02,
       "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6897.67,
+      "y": 4574.02,
+      "radius": 3.2,
       "jump": true,
-      "action": "",
-      "params": {}
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
     },
     {
-      "x": 6889.42,
-      "y": 4589.03,
+      "x": 6876.67,
+      "y": 4589.02,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
@@ -176,42 +187,26 @@
       }
     },
     {
-      "x": 6871.42,
-      "y": 4604.03,
+      "x": 6864.67,
+      "y": 4616.02,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 38.7
+        "seconds": 39.6
       }
     },
     {
-      "x": 6868.42,
-      "y": 4616.03,
+      "x": 6864.67,
+      "y": 4628.02,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 6874.42,
-      "y": 4622.03,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 6877.42,
-      "y": 4643.03,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 6878.42,
-      "y": 4646.95,
+      "x": 6880.67,
+      "y": 4646.89,
       "radius": 3.2,
       "jump": false,
       "action": "wait",

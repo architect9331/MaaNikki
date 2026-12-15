@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
   "id": "gb_all_serenity_serenity_04",
-  "title": "【全材料·无忧岛】无忧岛·布露村村口（9个/52秒）",
+  "title": "【全材料·无忧岛】无忧岛·布露村村口（9个/53秒）",
   "map": "serenity",
   "start_radius": 12,
-  "timeout": 160,
+  "timeout": 161,
   "teleport": {
     "name": "布露村村口",
     "province": "心愿原野",
@@ -29,7 +29,7 @@
       "params": {}
     },
     {
-      "x": 893.21,
+      "x": 893.23,
       "y": 411.18,
       "radius": 2.8,
       "jump": false,
@@ -37,7 +37,7 @@
       "params": {}
     },
     {
-      "x": 887.21,
+      "x": 887.23,
       "y": 417.18,
       "radius": 2.8,
       "jump": false,
@@ -45,13 +45,13 @@
       "params": {}
     },
     {
-      "x": 885.21,
+      "x": 885.23,
       "y": 415.04,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 33.3
+        "seconds": 33.9
       }
     }
   ]

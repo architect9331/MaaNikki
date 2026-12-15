@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "id": "aoe_animal_iz_miraland_01",
-  "title": "【仙踪动物清·伊赞之土】埋骨地·蓝池东侧修习所渡口（预计38个/54秒）",
+  "title": "【仙踪动物清·伊赞之土】埋骨地·蓝池东侧修习所渡口（预计38个/53秒）",
   "map": "miraland",
   "gather_profile": "godmother",
   "start_radius": 12,
-  "timeout": 175,
+  "timeout": 173,
   "teleport": {
     "name": "蓝池东侧修习所渡口",
     "province": "伊赞之土",
@@ -31,16 +31,16 @@
       "params": {}
     },
     {
-      "x": 7663.96,
-      "y": 4965.07,
+      "x": 7660.96,
+      "y": 4962.07,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7669.96,
-      "y": 4947.07,
+      "x": 7672.96,
+      "y": 4944.07,
       "radius": 2.8,
       "jump": true,
       "action": "",
@@ -48,7 +48,7 @@
     },
     {
       "x": 7681.96,
-      "y": 4929.07,
+      "y": 4926.07,
       "radius": 2.8,
       "jump": true,
       "action": "",
@@ -123,16 +123,24 @@
       "params": {}
     },
     {
-      "x": 7662.2,
-      "y": 4962.07,
+      "x": 7674.2,
+      "y": 4938.07,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7659.2,
-      "y": 4977.07,
+      "x": 7674.2,
+      "y": 4941.07,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7656.2,
+      "y": 4971.07,
       "radius": 2.8,
       "jump": false,
       "action": "",

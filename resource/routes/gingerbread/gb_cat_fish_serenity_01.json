@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
   "id": "gb_cat_fish_serenity_01",
-  "title": "【全鱼类垂钓】无忧岛·守望之地（14个/57秒）",
+  "title": "【全鱼类垂钓】无忧岛·守望之地（14个/55秒）",
   "map": "serenity",
   "start_radius": 12,
-  "timeout": 171,
+  "timeout": 167,
   "teleport": {
     "name": "守望之地",
     "province": "心愿原野",
@@ -36,15 +36,7 @@
       "params": {}
     },
     {
-      "x": 806.59,
-      "y": 510.79,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 815.59,
+      "x": 800.59,
       "y": 516.79,
       "radius": 2.8,
       "jump": false,
@@ -52,15 +44,23 @@
       "params": {}
     },
     {
-      "x": 815.59,
+      "x": 803.59,
       "y": 522.79,
       "radius": 2.8,
-      "jump": true,
+      "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 809.59,
+      "x": 812.59,
+      "y": 528.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 806.59,
       "y": 537.79,
       "radius": 2.8,
       "jump": false,
@@ -68,8 +68,8 @@
       "params": {}
     },
     {
-      "x": 800.88,
-      "y": 535.58,
+      "x": 800.9,
+      "y": 535.59,
       "radius": 3.2,
       "jump": false,
       "action": "wait",

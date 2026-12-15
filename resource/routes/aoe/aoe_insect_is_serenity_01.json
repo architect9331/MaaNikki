@@ -38,7 +38,7 @@
     },
     {
       "x": 1067.65,
-      "y": 442.98,
+      "y": 442.95,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",

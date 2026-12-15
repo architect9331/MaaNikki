@@ -1,0 +1,250 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_cc_miraland_02",
+  "title": "【仙踪动物清·西西亚】西西亚城·女王十字中央车站前（预计27个/69秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 211,
+  "teleport": {
+    "name": "女王十字中央车站前",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 18609.868,
+    "y": 5453.986
+  },
+  "material": "仙踪动物清·西西亚",
+  "count_materials": [
+    "卷耳绒团",
+    "晨暮尾羽",
+    "船长鸥羽",
+    "礼服毛团",
+    "汪汪毛线",
+    "鸭獭绒团",
+    "夜爵绒毛",
+    "巨星驼绒"
+  ],
+  "capacity": 27,
+  "points": [
+    {
+      "x": 18609.87,
+      "y": 5453.99,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18612.63,
+      "y": 5470.99,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18601.63,
+      "y": 5482.02,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 7
+      }
+    },
+    {
+      "x": 18616.85,
+      "y": 5499.02,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18607.85,
+      "y": 5514.02,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18604.85,
+      "y": 5517.02,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18598.85,
+      "y": 5538.02,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18599.85,
+      "y": 5553.89,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 8
+      }
+    },
+    {
+      "x": 18599.27,
+      "y": 5547.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18602.27,
+      "y": 5544.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18596.27,
+      "y": 5535.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18599.27,
+      "y": 5532.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18599.27,
+      "y": 5520.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18584.27,
+      "y": 5505.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18584.27,
+      "y": 5499.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18581.27,
+      "y": 5496.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18572.27,
+      "y": 5478.16,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18549.27,
+      "y": 5461.16,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    },
+    {
+      "x": 18551.27,
+      "y": 5450.27,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18545.27,
+      "y": 5435.27,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18563.27,
+      "y": 5405.27,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18559.29,
+      "y": 5397.27,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 3
+      }
+    },
+    {
+      "x": 18573.29,
+      "y": 5397.63,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18600.29,
+      "y": 5373.63,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18613.68,
+      "y": 5359.63,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 5
+      }
+    }
+  ]
+}

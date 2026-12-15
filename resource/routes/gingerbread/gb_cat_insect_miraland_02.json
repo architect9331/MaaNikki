@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "id": "gb_cat_insect_miraland_02",
-  "title": "【全昆虫速刷】磐城·环圃一层种植区（85个/241秒）",
+  "title": "【全昆虫速刷】磐城·环圃一层种植区（86个/241秒）",
   "map": "miraland",
   "start_radius": 12,
   "timeout": 575,
@@ -22,7 +22,7 @@
     "纽扣松果",
     "金轴蜻蜓"
   ],
-  "capacity": 85,
+  "capacity": 86,
   "points": [
     {
       "x": 3514.09,
@@ -36,7 +36,7 @@
     },
     {
       "x": 3474.27,
-      "y": 4044.6,
+      "y": 4044.61,
       "radius": 3.2,
       "jump": true,
       "action": "wait",
@@ -45,7 +45,7 @@
       }
     },
     {
-      "x": 3660.63,
+      "x": 3660.61,
       "y": 4117.63,
       "radius": 3.2,
       "jump": false,

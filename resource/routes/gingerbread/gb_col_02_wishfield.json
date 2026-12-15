@@ -11,31 +11,31 @@
     },
     {
       "route": "gb_all_florawish_miraland_02",
-      "title": "【全材料·花愿镇】花愿镇·镇长宅邸前（30个/173秒）"
+      "title": "【全材料·花愿镇】花愿镇·镇长宅邸前（29个/167秒）"
     },
     {
       "route": "gb_all_florawish_miraland_03",
-      "title": "【全材料·花愿镇】花愿镇·洞察圣堂前（12个/73秒）"
+      "title": "【全材料·花愿镇】花愿镇·心愿花街（20个/136秒）"
     },
     {
       "route": "gb_all_breezy_miraland_01",
-      "title": "【全材料·微风绿野】微风绿野·遗迹山坡（15个/77秒）"
-    },
-    {
-      "route": "gb_all_breezy_miraland_02",
       "title": "【全材料·微风绿野】微风绿野·绿野货运码头（12个/64秒）"
     },
     {
+      "route": "gb_all_breezy_miraland_02",
+      "title": "【全材料·微风绿野】微风绿野·遗迹山坡（15个/81秒）"
+    },
+    {
       "route": "gb_all_breezy_miraland_03",
-      "title": "【全材料·微风绿野】微风绿野·河畔山地林间道（13个/75秒）"
+      "title": "【全材料·微风绿野】微风绿野·废弃疯愿之子营地前哨站（11个/62秒）"
     },
     {
       "route": "gb_all_breezy_miraland_04",
-      "title": "【全材料·微风绿野】微风绿野·悠悠垂钓协会花愿镇分部（10个/59秒）"
+      "title": "【全材料·微风绿野】微风绿野·河畔山地林间道（13个/75秒）"
     },
     {
       "route": "gb_all_stonewoods_miraland_01",
-      "title": "【全材料·小石树田村】小石树田村·落石谷（20个/86秒）"
+      "title": "【全材料·小石树田村】小石树田村·落石谷（20个/87秒）"
     },
     {
       "route": "gb_all_stonewoods_miraland_02",
@@ -47,7 +47,7 @@
     },
     {
       "route": "gb_all_abandoned_miraland_01",
-      "title": "【全材料·石树田无人区】石树田无人区·星空钓场旁（小道）（23个/139秒）"
+      "title": "【全材料·石树田无人区】石树田无人区·星空钓场旁（小道）（21个/125秒）"
     },
     {
       "route": "gb_all_abandoned_miraland_02",
@@ -55,11 +55,11 @@
     },
     {
       "route": "gb_all_abandoned_miraland_03",
-      "title": "【全材料·石树田无人区】石树田无人区·麦田旁（6个/57秒）"
+      "title": "【全材料·石树田无人区】石树田无人区·乘风磨坊入口（11个/118秒）"
     },
     {
       "route": "gb_all_abandoned_miraland_04",
-      "title": "【全材料·石树田无人区】石树田无人区·乘风磨坊入口（10个/114秒）"
+      "title": "【全材料·石树田无人区】石树田无人区·麦田旁（6个/57秒）"
     },
     {
       "route": "gb_all_wishing_miraland_01",
@@ -67,15 +67,15 @@
     },
     {
       "route": "gb_all_wishing_miraland_02",
-      "title": "【全材料·祈愿树林】祈愿树林·幽林山洞（10个/51秒）"
+      "title": "【全材料·祈愿树林】祈愿树林·古铸剑遗址入口（33个/190秒）"
     },
     {
       "route": "gb_all_wishing_miraland_03",
-      "title": "【全材料·祈愿树林】祈愿树林·守卫遗址（25个/142秒）"
+      "title": "【全材料·祈愿树林】祈愿树林·守卫遗址（17个/107秒）"
     },
     {
       "route": "gb_all_wishing_miraland_04",
-      "title": "【全材料·祈愿树林】祈愿树林·愿望质检中心前（19个/123秒）"
+      "title": "【全材料·祈愿树林】祈愿树林·幽林山洞（9个/55秒）"
     }
   ]
 }

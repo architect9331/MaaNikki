@@ -2,12 +2,12 @@
   "schema_version": 1,
   "kind": "route_collection",
   "id": "aoe_col_03_godmother_animals",
-  "title": "【仙踪绮遇合集】全地图动物 26.5m 移动瞬清（12条）",
+  "title": "【仙踪绮遇合集】全地图动物 26.5m 移动瞬清（16条）",
   "continue_on_failure": true,
   "routes": [
     {
       "route": "aoe_animal_wf_miraland_01",
-      "title": "【仙踪动物清·心愿原野】小石树田村·村居岔路（预计51个/66秒）"
+      "title": "【仙踪动物清·心愿原野】小石树田村·村居岔路（预计51个/70秒）"
     },
     {
       "route": "aoe_animal_wf_miraland_02",
@@ -15,23 +15,23 @@
     },
     {
       "route": "aoe_animal_wf_miraland_03",
-      "title": "【仙踪动物清·心愿原野】花愿镇·镇长宅邸前（预计18个/56秒）"
+      "title": "【仙踪动物清·心愿原野】花愿镇·镇长宅邸前（预计18个/55秒）"
     },
     {
       "route": "aoe_animal_wf_miraland_04",
-      "title": "【仙踪动物清·心愿原野】小石树田村·斯切尔托老宅（预计16个/58秒）"
+      "title": "【仙踪动物清·心愿原野】花愿镇·心愿花街（预计19个/68秒）"
     },
     {
       "route": "aoe_animal_wf_miraland_05",
-      "title": "【仙踪动物清·心愿原野】花愿镇·心愿花街（预计19个/69秒）"
+      "title": "【仙踪动物清·心愿原野】小石树田村·斯切尔托老宅（预计16个/58秒）"
     },
     {
       "route": "aoe_animal_iz_miraland_01",
-      "title": "【仙踪动物清·伊赞之土】埋骨地·蓝池东侧修习所渡口（预计38个/54秒）"
+      "title": "【仙踪动物清·伊赞之土】埋骨地·蓝池东侧修习所渡口（预计38个/53秒）"
     },
     {
       "route": "aoe_animal_iz_miraland_02",
-      "title": "【仙踪动物清·伊赞之土】埋骨地·古息坡道（预计35个/52秒）"
+      "title": "【仙踪动物清·伊赞之土】埋骨地·古息坡道（预计34个/52秒）"
     },
     {
       "route": "aoe_animal_iz_miraland_03",
@@ -40,6 +40,22 @@
     {
       "route": "aoe_animal_iz_miraland_04",
       "title": "【仙踪动物清·伊赞之土】埋骨地·纪念地（预计14个/38秒）"
+    },
+    {
+      "route": "aoe_animal_cc_miraland_01",
+      "title": "【仙踪动物清·西西亚】西西亚城·西西亚艺术学院正门（预计8个/14秒）"
+    },
+    {
+      "route": "aoe_animal_cc_miraland_02",
+      "title": "【仙踪动物清·西西亚】西西亚城·女王十字中央车站前（预计27个/69秒）"
+    },
+    {
+      "route": "aoe_animal_cc_miraland_03",
+      "title": "【仙踪动物清·西西亚】西西亚城·百舸街入口（预计47个/123秒）"
+    },
+    {
+      "route": "aoe_animal_cc_miraland_04",
+      "title": "【仙踪动物清·西西亚】西西亚城·西西亚搭配师协会前（预计51个/136秒）"
     },
     {
       "route": "aoe_animal_is_danqing_01",

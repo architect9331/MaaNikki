@@ -29,7 +29,7 @@
     },
     {
       "x": 3955.37,
-      "y": 2775.96,
+      "y": 2775.93,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -41,8 +41,8 @@
       }
     },
     {
-      "x": 3971.91,
-      "y": 2710.42,
+      "x": 3971.9,
+      "y": 2710.43,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -67,8 +67,8 @@
       }
     },
     {
-      "x": 4031.19,
-      "y": 2639.74,
+      "x": 4031.17,
+      "y": 2639.73,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -81,7 +81,7 @@
     },
     {
       "x": 3987.83,
-      "y": 2631.61,
+      "y": 2631.6,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",

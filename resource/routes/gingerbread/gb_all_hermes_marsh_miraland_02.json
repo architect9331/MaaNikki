@@ -1,0 +1,59 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_hermes_marsh_miraland_02",
+  "title": "【全材料·浊息之沼】茜尔梅斯·浊息之沼·迷岸雾林（58个/240秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 573,
+  "teleport": {
+    "name": "迷岸雾林",
+    "province": "西西亚",
+    "region": "茜尔梅斯·浊息之沼",
+    "x": 16786.442,
+    "y": 6231.123
+  },
+  "material": "全材料·浊息之沼",
+  "count_materials": [
+    "珠链蝶",
+    "小绵菊",
+    "未坠之露",
+    "漆星瓢虫",
+    "花曲天牛",
+    "满满果",
+    "蓝珀鸟羽",
+    "抱抱绒团"
+  ],
+  "capacity": 58,
+  "points": [
+    {
+      "x": 16786.44,
+      "y": 6231.12,
+      "radius": 8.5,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16720.17,
+      "y": 6200.49,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16768.42,
+      "y": 6217.35,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

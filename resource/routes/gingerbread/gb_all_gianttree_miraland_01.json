@@ -1,59 +1,140 @@
 {
   "schema_version": 3,
   "id": "gb_all_gianttree_miraland_01",
-  "title": "【全材料·巨木之森】巨木之森·巨矛前驿站（14个/82秒）",
+  "title": "【全材料·巨木之森】巨木之森·古木荫地附近遗迹（28个/158秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 226,
+  "timeout": 393,
   "teleport": {
-    "name": "巨矛前驿站",
+    "name": "古木荫地附近遗迹",
     "province": "伊赞之土",
     "region": "巨木之森",
-    "x": 4387.351,
-    "y": 7929.628
+    "x": 3704.478,
+    "y": 9230.438
   },
   "material": "全材料·巨木之森",
   "count_materials": [
+    "发卡蚱蜢",
     "小野菊",
     "满满果",
-    "行鹭羽",
-    "路灯花",
-    "草裙毛团"
+    "结结蕨",
+    "蓝珀鸟羽",
+    "探险家蜜蜂",
+    "垂穗魔果",
+    "绒领毛团",
+    "朝朝蝶",
+    "暮暮蝶"
   ],
-  "capacity": 14,
+  "capacity": 28,
   "points": [
     {
-      "x": 4387.35,
-      "y": 7929.63,
+      "x": 3704.48,
+      "y": 9230.44,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 4392.35,
-      "y": 7934.38,
+      "x": 3709.48,
+      "y": 9238.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3712.48,
+      "y": 9238.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3718.48,
+      "y": 9232.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3730.48,
+      "y": 9232.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3751.48,
+      "y": 9202.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3787.48,
+      "y": 9193.54,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 10.2
+      }
+    },
+    {
+      "x": 3796.48,
+      "y": 9193.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3808.48,
+      "y": 9181.54,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 32.3
+      }
+    },
+    {
+      "x": 3796.48,
+      "y": 9169.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3790.48,
+      "y": 9148.54,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3769.48,
+      "y": 9148.54,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 4419.35,
-      "y": 7922.38,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 4431.77,
-      "y": 7920.38,
+      "x": 3763.12,
+      "y": 9158.54,
       "radius": 3.2,
-      "jump": false,
+      "jump": true,
       "action": "wait",
       "params": {
-        "seconds": 58.6
+        "seconds": 58.5
       }
     }
   ]

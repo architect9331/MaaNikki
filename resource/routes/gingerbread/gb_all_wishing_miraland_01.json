@@ -39,12 +39,12 @@
     },
     {
       "x": 11935.58,
-      "y": 9115.47,
+      "y": 9115.48,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 37.0
+        "seconds": 37.1
       }
     }
   ]

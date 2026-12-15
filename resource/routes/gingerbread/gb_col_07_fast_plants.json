@@ -1,29 +1,29 @@
 {
   "schema_version": 1,
   "kind": "route_collection",
-  "id": "gb_col_06_fast_plants",
+  "id": "gb_col_07_fast_plants",
   "title": "【姜饼人合集】全植物高密采集跑图合集（8条）",
   "continue_on_failure": true,
   "routes": [
     {
       "route": "gb_cat_plant_miraland_01",
-      "title": "【全植物速刷】小石树田村·斯切尔托老宅（65个/219秒）"
+      "title": "【全植物速刷】小石树田村·斯切尔托老宅（47个/184秒）"
     },
     {
-      "route": "gb_cat_plant_miraland_02",
-      "title": "【全植物速刷】小石树田村·小石树田村入口（43个/167秒）"
+      "route": "gb_cat_plant_serenity_02",
+      "title": "【全植物速刷】无忧岛·守望之地（14个/55秒）"
     },
     {
       "route": "gb_cat_plant_miraland_03",
-      "title": "【全植物速刷】磐城·环圃一层种植区（50个/195秒）"
+      "title": "【全植物速刷】微风绿野·捕虫小屋（46个/189秒）"
     },
     {
-      "route": "gb_cat_plant_serenity_04",
-      "title": "【全植物速刷】无忧岛·守望之地（14个/57秒）"
+      "route": "gb_cat_plant_miraland_04",
+      "title": "【全植物速刷】花愿镇·心愿花街（49个/205秒）"
     },
     {
       "route": "gb_cat_plant_miraland_05",
-      "title": "【全植物速刷】小石树田村·紫穗草花田（41个/169秒）"
+      "title": "【全植物速刷】西西亚城·西西亚艺术学院前广场（46个/193秒）"
     },
     {
       "route": "gb_cat_plant_miraland_06",
@@ -35,7 +35,7 @@
     },
     {
       "route": "gb_cat_plant_miraland_08",
-      "title": "【全植物速刷】小石树田村·落石谷（32个/142秒）"
+      "title": "【全植物速刷】西西亚城·瓦芙洛尔村（43个/186秒）"
     }
   ]
 }

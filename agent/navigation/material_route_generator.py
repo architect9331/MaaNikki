@@ -71,6 +71,8 @@ SPECIAL_MECHANISM_NOTES: dict[str, str] = {
     "284": "烛融花/烛荧花随昼夜自动切换形态，全天候均可拾取对应时段形态。",
     "286": "蓝鳞晶常贴附峭壁且重叠聚集，已滤除极陡岩壁并抑制同点位堆叠虚高。",
     "73": "围巾蚯蚓会周期性缩回土丘，单轮可拾取数量可能略有波动。",
+    "30004": "夜爵绒蝠多栖息于西西亚高空建筑檐角或塔楼（高差常超 20m），已优先筛选低处可达点位。",
+    "30036": "布里欧灯球果部分挂于梧桐高枝，已优先保留低矮可触及点位。",
 }
 
 
@@ -134,6 +136,9 @@ EXCLUDED_INDOOR_SPIRES = frozenset({
     "幽灵列车入口",
     "乘风磨坊中层",
     "火锅坊",
+    "摇篮",
+    "艺术的裂隙",
+    "“理想之城”",
 })
 
 # Verified unmodeled static prop footprints (map_id -> list of (x_min, y_min, x_max, y_max) in map px)
@@ -570,18 +575,27 @@ class PearPalMaterialCatalog:
         self.spires_by_map: dict[str, list[SpireCheckpoint]] = {}
 
     def load(self, refresh: bool = False) -> None:
-        raw_data = None
+        cached_data = None
+        builtin_data = None
         if not refresh and self.cache_path.is_file():
             if time.time() - self.cache_path.stat().st_mtime < 86400 * 30:
                 try:
-                    raw_data = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                    cached_data = json.loads(self.cache_path.read_text(encoding="utf-8"))
                 except Exception:
-                    raw_data = None
-        if raw_data is None and not refresh and self.builtin_path.is_file():
+                    cached_data = None
+        if not refresh and self.builtin_path.is_file():
             try:
-                raw_data = json.loads(self.builtin_path.read_text(encoding="utf-8"))
+                builtin_data = json.loads(self.builtin_path.read_text(encoding="utf-8"))
             except Exception:
-                raw_data = None
+                builtin_data = None
+        if cached_data is not None and builtin_data is not None:
+            c_ver = int(cached_data.get("schema_version") or 0)
+            b_ver = int(builtin_data.get("schema_version") or 0)
+            c_cats = len(cached_data.get("catalogs") or {})
+            b_cats = len(builtin_data.get("catalogs") or {})
+            raw_data = builtin_data if (b_ver > c_ver or b_cats > c_cats) else cached_data
+        else:
+            raw_data = cached_data if cached_data is not None else builtin_data
         if raw_data is None:
             raw_data = self._fetch_from_pearpal()
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)

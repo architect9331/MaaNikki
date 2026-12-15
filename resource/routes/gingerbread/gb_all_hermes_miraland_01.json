@@ -1,0 +1,90 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_hermes_miraland_01",
+  "title": "【全材料·茜尔梅斯】茜尔梅斯·生机温室（60个/162秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 403,
+  "teleport": {
+    "name": "生机温室",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 16052.164,
+    "y": 7170.358
+  },
+  "material": "全材料·茜尔梅斯",
+  "count_materials": [
+    "珠链蝶",
+    "发卡蚱蜢",
+    "小绵菊",
+    "蜜噜卜",
+    "未坠之露",
+    "花曲天牛",
+    "鸭獭绒团",
+    "圣忆花璃蝶",
+    "焰色雀翎"
+  ],
+  "capacity": 60,
+  "points": [
+    {
+      "x": 16052.16,
+      "y": 7170.36,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16049.7,
+      "y": 7187.36,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16037.7,
+      "y": 7196.36,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16038.7,
+      "y": 7198.72,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16037.7,
+      "y": 7195.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16064.7,
+      "y": 7177.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16067.9,
+      "y": 7178.45,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

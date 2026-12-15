@@ -1,0 +1,168 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_hermes_marsh_miraland_03",
+  "title": "【全材料·浊息之沼】茜尔梅斯·浊息之沼·迷失之冠（112个/532秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 900,
+  "teleport": {
+    "name": "迷失之冠",
+    "province": "西西亚",
+    "region": "茜尔梅斯·浊息之沼",
+    "x": 17268.232,
+    "y": 6629.129
+  },
+  "material": "全材料·浊息之沼",
+  "count_materials": [
+    "珠链蝶",
+    "未坠之露",
+    "漆星瓢虫",
+    "花曲天牛",
+    "甜吻绒蚊",
+    "发卡蚱蜢",
+    "蜜噜卜",
+    "揉纱鸢尾",
+    "小绵菊",
+    "圣忆花璃蝶",
+    "满满果"
+  ],
+  "capacity": 112,
+  "points": [
+    {
+      "x": 17268.23,
+      "y": 6629.13,
+      "radius": 8.5,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 43.3
+      }
+    },
+    {
+      "x": 17273.35,
+      "y": 6666.13,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 64.3
+      }
+    },
+    {
+      "x": 17273.35,
+      "y": 6702.13,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 17265.35,
+      "y": 6714.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17257.35,
+      "y": 6722.13,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 15.1
+      }
+    },
+    {
+      "x": 17261.35,
+      "y": 6758.13,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 17257.35,
+      "y": 6774.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17269.35,
+      "y": 6794.13,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 51.7
+      }
+    },
+    {
+      "x": 17265.35,
+      "y": 6814.13,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17264.35,
+      "y": 6820.79,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 17266.35,
+      "y": 6799.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17269.35,
+      "y": 6793.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17257.35,
+      "y": 6766.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17281.35,
+      "y": 6739.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17279.08,
+      "y": 6734.04,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

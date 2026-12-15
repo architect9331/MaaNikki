@@ -1,129 +1,233 @@
 {
   "schema_version": 3,
   "id": "gb_cat_animal_miraland_06",
-  "title": "【全动物清洁】花愿镇·镇长宅邸前（16个/105秒）",
+  "title": "【全动物清洁】西西亚城·松香街东侧（28个/185秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 275,
+  "timeout": 453,
   "teleport": {
-    "name": "镇长宅邸前",
-    "province": "心愿原野",
-    "region": "花愿镇",
-    "x": 10544.632,
-    "y": 9974.37
+    "name": "松香街东侧",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 18420.403,
+    "y": 5550.215
   },
   "material": "全动物清洁",
   "count_materials": [
+    "焰色雀翎",
+    "晴露蜜伞",
+    "蕾纱鸢尾",
     "小绵菊",
-    "蓝珀鸟羽",
-    "满满果",
-    "衬衫毛团",
+    "晨暮尾羽",
+    "布布果",
     "路灯花",
-    "汪汪毛线",
-    "纽扣松果"
+    "礼服毛团",
+    "鸭獭绒团",
+    "兔兔妆粉",
+    "雾妆兔绒",
+    "吐司毛团",
+    "卷耳绒团"
   ],
-  "capacity": 16,
+  "capacity": 28,
   "points": [
     {
-      "x": 10544.63,
-      "y": 9974.37,
+      "x": 18420.4,
+      "y": 5550.22,
       "radius": 8.5,
       "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18425.4,
+      "y": 5547.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18433.4,
+      "y": 5555.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18429.4,
+      "y": 5559.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18433.4,
+      "y": 5579.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18437.4,
+      "y": 5607.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18437.4,
+      "y": 5619.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18417.4,
+      "y": 5623.22,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18409.4,
+      "y": 5631.22,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18381.4,
+      "y": 5655.22,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18381.4,
+      "y": 5663.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18377.4,
+      "y": 5699.22,
+      "radius": 3.2,
+      "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 14.7
+        "seconds": 5.8
       }
     },
     {
-      "x": 10546.62,
-      "y": 9977.93,
+      "x": 18389.4,
+      "y": 5727.22,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10549.62,
-      "y": 9962.93,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10540.62,
-      "y": 9959.93,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10537.62,
-      "y": 9956.93,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10531.62,
-      "y": 9941.93,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10537.62,
-      "y": 9935.93,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10555.62,
-      "y": 9929.93,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10558.62,
-      "y": 9929.93,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10564.62,
-      "y": 9914.93,
+      "x": 18397.4,
+      "y": 5727.22,
       "radius": 3.2,
-      "jump": true,
+      "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 9.1
+        "seconds": 5.8
       }
     },
     {
-      "x": 10558.62,
-      "y": 9890.93,
+      "x": 18409.4,
+      "y": 5739.22,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10535.62,
-      "y": 9885.93,
+      "x": 18429.4,
+      "y": 5767.22,
       "radius": 3.2,
-      "jump": true,
+      "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 32.7
+        "seconds": 12.0
+      }
+    },
+    {
+      "x": 18437.4,
+      "y": 5767.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18445.4,
+      "y": 5763.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18465.4,
+      "y": 5767.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18497.4,
+      "y": 5763.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18513.4,
+      "y": 5759.22,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18529.4,
+      "y": 5759.22,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18529.4,
+      "y": 5723.22,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18526.2,
+      "y": 5715.3,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
       }
     }
   ]

@@ -1,104 +1,75 @@
 {
   "schema_version": 3,
   "id": "gb_cat_insect_miraland_03",
-  "title": "【全昆虫速刷】埋骨地·蓝池北侧疗愈地渡口（59个/260秒）",
+  "title": "【全昆虫速刷】茜尔梅斯·生机温室（56个/163秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 618,
+  "timeout": 404,
   "teleport": {
-    "name": "蓝池北侧疗愈地渡口",
-    "province": "伊赞之土",
-    "region": "埋骨地",
-    "x": 7605.469,
-    "y": 4714.484
+    "name": "生机温室",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 16052.164,
+    "y": 7170.358
   },
   "material": "全昆虫速刷",
   "count_materials": [
-    "珠链蝶"
+    "珠链蝶",
+    "小绵菊",
+    "发卡蚱蜢",
+    "未坠之露",
+    "蜜噜卜",
+    "圣忆花璃蝶",
+    "花曲天牛",
+    "漆星瓢虫"
   ],
-  "capacity": 59,
+  "capacity": 56,
   "points": [
     {
-      "x": 7605.47,
-      "y": 4714.48,
+      "x": 16052.16,
+      "y": 7170.36,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7607.47,
-      "y": 4694.66,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 4.8
-      }
-    },
-    {
-      "x": 7619.47,
-      "y": 4658.66,
+      "x": 16046.91,
+      "y": 7190.36,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7634.47,
-      "y": 4625.66,
+      "x": 16035.91,
+      "y": 7194.33,
       "radius": 3.2,
-      "jump": false,
+      "jump": true,
       "action": "wait",
       "params": {
         "seconds": 65.0
       }
     },
     {
-      "x": 7634.47,
-      "y": 4607.66,
+      "x": 16052.91,
+      "y": 7182.28,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7620.95,
-      "y": 4602.66,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 65.0
-      }
-    },
-    {
-      "x": 7629.9,
-      "y": 4604.66,
+      "x": 16043.91,
+      "y": 7161.28,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 7635.9,
-      "y": 4616.66,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7623.9,
-      "y": 4649.66,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7618.9,
-      "y": 4655.54,
+      "x": 16045.14,
+      "y": 7159.28,
       "radius": 3.2,
       "jump": false,
       "action": "wait",

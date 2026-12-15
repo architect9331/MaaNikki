@@ -30,7 +30,7 @@
       "params": {}
     },
     {
-      "x": 2893.81,
+      "x": 2896.81,
       "y": 8598.91,
       "radius": 2.8,
       "jump": false,
@@ -38,15 +38,7 @@
       "params": {}
     },
     {
-      "x": 2896.81,
-      "y": 8601.91,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 2899.81,
+      "x": 2902.81,
       "y": 8604.91,
       "radius": 2.8,
       "jump": false,
@@ -54,18 +46,10 @@
       "params": {}
     },
     {
-      "x": 2914.81,
-      "y": 8622.91,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
       "x": 2917.81,
       "y": 8631.91,
       "radius": 2.8,
-      "jump": false,
+      "jump": true,
       "action": "",
       "params": {}
     },
@@ -162,7 +146,7 @@
       "params": {}
     },
     {
-      "x": 3006.15,
+      "x": 3006.14,
       "y": 8524.91,
       "radius": 3.2,
       "jump": true,

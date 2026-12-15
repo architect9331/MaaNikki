@@ -1,97 +1,79 @@
 {
   "schema_version": 3,
   "id": "gb_cat_rare_legendary_animal_miraland_02",
-  "title": "【贵族卷毛】微风绿野·捕虫小屋（2个/61秒）",
+  "title": "【天星之羽】石树田无人区·星空钓场顶端（1个/28秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 179,
+  "timeout": 120,
   "teleport": {
-    "name": "捕虫小屋",
+    "name": "星空钓场顶端",
     "province": "心愿原野",
-    "region": "微风绿野",
-    "x": 10143.896,
-    "y": 10474.933
+    "region": "石树田无人区",
+    "x": 7822.938,
+    "y": 9184.401
   },
-  "material": "贵族卷毛",
+  "material": "天星之羽",
   "count_materials": [
-    "小绵菊",
-    "骑士马鬃",
-    "贵族卷毛"
+    "天星之羽"
   ],
-  "capacity": 16,
+  "capacity": 1,
   "points": [
     {
-      "x": 10143.9,
-      "y": 10474.93,
+      "x": 7822.94,
+      "y": 9184.4,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10144.9,
-      "y": 10479.93,
+      "x": 7821.94,
+      "y": 9180.4,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10176.9,
-      "y": 10499.93,
+      "x": 7824.94,
+      "y": 9177.4,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10204.9,
-      "y": 10519.93,
+      "x": 7827.94,
+      "y": 9180.4,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10212.9,
-      "y": 10539.93,
+      "x": 7836.94,
+      "y": 9198.4,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10212.9,
-      "y": 10575.93,
+      "x": 7842.94,
+      "y": 9207.4,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10220.9,
-      "y": 10595.93,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10252.9,
-      "y": 10607.93,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10258.58,
-      "y": 10607.84,
+      "x": 7845.9,
+      "y": 9210.3,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 15.3
+        "seconds": 4.8
       }
     }
   ]

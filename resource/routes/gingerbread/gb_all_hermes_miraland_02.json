@@ -1,0 +1,179 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_hermes_miraland_02",
+  "title": "【全材料·茜尔梅斯】茜尔梅斯·澄净之冠（107个/319秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 747,
+  "teleport": {
+    "name": "澄净之冠",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 16135.52,
+    "y": 7168.007
+  },
+  "material": "全材料·茜尔梅斯",
+  "count_materials": [
+    "珠链蝶",
+    "发卡蚱蜢",
+    "小绵菊",
+    "揉纱鸢尾",
+    "圣忆花璃蝶",
+    "漆星瓢虫",
+    "蜜噜卜",
+    "花曲天牛",
+    "焰色雀翎",
+    "鸭獭绒团"
+  ],
+  "capacity": 107,
+  "points": [
+    {
+      "x": 16135.52,
+      "y": 7168.01,
+      "radius": 8.5,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 10.4
+      }
+    },
+    {
+      "x": 16134.78,
+      "y": 7203.01,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 10.1
+      }
+    },
+    {
+      "x": 16134.78,
+      "y": 7227.01,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16116.78,
+      "y": 7236.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16104.78,
+      "y": 7227.01,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 30.5
+      }
+    },
+    {
+      "x": 16092.78,
+      "y": 7212.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16083.78,
+      "y": 7209.01,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16083.78,
+      "y": 7203.01,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16092.78,
+      "y": 7188.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16092.78,
+      "y": 7185.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16095.78,
+      "y": 7182.01,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16099.78,
+      "y": 7185.68,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16098.13,
+      "y": 7181.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16095.13,
+      "y": 7181.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16086.13,
+      "y": 7199.68,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16071.13,
+      "y": 7208.68,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16069.13,
+      "y": 7207.35,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

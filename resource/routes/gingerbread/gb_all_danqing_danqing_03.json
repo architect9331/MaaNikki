@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "id": "gb_all_danqing_danqing_03",
-  "title": "【全材料·丹青屿】丹青屿·栖龙峰侧峰（13个/83秒）",
+  "title": "【全材料·丹青屿】丹青屿·栖龙峰侧峰（13个/82秒）",
   "map": "danqing",
   "start_radius": 12,
   "timeout": 227,
@@ -28,20 +28,20 @@
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 19.7
+        "seconds": 19.6
       }
     },
     {
-      "x": 1069.95,
-      "y": 280.51,
+      "x": 1069.94,
+      "y": 280.52,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 1055.95,
-      "y": 266.51,
+      "x": 1055.94,
+      "y": 266.52,
       "radius": 3.2,
       "jump": false,
       "action": "wait",

@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "id": "aoe_animal_wf_miraland_01",
-  "title": "【仙踪动物清·心愿原野】小石树田村·村居岔路（预计51个/66秒）",
+  "title": "【仙踪动物清·心愿原野】小石树田村·村居岔路（预计51个/70秒）",
   "map": "miraland",
   "gather_profile": "godmother",
   "start_radius": 12,
-  "timeout": 202,
+  "timeout": 213,
   "teleport": {
     "name": "村居岔路",
     "province": "心愿原野",
@@ -35,7 +35,7 @@
       "params": {}
     },
     {
-      "x": 9389.25,
+      "x": 9389.26,
       "y": 10527.17,
       "radius": 2.8,
       "jump": true,
@@ -43,7 +43,7 @@
       "params": {}
     },
     {
-      "x": 9383.25,
+      "x": 9383.26,
       "y": 10509.17,
       "radius": 2.8,
       "jump": false,
@@ -51,7 +51,7 @@
       "params": {}
     },
     {
-      "x": 9372.25,
+      "x": 9372.26,
       "y": 10510.17,
       "radius": 3.2,
       "jump": false,
@@ -63,7 +63,7 @@
       }
     },
     {
-      "x": 9383.25,
+      "x": 9383.26,
       "y": 10491.51,
       "radius": 2.8,
       "jump": true,
@@ -71,7 +71,7 @@
       "params": {}
     },
     {
-      "x": 9383.25,
+      "x": 9383.26,
       "y": 10455.51,
       "radius": 2.8,
       "jump": false,
@@ -99,7 +99,7 @@
       "params": {}
     },
     {
-      "x": 9361.02,
+      "x": 9367.02,
       "y": 10461.51,
       "radius": 2.8,
       "jump": false,
@@ -107,8 +107,16 @@
       "params": {}
     },
     {
-      "x": 9337.02,
-      "y": 10461.51,
+      "x": 9343.02,
+      "y": 10440.51,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9328.02,
+      "y": 10446.51,
       "radius": 2.8,
       "jump": true,
       "action": "",
@@ -118,7 +126,7 @@
       "x": 9332.02,
       "y": 10461.64,
       "radius": 3.2,
-      "jump": true,
+      "jump": false,
       "action": "aoe_gather",
       "params": {
         "ability": "clean_animal",

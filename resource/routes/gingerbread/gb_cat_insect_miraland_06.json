@@ -1,0 +1,105 @@
+{
+  "schema_version": 3,
+  "id": "gb_cat_insect_miraland_06",
+  "title": "【全昆虫速刷】西西亚城·西西亚艺术学院前广场（55个/205秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 496,
+  "teleport": {
+    "name": "西西亚艺术学院前广场",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 18274.457,
+    "y": 5877.963
+  },
+  "material": "全昆虫速刷",
+  "count_materials": [
+    "小绵菊",
+    "发卡蚱蜢",
+    "珠链蝶",
+    "满满果",
+    "美食家蜜蜂",
+    "晴露蜜伞"
+  ],
+  "capacity": 55,
+  "points": [
+    {
+      "x": 18274.46,
+      "y": 5877.96,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18275.0,
+      "y": 5875.05,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18266.0,
+      "y": 5854.05,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18269.0,
+      "y": 5839.05,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18284.0,
+      "y": 5821.05,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18281.0,
+      "y": 5803.05,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 25.2
+      }
+    },
+    {
+      "x": 18248.0,
+      "y": 5794.05,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18246.0,
+      "y": 5792.05,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 18213.95,
+      "y": 5782.24,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

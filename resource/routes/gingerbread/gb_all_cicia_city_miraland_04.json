@@ -1,0 +1,179 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_cicia_city_miraland_04",
+  "title": "【全材料·西西亚城】西西亚城·法以亚大酒店（97个/424秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 900,
+  "teleport": {
+    "name": "法以亚大酒店",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 18970.522,
+    "y": 5941.615
+  },
+  "material": "全材料·西西亚城",
+  "count_materials": [
+    "珠链蝶",
+    "晨暮尾羽",
+    "布里欧灯球果",
+    "美食家蜜蜂",
+    "克罗玛玫瑰",
+    "卷耳绒团",
+    "漆彩瓢虫",
+    "小号庆典天牛",
+    "长号庆典天牛",
+    "圆号庆典天牛",
+    "巨星驼绒",
+    "船长鸥羽"
+  ],
+  "capacity": 97,
+  "points": [
+    {
+      "x": 18970.52,
+      "y": 5941.61,
+      "radius": 8.5,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 53.1
+      }
+    },
+    {
+      "x": 18954.41,
+      "y": 5922.61,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 42.6
+      }
+    },
+    {
+      "x": 18933.41,
+      "y": 5904.61,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 36.5
+      }
+    },
+    {
+      "x": 18924.41,
+      "y": 5898.61,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18915.41,
+      "y": 5904.61,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18897.41,
+      "y": 5922.61,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 9.2
+      }
+    },
+    {
+      "x": 18894.41,
+      "y": 5955.61,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 30.8
+      }
+    },
+    {
+      "x": 18885.41,
+      "y": 5967.61,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18883.41,
+      "y": 5990.79,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 18882.99,
+      "y": 5980.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18876.99,
+      "y": 5974.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18843.99,
+      "y": 5977.79,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 9.6
+      }
+    },
+    {
+      "x": 18819.99,
+      "y": 6001.79,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 8.7
+      }
+    },
+    {
+      "x": 18801.99,
+      "y": 6013.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18789.99,
+      "y": 6028.79,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18793.99,
+      "y": 6030.49,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

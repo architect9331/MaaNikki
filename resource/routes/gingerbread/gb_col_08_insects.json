@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "gb_col_08_insects",
+  "title": "【姜饼人合集】全昆虫高密捕捉合集（8条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "gb_cat_insect_miraland_01",
+      "title": "【全昆虫速刷】埋骨地·大拉姆居落迎厅入口（150个/419秒）"
+    },
+    {
+      "route": "gb_cat_insect_miraland_02",
+      "title": "【全昆虫速刷】磐城·环圃一层种植区（86个/241秒）"
+    },
+    {
+      "route": "gb_cat_insect_miraland_03",
+      "title": "【全昆虫速刷】茜尔梅斯·生机温室（56个/163秒）"
+    },
+    {
+      "route": "gb_cat_insect_miraland_04",
+      "title": "【全昆虫速刷】茜尔梅斯·澄净之冠（116个/340秒）"
+    },
+    {
+      "route": "gb_cat_insect_miraland_05",
+      "title": "【全昆虫速刷】茜尔梅斯·残光之冠（63个/212秒）"
+    },
+    {
+      "route": "gb_cat_insect_miraland_06",
+      "title": "【全昆虫速刷】西西亚城·西西亚艺术学院前广场（55个/205秒）"
+    },
+    {
+      "route": "gb_cat_insect_miraland_07",
+      "title": "【全昆虫速刷】西西亚城·瓦芙洛尔村（92个/394秒）"
+    },
+    {
+      "route": "gb_cat_insect_miraland_08",
+      "title": "【全昆虫速刷】埋骨地·蓝池北侧疗愈地渡口（42个/181秒）"
+    }
+  ]
+}

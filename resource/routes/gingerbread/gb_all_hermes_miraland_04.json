@@ -1,0 +1,103 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_hermes_miraland_04",
+  "title": "【全材料·茜尔梅斯】茜尔梅斯·残光之冠（74个/263秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 624,
+  "teleport": {
+    "name": "残光之冠",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 16548.547,
+    "y": 8246.453
+  },
+  "material": "全材料·茜尔梅斯",
+  "count_materials": [
+    "珠链蝶",
+    "发卡蚱蜢",
+    "未坠之露",
+    "小绵菊",
+    "蜜噜卜",
+    "漆星瓢虫",
+    "满满果",
+    "圣忆花璃蝶",
+    "织衣蛛",
+    "纽扣松果"
+  ],
+  "capacity": 74,
+  "points": [
+    {
+      "x": 16548.55,
+      "y": 8246.45,
+      "radius": 8.5,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16556.55,
+      "y": 8227.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16574.55,
+      "y": 8224.45,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 19.1
+      }
+    },
+    {
+      "x": 16577.55,
+      "y": 8227.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16580.55,
+      "y": 8236.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16589.55,
+      "y": 8248.45,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16582.2,
+      "y": 8264.21,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16598.61,
+      "y": 8239.38,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

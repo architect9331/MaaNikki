@@ -1,0 +1,98 @@
+{
+  "schema_version": 3,
+  "id": "gb_cat_animal_miraland_04",
+  "title": "【全动物清洁】茜尔梅斯·启思广场（24个/150秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 374,
+  "teleport": {
+    "name": "启思广场",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 16052.065,
+    "y": 7722.223
+  },
+  "material": "全动物清洁",
+  "count_materials": [
+    "晨暮尾羽",
+    "路灯花",
+    "揉纱鸢尾",
+    "满满果",
+    "礼服毛团",
+    "汪汪毛线",
+    "吐司毛团"
+  ],
+  "capacity": 24,
+  "points": [
+    {
+      "x": 16052.07,
+      "y": 7722.22,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16034.83,
+      "y": 7733.22,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 12.3
+      }
+    },
+    {
+      "x": 16016.83,
+      "y": 7745.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16010.83,
+      "y": 7766.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16014.83,
+      "y": 7770.21,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 16028.83,
+      "y": 7784.21,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16049.83,
+      "y": 7787.21,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16054.21,
+      "y": 7787.73,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 28.6
+      }
+    }
+  ]
+}

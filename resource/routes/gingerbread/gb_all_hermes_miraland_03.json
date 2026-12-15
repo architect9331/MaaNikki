@@ -1,0 +1,56 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_hermes_miraland_03",
+  "title": "【全材料·茜尔梅斯】茜尔梅斯·圣枢（48个/159秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 394,
+  "teleport": {
+    "name": "圣枢",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 15887.094,
+    "y": 7814.705
+  },
+  "material": "全材料·茜尔梅斯",
+  "count_materials": [
+    "珠链蝶",
+    "发卡蚱蜢",
+    "未坠之露",
+    "雾妆兔绒",
+    "花曲天牛",
+    "兔兔妆粉",
+    "焰色雀翎"
+  ],
+  "capacity": 48,
+  "points": [
+    {
+      "x": 15887.09,
+      "y": 7814.7,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 15878.99,
+      "y": 7803.11,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 15891.44,
+      "y": 7835.51,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

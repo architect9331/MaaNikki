@@ -1,0 +1,110 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_cicia_city_miraland_01",
+  "title": "【全材料·西西亚城】西西亚城·西西亚艺术学院前广场（56个/186秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 453,
+  "teleport": {
+    "name": "西西亚艺术学院前广场",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 18274.457,
+    "y": 5877.963
+  },
+  "material": "全材料·西西亚城",
+  "count_materials": [
+    "小绵菊",
+    "珠链蝶",
+    "满满果",
+    "发卡蚱蜢",
+    "美食家蜜蜂"
+  ],
+  "capacity": 56,
+  "points": [
+    {
+      "x": 18274.46,
+      "y": 5877.96,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18272.35,
+      "y": 5873.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18266.35,
+      "y": 5840.81,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18278.35,
+      "y": 5825.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18284.35,
+      "y": 5819.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18281.35,
+      "y": 5804.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18254.35,
+      "y": 5780.81,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18218.35,
+      "y": 5777.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18207.35,
+      "y": 5772.81,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 18267.26,
+      "y": 5787.35,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

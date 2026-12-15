@@ -1,0 +1,198 @@
+{
+  "schema_version": 3,
+  "id": "gb_cat_plant_miraland_04",
+  "title": "【全植物速刷】花愿镇·心愿花街（49个/205秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 496,
+  "teleport": {
+    "name": "心愿花街",
+    "province": "心愿原野",
+    "region": "花愿镇",
+    "x": 10260.861,
+    "y": 10085.844
+  },
+  "material": "全植物速刷",
+  "count_materials": [
+    "小绵菊",
+    "布布果",
+    "壁灯红椒",
+    "路灯花",
+    "草绒球"
+  ],
+  "capacity": 49,
+  "points": [
+    {
+      "x": 10260.86,
+      "y": 10085.84,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10254.15,
+      "y": 10081.84,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10251.15,
+      "y": 10081.84,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10248.15,
+      "y": 10084.84,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10245.15,
+      "y": 10087.84,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10246.15,
+      "y": 10095.85,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 12.4
+      }
+    },
+    {
+      "x": 10229.38,
+      "y": 10079.85,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10211.38,
+      "y": 10070.85,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10202.38,
+      "y": 10073.85,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10182.38,
+      "y": 10101.22,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 24.4
+      }
+    },
+    {
+      "x": 10168.79,
+      "y": 10112.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10157.79,
+      "y": 10115.84,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 32.9
+      }
+    },
+    {
+      "x": 10151.44,
+      "y": 10114.84,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10134.44,
+      "y": 10145.22,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 15.6
+      }
+    },
+    {
+      "x": 10160.44,
+      "y": 10171.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10160.44,
+      "y": 10183.22,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10157.44,
+      "y": 10186.22,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10160.63,
+      "y": 10189.65,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 17.0
+      }
+    },
+    {
+      "x": 10138.75,
+      "y": 10194.65,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10124.75,
+      "y": 10210.17,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 17.6
+      }
+    }
+  ]
+}

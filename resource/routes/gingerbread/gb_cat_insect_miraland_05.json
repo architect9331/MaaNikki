@@ -1,109 +1,44 @@
 {
   "schema_version": 3,
   "id": "gb_cat_insect_miraland_05",
-  "title": "【全昆虫速刷】埋骨地·疗愈地（58个/289秒）",
+  "title": "【全昆虫速刷】茜尔梅斯·残光之冠（63个/212秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 681,
+  "timeout": 511,
   "teleport": {
-    "name": "疗愈地",
-    "province": "伊赞之土",
-    "region": "埋骨地",
-    "x": 7509.209,
-    "y": 4444.597
+    "name": "残光之冠",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 16548.547,
+    "y": 8246.453
   },
   "material": "全昆虫速刷",
   "count_materials": [
     "珠链蝶",
-    "小野菊",
-    "探险家蜜蜂",
-    "风舞花",
-    "革袋甲",
-    "蜜妆粉"
+    "发卡蚱蜢",
+    "未坠之露",
+    "小绵菊",
+    "蜜噜卜",
+    "漆星瓢虫",
+    "织衣蛛",
+    "兔兔妆粉",
+    "圣忆花璃蝶",
+    "满满果",
+    "纽扣松果"
   ],
-  "capacity": 58,
+  "capacity": 63,
   "points": [
     {
-      "x": 7509.21,
-      "y": 4444.6,
+      "x": 16548.55,
+      "y": 8246.45,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7486.62,
-      "y": 4461.6,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 15.4
-      }
-    },
-    {
-      "x": 7482.62,
-      "y": 4481.6,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7474.62,
-      "y": 4497.6,
-      "radius": 3.2,
-      "jump": true,
-      "action": "wait",
-      "params": {
-        "seconds": 24.2
-      }
-    },
-    {
-      "x": 7466.62,
-      "y": 4497.6,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7438.62,
-      "y": 4473.6,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 10.0
-      }
-    },
-    {
-      "x": 7418.62,
-      "y": 4473.6,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7390.62,
-      "y": 4497.6,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7354.62,
-      "y": 4493.6,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7345.62,
-      "y": 4498.35,
+      "x": 16550.71,
+      "y": 8251.76,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
@@ -112,28 +47,52 @@
       }
     },
     {
-      "x": 7368.62,
-      "y": 4494.35,
-      "radius": 3.2,
-      "jump": true,
-      "action": "wait",
-      "params": {
-        "seconds": 24.9
-      }
-    },
-    {
-      "x": 7404.62,
-      "y": 4506.35,
+      "x": 16552.71,
+      "y": 8235.76,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7409.96,
-      "y": 4508.11,
+      "x": 16564.71,
+      "y": 8223.76,
       "radius": 3.2,
       "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 41.1
+      }
+    },
+    {
+      "x": 16573.71,
+      "y": 8223.76,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16576.71,
+      "y": 8226.76,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16588.71,
+      "y": 8247.76,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 16582.2,
+      "y": 8264.21,
+      "radius": 3.2,
+      "jump": true,
       "action": "wait",
       "params": {
         "seconds": 65.0

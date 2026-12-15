@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
   "kind": "route_collection",
-  "id": "gb_col_09_fishing",
+  "id": "gb_col_10_fishing",
   "title": "【姜饼人合集】全鱼类高密垂钓合集（8条）",
   "continue_on_failure": true,
   "routes": [
     {
       "route": "gb_cat_fish_serenity_01",
-      "title": "【全鱼类垂钓】无忧岛·守望之地（14个/57秒）"
+      "title": "【全鱼类垂钓】无忧岛·守望之地（14个/55秒）"
     },
     {
       "route": "gb_cat_fish_miraland_02",
-      "title": "【全鱼类垂钓】石树田无人区·星空钓场旁（小道）（12个/60秒）"
+      "title": "【全鱼类垂钓】石树田无人区·星空钓场旁（小道）（12个/59秒）"
     },
     {
       "route": "gb_cat_fish_serenity_03",
@@ -22,16 +22,16 @@
       "title": "【全鱼类垂钓】丹青屿·栖龙峰侧峰（9个/45秒）"
     },
     {
-      "route": "gb_cat_fish_firework_05",
-      "title": "【全鱼类垂钓】花焰群岛·滋啦啦服务社（12个/64秒）"
-    },
-    {
-      "route": "gb_cat_fish_wanxiang_06",
+      "route": "gb_cat_fish_wanxiang_05",
       "title": "【全鱼类垂钓】万相境·彩靥城近郊（13个/73秒）"
     },
     {
+      "route": "gb_cat_fish_firework_06",
+      "title": "【全鱼类垂钓】花焰群岛·滋啦啦服务社（11个/64秒）"
+    },
+    {
       "route": "gb_cat_fish_miraland_07",
-      "title": "【全鱼类垂钓】微风绿野·悠悠垂钓协会花愿镇分部（16个/92秒）"
+      "title": "【全鱼类垂钓】微风绿野·悠悠垂钓协会花愿镇分部（15个/90秒）"
     },
     {
       "route": "gb_cat_fish_miraland_08",

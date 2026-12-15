@@ -1,406 +1,353 @@
 {
   "schema_version": 3,
   "id": "aoe_insect_iz_miraland_02",
-  "title": "【栖骨捕虫·伊赞之土】埋骨地·蓝池北侧疗愈地渡口（预计291个/162秒）",
+  "title": "【栖骨捕虫·伊赞之土】埋骨地·古息坡道（预计215个/130秒）",
   "map": "miraland",
   "gather_profile": "bonebloom",
   "start_radius": 12,
-  "timeout": 435,
+  "timeout": 358,
   "teleport": {
-    "name": "蓝池北侧疗愈地渡口",
+    "name": "古息坡道",
     "province": "伊赞之土",
     "region": "埋骨地",
-    "x": 7605.469,
-    "y": 4714.484
+    "x": 6883.245,
+    "y": 4762.082
   },
   "material": "栖骨捕虫·伊赞之土",
   "count_materials": [
-    "珠链蝶"
+    "珠链蝶",
+    "木夹跳甲",
+    "埙音甲",
+    "革袋甲"
   ],
-  "capacity": 291,
+  "capacity": 215,
   "points": [
     {
-      "x": 7605.47,
-      "y": 4714.48,
+      "x": 6883.24,
+      "y": 4762.08,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7607.47,
-      "y": 4696.17,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7613.47,
-      "y": 4675.17,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7622.47,
-      "y": 4639.17,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7633.7,
-      "y": 4625.17,
-      "radius": 3.2,
-      "jump": false,
-      "action": "aoe_gather",
-      "params": {
-        "ability": "catch_insect",
-        "wait_s": 1.65,
-        "expected_count": 42
-      }
-    },
-    {
-      "x": 7611.87,
-      "y": 4661.8,
-      "radius": 3.2,
-      "jump": true,
-      "action": "aoe_gather",
-      "params": {
-        "ability": "catch_insect",
-        "wait_s": 1.65,
-        "expected_count": 13
-      }
-    },
-    {
-      "x": 7634.87,
-      "y": 4631.89,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7634.87,
-      "y": 4607.89,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7617.54,
-      "y": 4587.89,
-      "radius": 3.2,
-      "jump": false,
-      "action": "aoe_gather",
-      "params": {
-        "ability": "catch_insect",
-        "wait_s": 1.65,
-        "expected_count": 8
-      }
-    },
-    {
-      "x": 7605.21,
-      "y": 4570.97,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7593.21,
-      "y": 4552.97,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7575.21,
-      "y": 4537.97,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7545.21,
-      "y": 4537.97,
+      "x": 6885.24,
+      "y": 4732.13,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 7524.21,
-      "y": 4510.97,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7506.21,
-      "y": 4501.97,
+      "x": 6888.24,
+      "y": 4723.13,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 7497.21,
-      "y": 4498.97,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7492.21,
-      "y": 4508.97,
+      "x": 6886.48,
+      "y": 4718.13,
       "radius": 3.2,
       "jump": true,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 16
+        "expected_count": 21
       }
     },
     {
-      "x": 7472.44,
-      "y": 4513.97,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7457.44,
-      "y": 4528.97,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7445.44,
-      "y": 4534.97,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7442.44,
-      "y": 4555.97,
+      "x": 6879.48,
+      "y": 4698.56,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 7445.44,
-      "y": 4591.97,
+      "x": 6882.48,
+      "y": 4668.56,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6892.53,
+      "y": 4651.56,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 49
+      }
+    },
+    {
+      "x": 6864.53,
+      "y": 4631.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6864.53,
+      "y": 4607.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6873.53,
+      "y": 4598.04,
       "radius": 2.8,
       "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 7457.44,
-      "y": 4621.97,
+      "x": 6885.53,
+      "y": 4580.04,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6906.53,
+      "y": 4571.04,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7449.44,
-      "y": 4634.34,
+      "x": 6921.53,
+      "y": 4568.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6939.53,
+      "y": 4556.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6951.53,
+      "y": 4553.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6955.44,
+      "y": 4557.04,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 38
+        "expected_count": 59
       }
     },
     {
-      "x": 7455.65,
-      "y": 4618.38,
+      "x": 6951.51,
+      "y": 4553.04,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7446.65,
-      "y": 4597.38,
+      "x": 6930.51,
+      "y": 4562.04,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6921.51,
+      "y": 4571.04,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7435.65,
-      "y": 4592.38,
+      "x": 6918.51,
+      "y": 4568.04,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6898.51,
+      "y": 4575.08,
       "radius": 3.2,
-      "jump": false,
+      "jump": true,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 26
+        "expected_count": 33
       }
     },
     {
-      "x": 7444.96,
-      "y": 4590.43,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7435.96,
-      "y": 4575.43,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7411.96,
-      "y": 4569.43,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7394.96,
-      "y": 4579.43,
+      "x": 6857.13,
+      "y": 4593.27,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 27
+        "expected_count": 18
       }
     },
     {
-      "x": 7384.8,
-      "y": 4614.43,
+      "x": 6871.0,
+      "y": 4598.27,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7379.8,
-      "y": 4630.4,
+      "x": 6862.0,
+      "y": 4625.27,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6851.0,
+      "y": 4636.71,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 22
+        "expected_count": 9
       }
     },
     {
-      "x": 7379.38,
-      "y": 4626.4,
+      "x": 6862.0,
+      "y": 4629.71,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7376.38,
-      "y": 4623.4,
+      "x": 6883.0,
+      "y": 4644.71,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7349.38,
-      "y": 4638.4,
+      "x": 6907.0,
+      "y": 4656.71,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6913.0,
+      "y": 4677.71,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7343.38,
-      "y": 4650.4,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7358.38,
-      "y": 4674.4,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7368.38,
-      "y": 4671.44,
+      "x": 6926.54,
+      "y": 4692.11,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 44
+        "expected_count": 12
       }
     },
     {
-      "x": 7367.38,
-      "y": 4694.44,
+      "x": 6931.54,
+      "y": 4706.11,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 7373.38,
-      "y": 4730.44,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7376.38,
-      "y": 4766.44,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 7379.57,
-      "y": 4779.16,
+      "x": 6961.75,
+      "y": 4712.7,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 55
+        "expected_count": 7
+      }
+    },
+    {
+      "x": 6927.05,
+      "y": 4714.7,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6907.05,
+      "y": 4738.96,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 5
+      }
+    },
+    {
+      "x": 6930.05,
+      "y": 4737.96,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 6941.26,
+      "y": 4743.5,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 2
       }
     }
   ]

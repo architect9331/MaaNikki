@@ -1,0 +1,321 @@
+{
+  "schema_version": 3,
+  "id": "aoe_fl_basic_cc_miraland_01",
+  "title": "【花影聚虫(初始网)·西西亚】西西亚城·百舸街入口（预计266个/149秒）",
+  "map": "miraland",
+  "gather_profile": "forest_light",
+  "start_radius": 12,
+  "timeout": 403,
+  "teleport": {
+    "name": "百舸街入口",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 18504.038,
+    "y": 5601.71
+  },
+  "material": "花影聚虫(初始网)·西西亚",
+  "count_materials": [
+    "珠链蝶",
+    "漆彩瓢虫",
+    "美食家蜜蜂",
+    "蒂克托蛛",
+    "闪闪袋虫",
+    "芭蕾豆娘"
+  ],
+  "capacity": 266,
+  "points": [
+    {
+      "x": 18504.04,
+      "y": 5601.71,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18509.04,
+      "y": 5604.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18517.04,
+      "y": 5604.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18533.04,
+      "y": 5620.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18569.04,
+      "y": 5620.81,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 41
+      }
+    },
+    {
+      "x": 18593.04,
+      "y": 5612.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18605.04,
+      "y": 5580.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18621.04,
+      "y": 5564.81,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 30
+      }
+    },
+    {
+      "x": 18629.04,
+      "y": 5540.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18629.04,
+      "y": 5528.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18633.04,
+      "y": 5524.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18633.04,
+      "y": 5496.81,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 35
+      }
+    },
+    {
+      "x": 18625.04,
+      "y": 5476.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18609.04,
+      "y": 5456.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18597.04,
+      "y": 5444.81,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 29
+      }
+    },
+    {
+      "x": 18601.04,
+      "y": 5436.81,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18606.43,
+      "y": 5435.81,
+      "radius": 3.2,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18592.84,
+      "y": 5428.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18589.84,
+      "y": 5398.42,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 31
+      }
+    },
+    {
+      "x": 18580.84,
+      "y": 5377.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18577.84,
+      "y": 5374.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18562.84,
+      "y": 5365.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18560.84,
+      "y": 5366.42,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 29
+      }
+    },
+    {
+      "x": 18574.84,
+      "y": 5371.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18583.84,
+      "y": 5380.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18592.84,
+      "y": 5416.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18601.84,
+      "y": 5452.42,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 33
+      }
+    },
+    {
+      "x": 18631.84,
+      "y": 5470.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18652.84,
+      "y": 5470.42,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18667.84,
+      "y": 5461.42,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 31
+      }
+    },
+    {
+      "x": 18676.43,
+      "y": 5453.72,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 6,
+        "wait_s": 0.9,
+        "expected_count": 7
+      }
+    }
+  ]
+}

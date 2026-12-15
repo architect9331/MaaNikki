@@ -1,0 +1,177 @@
+{
+  "schema_version": 3,
+  "id": "aoe_animal_rare_miraland_06",
+  "title": "【仙踪动物清·传奇稀有毛羽】祈愿树林·花谷瀑布（预计2个/60秒）",
+  "map": "miraland",
+  "gather_profile": "godmother",
+  "start_radius": 12,
+  "timeout": 189,
+  "teleport": {
+    "name": "花谷瀑布",
+    "province": "心愿原野",
+    "region": "祈愿树林",
+    "x": 12166.382,
+    "y": 9190.78
+  },
+  "material": "仙踪动物清·传奇稀有毛羽",
+  "count_materials": [
+    "花环毛团",
+    "鹿冠毛团",
+    "蓝珀鸟羽"
+  ],
+  "capacity": 9,
+  "points": [
+    {
+      "x": 12166.38,
+      "y": 9190.78,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12162.25,
+      "y": 9188.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12147.25,
+      "y": 9170.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12126.25,
+      "y": 9161.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12093.25,
+      "y": 9143.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12081.25,
+      "y": 9134.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12070.25,
+      "y": 9135.58,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 5
+      }
+    },
+    {
+      "x": 12083.25,
+      "y": 9136.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12087.25,
+      "y": 9140.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12091.25,
+      "y": 9164.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12071.25,
+      "y": 9196.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12087.25,
+      "y": 9216.58,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12099.25,
+      "y": 9224.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12087.25,
+      "y": 9256.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12087.25,
+      "y": 9276.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12083.25,
+      "y": 9288.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12087.25,
+      "y": 9308.58,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 12089.29,
+      "y": 9313.35,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "clean_animal",
+        "wait_s": 0.9,
+        "expected_count": 4
+      }
+    }
+  ]
+}

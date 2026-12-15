@@ -2,28 +2,28 @@
   "schema_version": 1,
   "kind": "route_collection",
   "id": "aoe_col_05_bonebloom_insects",
-  "title": "【栖骨生花合集】全地图昆虫 40m 立方瞬捕（12条）",
+  "title": "【栖骨生花合集】全地图昆虫 40m 立方瞬捕（16条）",
   "continue_on_failure": true,
   "routes": [
     {
       "route": "aoe_insect_wf_miraland_01",
-      "title": "【栖骨捕虫·心愿原野】微风绿野·捕虫小屋（预计113个/104秒）"
+      "title": "【栖骨捕虫·心愿原野】微风绿野·捕虫小屋（预计112个/104秒）"
     },
     {
       "route": "aoe_insect_wf_miraland_02",
-      "title": "【栖骨捕虫·心愿原野】祈愿树林·巨树浅滩（预计111个/129秒）"
+      "title": "【栖骨捕虫·心愿原野】祈愿树林·巨树浅滩（预计108个/127秒）"
     },
     {
       "route": "aoe_insect_wf_miraland_03",
-      "title": "【栖骨捕虫·心愿原野】小石树田村·村居岔路（预计110个/137秒）"
+      "title": "【栖骨捕虫·心愿原野】小石树田村·村居岔路（预计110个/136秒）"
     },
     {
       "route": "aoe_insect_wf_miraland_04",
-      "title": "【栖骨捕虫·心愿原野】微风绿野·绿野活动支援中心（预计100个/161秒）"
+      "title": "【栖骨捕虫·心愿原野】微风绿野·绿野活动支援中心（预计95个/154秒）"
     },
     {
       "route": "aoe_insect_wf_miraland_05",
-      "title": "【栖骨捕虫·心愿原野】花愿镇·镇长宅邸前（预计82个/136秒）"
+      "title": "【栖骨捕虫·心愿原野】花愿镇·镇长宅邸前（预计81个/136秒）"
     },
     {
       "route": "aoe_insect_iz_miraland_01",
@@ -31,15 +31,31 @@
     },
     {
       "route": "aoe_insect_iz_miraland_02",
-      "title": "【栖骨捕虫·伊赞之土】埋骨地·蓝池北侧疗愈地渡口（预计291个/162秒）"
+      "title": "【栖骨捕虫·伊赞之土】埋骨地·古息坡道（预计215个/130秒）"
     },
     {
       "route": "aoe_insect_iz_miraland_03",
-      "title": "【栖骨捕虫·伊赞之土】埋骨地·古息坡道（预计215个/132秒）"
+      "title": "【栖骨捕虫·伊赞之土】埋骨地·纪念地（预计29个/22秒）"
     },
     {
       "route": "aoe_insect_iz_miraland_04",
-      "title": "【栖骨捕虫·伊赞之土】埋骨地·纪念地（预计29个/22秒）"
+      "title": "【栖骨捕虫·伊赞之土】巨木之森·蜗牛诊所（预计37个/76秒）"
+    },
+    {
+      "route": "aoe_insect_cc_miraland_01",
+      "title": "【栖骨捕虫·西西亚】茜尔梅斯·生机温室（预计82个/19秒）"
+    },
+    {
+      "route": "aoe_insect_cc_miraland_02",
+      "title": "【栖骨捕虫·西西亚】茜尔梅斯·澄净之冠（预计273个/158秒）"
+    },
+    {
+      "route": "aoe_insect_cc_miraland_03",
+      "title": "【栖骨捕虫·西西亚】西西亚城·法以亚大酒店（预计181个/154秒）"
+    },
+    {
+      "route": "aoe_insect_cc_miraland_04",
+      "title": "【栖骨捕虫·西西亚】西西亚城·女王十字中央车站前（预计175个/161秒）"
     },
     {
       "route": "aoe_insect_is_serenity_01",

@@ -1,124 +1,73 @@
 {
   "schema_version": 3,
   "id": "gb_all_breezy_miraland_01",
-  "title": "【全材料·微风绿野】微风绿野·遗迹山坡（15个/77秒）",
+  "title": "【全材料·微风绿野】微风绿野·绿野货运码头（12个/64秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 215,
+  "timeout": 186,
   "teleport": {
-    "name": "遗迹山坡",
+    "name": "绿野货运码头",
     "province": "心愿原野",
     "region": "微风绿野",
-    "x": 10093.044,
-    "y": 11104.113
+    "x": 10430.453,
+    "y": 10861.881
   },
   "material": "全材料·微风绿野",
   "count_materials": [
-    "纽扣松果",
-    "小绵菊"
+    "小星扇贝",
+    "珠花贝壳",
+    "蓝珀鸟羽"
   ],
-  "capacity": 15,
+  "capacity": 12,
   "points": [
     {
-      "x": 10093.04,
-      "y": 11104.11,
+      "x": 10430.45,
+      "y": 10861.88,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10092.44,
-      "y": 11100.11,
+      "x": 10438.45,
+      "y": 10858.02,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 10089.44,
-      "y": 11097.11,
+      "x": 10444.45,
+      "y": 10849.02,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10438.45,
+      "y": 10843.02,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10438.45,
+      "y": 10840.02,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10442.75,
+      "y": 10838.02,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 8.7
-      }
-    },
-    {
-      "x": 10086.44,
-      "y": 11100.11,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10080.44,
-      "y": 11112.11,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10074.44,
-      "y": 11124.11,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 8.5
-      }
-    },
-    {
-      "x": 10074.44,
-      "y": 11133.11,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10077.44,
-      "y": 11136.11,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10071.44,
-      "y": 11142.11,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10068.44,
-      "y": 11145.11,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10077.44,
-      "y": 11163.11,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10063.44,
-      "y": 11164.54,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 18.7
+        "seconds": 42.3
       }
     }
   ]

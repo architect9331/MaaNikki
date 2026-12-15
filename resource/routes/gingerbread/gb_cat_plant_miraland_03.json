@@ -1,82 +1,245 @@
 {
   "schema_version": 3,
   "id": "gb_cat_plant_miraland_03",
-  "title": "【全植物速刷】磐城·环圃一层种植区（50个/195秒）",
+  "title": "【全植物速刷】微风绿野·捕虫小屋（46个/189秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 475,
+  "timeout": 461,
   "teleport": {
-    "name": "环圃一层种植区",
-    "province": "伊赞之土",
-    "region": "磐城",
-    "x": 3514.092,
-    "y": 4165.524
+    "name": "捕虫小屋",
+    "province": "心愿原野",
+    "region": "微风绿野",
+    "x": 10143.896,
+    "y": 10474.933
   },
   "material": "全植物速刷",
   "count_materials": [
+    "小绵菊",
     "满满果",
     "壁灯红椒",
-    "小野菊",
-    "纽扣松果"
+    "布布果",
+    "草绒球",
+    "路灯花",
+    "滚滚花球"
   ],
-  "capacity": 50,
+  "capacity": 46,
   "points": [
     {
-      "x": 3514.09,
-      "y": 4165.52,
+      "x": 10143.9,
+      "y": 10474.93,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 3478.9,
-      "y": 4143.92,
+      "x": 10133.8,
+      "y": 10455.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10124.8,
+      "y": 10455.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10106.8,
+      "y": 10470.93,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10100.8,
+      "y": 10473.93,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10098.8,
+      "y": 10481.67,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 26.3
+        "seconds": 18.6
       }
     },
     {
-      "x": 3489.08,
-      "y": 4052.11,
+      "x": 10098.96,
+      "y": 10474.67,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10086.96,
+      "y": 10465.67,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10050.96,
+      "y": 10477.67,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10039.96,
+      "y": 10482.87,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 15.6
+      }
+    },
+    {
+      "x": 10048.03,
+      "y": 10484.87,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10051.03,
+      "y": 10493.87,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10027.03,
+      "y": 10520.87,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 10028.03,
+      "y": 10524.27,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 17.5
+      }
+    },
+    {
+      "x": 10004.93,
+      "y": 10520.5,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9992.93,
+      "y": 10523.5,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9989.93,
+      "y": 10526.5,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9983.93,
+      "y": 10526.5,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9977.93,
+      "y": 10505.5,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9977.93,
+      "y": 10499.5,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9974.93,
+      "y": 10496.5,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9960.93,
+      "y": 10485.5,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 27.4
+      }
+    },
+    {
+      "x": 9965.93,
+      "y": 10471.13,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9974.93,
+      "y": 10456.13,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9977.93,
+      "y": 10420.13,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 9977.9,
+      "y": 10415.13,
       "radius": 3.2,
       "jump": true,
       "action": "wait",
       "params": {
-        "seconds": 37.5
-      }
-    },
-    {
-      "x": 3464.6,
-      "y": 4039.34,
-      "radius": 3.2,
-      "jump": true,
-      "action": "wait",
-      "params": {
-        "seconds": 13.9
-      }
-    },
-    {
-      "x": 3424.35,
-      "y": 4093.58,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 27.5
-      }
-    },
-    {
-      "x": 3441.5,
-      "y": 4119.07,
-      "radius": 3.2,
-      "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 14.3
+        "seconds": 17.9
       }
     }
   ]

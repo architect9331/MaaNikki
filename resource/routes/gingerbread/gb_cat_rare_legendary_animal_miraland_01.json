@@ -59,13 +59,13 @@
       "params": {}
     },
     {
-      "x": 7666.06,
+      "x": 7666.1,
       "y": 4579.21,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 11.7
+        "seconds": 11.8
       }
     }
   ]

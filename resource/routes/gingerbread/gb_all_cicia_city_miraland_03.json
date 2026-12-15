@@ -1,0 +1,116 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_cicia_city_miraland_03",
+  "title": "【全材料·西西亚城】西西亚城·女王十字中央车站前（50个/201秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 487,
+  "teleport": {
+    "name": "女王十字中央车站前",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 18609.868,
+    "y": 5453.986
+  },
+  "material": "全材料·西西亚城",
+  "count_materials": [
+    "珠链蝶",
+    "克罗玛玫瑰",
+    "美食家蜜蜂",
+    "漆彩瓢虫",
+    "小绵菊",
+    "卷耳绒团",
+    "巨星驼绒"
+  ],
+  "capacity": 50,
+  "points": [
+    {
+      "x": 18609.87,
+      "y": 5453.99,
+      "radius": 8.5,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 7.0
+      }
+    },
+    {
+      "x": 18598.07,
+      "y": 5446.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18598.07,
+      "y": 5434.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18574.07,
+      "y": 5410.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18556.07,
+      "y": 5398.88,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18554.07,
+      "y": 5399.88,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    },
+    {
+      "x": 18577.07,
+      "y": 5396.24,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 6.6
+      }
+    },
+    {
+      "x": 18598.07,
+      "y": 5366.24,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18598.07,
+      "y": 5354.24,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 18583.07,
+      "y": 5352.24,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

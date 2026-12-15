@@ -1,134 +1,125 @@
 {
   "schema_version": 3,
   "id": "gb_all_boneyard_miraland_04",
-  "title": "【全材料·埋骨地】埋骨地·古息坡道（40个/163秒）",
+  "title": "【全材料·埋骨地】埋骨地·疗愈地（56个/233秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 404,
+  "timeout": 557,
   "teleport": {
-    "name": "古息坡道",
+    "name": "疗愈地",
     "province": "伊赞之土",
     "region": "埋骨地",
-    "x": 6883.245,
-    "y": 4762.082
+    "x": 7509.209,
+    "y": 4444.597
   },
   "material": "全材料·埋骨地",
   "count_materials": [
-    "羽巾绒",
-    "大叶鹿绒",
-    "茸芽鹿绒",
-    "金灵毛球",
     "珠链蝶",
+    "蓝鳞晶",
+    "羽巾绒",
+    "金灵毛球",
     "钓鱼点",
-    "小星扇贝",
-    "珍蛛",
-    "风舞花"
+    "沙沙毛团"
   ],
-  "capacity": 40,
+  "capacity": 56,
   "points": [
     {
-      "x": 6883.24,
-      "y": 4762.08,
+      "x": 7509.21,
+      "y": 4444.6,
       "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7499.21,
+      "y": 4470.6,
+      "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 17.3
+        "seconds": 29.4
       }
     },
     {
-      "x": 6888.21,
-      "y": 4758.08,
+      "x": 7496.21,
+      "y": 4485.6,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 6900.21,
-      "y": 4758.08,
+      "x": 7517.21,
+      "y": 4491.6,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 6924.21,
-      "y": 4767.08,
+      "x": 7523.21,
+      "y": 4509.6,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 6924.21,
-      "y": 4770.08,
+      "x": 7544.21,
+      "y": 4536.6,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 5.8
+      }
+    },
+    {
+      "x": 7556.21,
+      "y": 4539.6,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 6921.21,
-      "y": 4773.08,
+      "x": 7583.21,
+      "y": 4539.6,
       "radius": 2.8,
-      "jump": false,
+      "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 6888.21,
-      "y": 4776.08,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 6864.21,
-      "y": 4776.08,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 6843.21,
-      "y": 4773.08,
+      "x": 7597.48,
+      "y": 4549.56,
       "radius": 3.2,
       "jump": true,
       "action": "wait",
       "params": {
-        "seconds": 24.4
+        "seconds": 65.0
       }
     },
     {
-      "x": 6834.21,
-      "y": 4782.08,
+      "x": 7602.48,
+      "y": 4569.56,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 6828.21,
-      "y": 4788.08,
+      "x": 7620.48,
+      "y": 4584.56,
       "radius": 2.8,
-      "jump": false,
+      "jump": true,
       "action": "",
       "params": {}
     },
     {
-      "x": 6792.21,
-      "y": 4791.08,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 6793.21,
-      "y": 4802.94,
+      "x": 7620.96,
+      "y": 4602.65,
       "radius": 3.2,
       "jump": false,
       "action": "wait",

@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "id": "aoe_insect_wf_miraland_02",
-  "title": "【栖骨捕虫·心愿原野】祈愿树林·巨树浅滩（预计111个/129秒）",
+  "title": "【栖骨捕虫·心愿原野】祈愿树林·巨树浅滩（预计108个/127秒）",
   "map": "miraland",
   "gather_profile": "bonebloom",
   "start_radius": 12,
-  "timeout": 355,
+  "timeout": 350,
   "teleport": {
     "name": "巨树浅滩",
     "province": "心愿原野",
@@ -19,7 +19,7 @@
     "发卡蚱蜢",
     "芭蕾豆娘"
   ],
-  "capacity": 111,
+  "capacity": 108,
   "points": [
     {
       "x": 11850.97,
@@ -30,8 +30,8 @@
       "params": {}
     },
     {
-      "x": 11869.79,
-      "y": 9026.34,
+      "x": 11869.81,
+      "y": 9026.32,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -43,7 +43,7 @@
     },
     {
       "x": 11911.47,
-      "y": 9086.78,
+      "y": 9086.79,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -66,7 +66,7 @@
       }
     },
     {
-      "x": 11973.46,
+      "x": 11973.47,
       "y": 9038.48,
       "radius": 2.8,
       "jump": false,
@@ -74,7 +74,7 @@
       "params": {}
     },
     {
-      "x": 11947.46,
+      "x": 11947.47,
       "y": 9021.48,
       "radius": 3.2,
       "jump": false,
@@ -82,12 +82,12 @@
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 12
+        "expected_count": 13
       }
     },
     {
-      "x": 11982.53,
-      "y": 9012.3,
+      "x": 11982.82,
+      "y": 9013.01,
       "radius": 3.2,
       "jump": false,
       "action": "aoe_gather",
@@ -98,8 +98,8 @@
       }
     },
     {
-      "x": 12059.44,
-      "y": 9140.91,
+      "x": 12059.43,
+      "y": 9140.92,
       "radius": 3.2,
       "jump": true,
       "action": "aoe_gather",
@@ -110,66 +110,98 @@
       }
     },
     {
-      "x": 12037.05,
-      "y": 9124.91,
+      "x": 12039.09,
+      "y": 9126.97,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 12019.05,
-      "y": 9139.91,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 12011.05,
-      "y": 9148.65,
-      "radius": 3.2,
-      "jump": false,
-      "action": "aoe_gather",
-      "params": {
-        "ability": "catch_insect",
-        "wait_s": 1.65,
-        "expected_count": 8
-      }
-    },
-    {
-      "x": 12000.9,
-      "y": 9183.65,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 11970.9,
-      "y": 9180.65,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 11959.9,
-      "y": 9165.85,
+      "x": 12016.09,
+      "y": 9130.97,
       "radius": 3.2,
       "jump": true,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
         "wait_s": 1.65,
-        "expected_count": 10
+        "expected_count": 5
       }
+    },
+    {
+      "x": 12011.18,
+      "y": 9165.97,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11999.18,
+      "y": 9183.97,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11978.18,
+      "y": 9180.97,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11978.18,
+      "y": 9174.97,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11982.18,
+      "y": 9170.92,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "catch_insect",
+        "wait_s": 1.65,
+        "expected_count": 9
+      }
+    },
+    {
+      "x": 11978.18,
+      "y": 9169.92,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11975.18,
+      "y": 9190.92,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11984.18,
+      "y": 9226.92,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
     },
     {
       "x": 11991.16,
-      "y": 9232.61,
+      "y": 9232.6,
       "radius": 3.2,
-      "jump": false,
+      "jump": true,
       "action": "aoe_gather",
       "params": {
         "ability": "catch_insect",
@@ -178,7 +210,7 @@
       }
     },
     {
-      "x": 11961.76,
+      "x": 11961.77,
       "y": 9212.14,
       "radius": 2.8,
       "jump": false,
@@ -186,7 +218,7 @@
       "params": {}
     },
     {
-      "x": 11946.76,
+      "x": 11946.77,
       "y": 9218.14,
       "radius": 2.8,
       "jump": false,
@@ -194,7 +226,7 @@
       "params": {}
     },
     {
-      "x": 11944.76,
+      "x": 11944.77,
       "y": 9228.14,
       "radius": 3.2,
       "jump": false,

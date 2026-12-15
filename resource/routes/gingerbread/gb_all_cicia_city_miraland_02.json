@@ -1,0 +1,45 @@
+{
+  "schema_version": 3,
+  "id": "gb_all_cicia_city_miraland_02",
+  "title": "【全材料·西西亚城】西西亚城·瓦芙洛尔村（21个/84秒）",
+  "map": "miraland",
+  "start_radius": 12,
+  "timeout": 230,
+  "teleport": {
+    "name": "瓦芙洛尔村",
+    "province": "西西亚",
+    "region": "西西亚城",
+    "x": 17515.428,
+    "y": 5834.065
+  },
+  "material": "全材料·西西亚城",
+  "count_materials": [
+    "珠链蝶",
+    "晴露蜜伞",
+    "小绵菊",
+    "满满果",
+    "雾妆兔绒",
+    "兔兔妆粉"
+  ],
+  "capacity": 21,
+  "points": [
+    {
+      "x": 17515.43,
+      "y": 5834.06,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 17519.05,
+      "y": 5853.83,
+      "radius": 3.2,
+      "jump": true,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
+      }
+    }
+  ]
+}

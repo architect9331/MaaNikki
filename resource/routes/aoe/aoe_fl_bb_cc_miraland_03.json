@@ -1,0 +1,98 @@
+{
+  "schema_version": 3,
+  "id": "aoe_fl_bb_cc_miraland_03",
+  "title": "【花影+栖骨联捕·西西亚】茜尔梅斯·圣枢隐修院（预计48个/23秒）",
+  "map": "miraland",
+  "gather_profile": "forest_light_bonebloom",
+  "start_radius": 12,
+  "timeout": 120,
+  "teleport": {
+    "name": "圣枢隐修院",
+    "province": "西西亚",
+    "region": "茜尔梅斯",
+    "x": 15873.976,
+    "y": 7483.898
+  },
+  "material": "花影+栖骨联捕·西西亚",
+  "count_materials": [
+    "发卡蚱蜢",
+    "织衣蛛"
+  ],
+  "capacity": 48,
+  "points": [
+    {
+      "x": 15873.98,
+      "y": 7483.9,
+      "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 15872.98,
+      "y": 7494.9,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 15869.98,
+      "y": 7497.9,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 15863.98,
+      "y": 7500.9,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 15860.98,
+      "y": 7506.9,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 28
+      }
+    },
+    {
+      "x": 15863.98,
+      "y": 7509.9,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 15869.98,
+      "y": 7530.9,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 15874.89,
+      "y": 7531.97,
+      "radius": 3.2,
+      "jump": false,
+      "action": "aoe_gather",
+      "params": {
+        "ability": "forest_light_harvest",
+        "swings": 1,
+        "wait_s": 2.0,
+        "expected_count": 20
+      }
+    }
+  ]
+}

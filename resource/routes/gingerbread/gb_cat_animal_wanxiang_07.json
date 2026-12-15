@@ -1,80 +1,75 @@
 {
   "schema_version": 3,
-  "id": "gb_cat_animal_serenity_04",
-  "title": "【全动物清洁】无忧岛·守望之地（10个/53秒）",
-  "map": "serenity",
+  "id": "gb_cat_animal_wanxiang_07",
+  "title": "【全动物清洁】万相境·彩靥城近郊（10个/64秒）",
+  "map": "wanxiang",
   "start_radius": 12,
-  "timeout": 162,
+  "timeout": 186,
   "teleport": {
-    "name": "守望之地",
-    "province": "心愿原野",
-    "region": "无忧岛",
-    "x": 795.589,
-    "y": 511.792
+    "name": "彩靥城近郊",
+    "province": "伊赞之土",
+    "region": "万相境",
+    "x": 1598.932,
+    "y": 983.366
   },
   "material": "全动物清洁",
   "count_materials": [
+    "荷包草",
+    "蓝珀鸟羽",
+    "胭脂翎羽",
     "小绵菊",
-    "蓝珀鸟羽"
+    "画眉毛团"
   ],
   "capacity": 10,
   "points": [
     {
-      "x": 795.59,
-      "y": 511.79,
+      "x": 1598.93,
+      "y": 983.37,
       "radius": 8.5,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 797.59,
-      "y": 513.79,
+      "x": 1591.84,
+      "y": 979.64,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 806.59,
-      "y": 510.79,
+      "x": 1585.84,
+      "y": 982.64,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 815.59,
-      "y": 516.79,
+      "x": 1549.84,
+      "y": 982.64,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 815.59,
-      "y": 522.79,
-      "radius": 2.8,
-      "jump": true,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 809.59,
-      "y": 525.79,
+      "x": 1531.84,
+      "y": 982.64,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 805.51,
-      "y": 524.42,
+      "x": 1523.84,
+      "y": 968.64,
       "radius": 3.2,
-      "jump": false,
+      "jump": true,
       "action": "wait",
       "params": {
-        "seconds": 31.2
+        "seconds": 35.4
       }
     }
   ]

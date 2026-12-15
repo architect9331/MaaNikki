@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "gb_col_04_cicia",
+  "title": "【姜饼人合集】西西亚·西西亚城与茜尔梅斯大丰收（12条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "gb_all_cicia_city_miraland_01",
+      "title": "【全材料·西西亚城】西西亚城·西西亚艺术学院前广场（56个/186秒）"
+    },
+    {
+      "route": "gb_all_cicia_city_miraland_02",
+      "title": "【全材料·西西亚城】西西亚城·瓦芙洛尔村（21个/84秒）"
+    },
+    {
+      "route": "gb_all_cicia_city_miraland_03",
+      "title": "【全材料·西西亚城】西西亚城·女王十字中央车站前（50个/201秒）"
+    },
+    {
+      "route": "gb_all_cicia_city_miraland_04",
+      "title": "【全材料·西西亚城】西西亚城·法以亚大酒店（97个/424秒）"
+    },
+    {
+      "route": "gb_all_cicia_city_miraland_05",
+      "title": "【全材料·西西亚城】西西亚城·瓦芙洛尔村东侧河畔（34个/180秒）"
+    },
+    {
+      "route": "gb_all_hermes_miraland_01",
+      "title": "【全材料·茜尔梅斯】茜尔梅斯·生机温室（60个/162秒）"
+    },
+    {
+      "route": "gb_all_hermes_miraland_02",
+      "title": "【全材料·茜尔梅斯】茜尔梅斯·澄净之冠（107个/319秒）"
+    },
+    {
+      "route": "gb_all_hermes_miraland_03",
+      "title": "【全材料·茜尔梅斯】茜尔梅斯·圣枢（48个/159秒）"
+    },
+    {
+      "route": "gb_all_hermes_miraland_04",
+      "title": "【全材料·茜尔梅斯】茜尔梅斯·残光之冠（74个/263秒）"
+    },
+    {
+      "route": "gb_all_hermes_marsh_miraland_01",
+      "title": "【全材料·浊息之沼】茜尔梅斯·浊息之沼·浊息之沼晶石矿洞（114个/456秒）"
+    },
+    {
+      "route": "gb_all_hermes_marsh_miraland_02",
+      "title": "【全材料·浊息之沼】茜尔梅斯·浊息之沼·迷岸雾林（58个/240秒）"
+    },
+    {
+      "route": "gb_all_hermes_marsh_miraland_03",
+      "title": "【全材料·浊息之沼】茜尔梅斯·浊息之沼·迷失之冠（112个/532秒）"
+    }
+  ]
+}

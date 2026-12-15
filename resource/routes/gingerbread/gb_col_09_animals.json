@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "kind": "route_collection",
+  "id": "gb_col_09_animals",
+  "title": "【姜饼人合集】全动物清洁撸毛合集（8条）",
+  "continue_on_failure": true,
+  "routes": [
+    {
+      "route": "gb_cat_animal_serenity_01",
+      "title": "【全动物清洁】无忧岛·守望之地（10个/49秒）"
+    },
+    {
+      "route": "gb_cat_animal_serenity_02",
+      "title": "【全动物清洁】无忧岛·咚咚小屋聚落（8个/38秒）"
+    },
+    {
+      "route": "gb_cat_animal_miraland_03",
+      "title": "【全动物清洁】茜尔梅斯·甘露苗圃（27个/145秒）"
+    },
+    {
+      "route": "gb_cat_animal_miraland_04",
+      "title": "【全动物清洁】茜尔梅斯·启思广场（24个/150秒）"
+    },
+    {
+      "route": "gb_cat_animal_serenity_05",
+      "title": "【全动物清洁】无忧岛·布露村村口（14个/91秒）"
+    },
+    {
+      "route": "gb_cat_animal_miraland_06",
+      "title": "【全动物清洁】西西亚城·松香街东侧（28个/185秒）"
+    },
+    {
+      "route": "gb_cat_animal_wanxiang_07",
+      "title": "【全动物清洁】万相境·彩靥城近郊（10个/64秒）"
+    },
+    {
+      "route": "gb_cat_animal_miraland_08",
+      "title": "【全动物清洁】小石树田村·紫穗草花田（30个/199秒）"
+    }
+  ]
+}

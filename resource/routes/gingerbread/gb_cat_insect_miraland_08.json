@@ -1,38 +1,52 @@
 {
   "schema_version": 3,
   "id": "gb_cat_insect_miraland_08",
-  "title": "【全昆虫速刷】磐城·糖坊上层（42个/225秒）",
+  "title": "【全昆虫速刷】埋骨地·蓝池北侧疗愈地渡口（42个/181秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 541,
+  "timeout": 442,
   "teleport": {
-    "name": "糖坊上层",
+    "name": "蓝池北侧疗愈地渡口",
     "province": "伊赞之土",
-    "region": "磐城",
-    "x": 3595.861,
-    "y": 3649.48
+    "region": "埋骨地",
+    "x": 7605.469,
+    "y": 4714.484
   },
   "material": "全昆虫速刷",
   "count_materials": [
-    "珠链蝶",
-    "探险家蜜蜂",
-    "小野菊"
+    "珠链蝶"
   ],
   "capacity": 42,
   "points": [
     {
-      "x": 3595.86,
-      "y": 3649.48,
+      "x": 7605.47,
+      "y": 4714.48,
       "radius": 8.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7607.47,
+      "y": 4694.14,
+      "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 29.6
+        "seconds": 4.8
       }
     },
     {
-      "x": 3662.67,
-      "y": 3555.57,
+      "x": 7619.47,
+      "y": 4658.14,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7625.68,
+      "y": 4638.14,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
@@ -41,23 +55,29 @@
       }
     },
     {
-      "x": 3775.1,
-      "y": 3552.51,
-      "radius": 3.2,
+      "x": 7637.96,
+      "y": 4613.65,
+      "radius": 2.8,
       "jump": false,
-      "action": "wait",
-      "params": {
-        "seconds": 25.2
-      }
+      "action": "",
+      "params": {}
     },
     {
-      "x": 3730.01,
-      "y": 3632.58,
+      "x": 7622.96,
+      "y": 4601.65,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 7620.96,
+      "y": 4602.65,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 25.8
+        "seconds": 65.0
       }
     }
   ]

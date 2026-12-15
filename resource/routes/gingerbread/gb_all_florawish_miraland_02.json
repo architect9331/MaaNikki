@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
   "id": "gb_all_florawish_miraland_02",
-  "title": "【全材料·花愿镇】花愿镇·镇长宅邸前（30个/173秒）",
+  "title": "【全材料·花愿镇】花愿镇·镇长宅邸前（29个/167秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 426,
+  "timeout": 412,
   "teleport": {
     "name": "镇长宅邸前",
     "province": "心愿原野",
@@ -25,7 +25,7 @@
     "发卡蚱蜢",
     "路灯花"
   ],
-  "capacity": 30,
+  "capacity": 29,
   "points": [
     {
       "x": 10544.63,
@@ -47,7 +47,7 @@
     },
     {
       "x": 10549.63,
-      "y": 9962.73,
+      "y": 9965.73,
       "radius": 2.8,
       "jump": false,
       "action": "",
@@ -62,22 +62,22 @@
       "params": {}
     },
     {
-      "x": 10537.63,
-      "y": 9956.73,
-      "radius": 2.8,
-      "jump": false,
-      "action": "",
-      "params": {}
-    },
-    {
-      "x": 10531.63,
-      "y": 9941.73,
+      "x": 10534.63,
+      "y": 9953.73,
       "radius": 3.2,
       "jump": true,
       "action": "wait",
       "params": {
-        "seconds": 22.3
+        "seconds": 15.9
       }
+    },
+    {
+      "x": 10531.63,
+      "y": 9941.73,
+      "radius": 2.8,
+      "jump": true,
+      "action": "",
+      "params": {}
     },
     {
       "x": 10537.63,
@@ -114,7 +114,7 @@
       }
     },
     {
-      "x": 10588.64,
+      "x": 10588.65,
       "y": 9897.73,
       "radius": 3.2,
       "jump": false,

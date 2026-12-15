@@ -1,67 +1,110 @@
 {
   "schema_version": 3,
   "id": "gb_all_wishing_miraland_02",
-  "title": "【全材料·祈愿树林】祈愿树林·幽林山洞（10个/51秒）",
+  "title": "【全材料·祈愿树林】祈愿树林·古铸剑遗址入口（33个/190秒）",
   "map": "miraland",
   "start_radius": 12,
-  "timeout": 157,
+  "timeout": 464,
   "teleport": {
-    "name": "幽林山洞",
+    "name": "古铸剑遗址入口",
     "province": "心愿原野",
     "region": "祈愿树林",
-    "x": 11964.59,
-    "y": 9774.674
+    "x": 11846.959,
+    "y": 9216.097
   },
   "material": "全材料·祈愿树林",
   "count_materials": [
-    "壁灯红椒",
-    "纽扣松果",
-    "路灯花",
     "发卡蚱蜢",
-    "美甲金龟"
+    "珠链蝶",
+    "满满果",
+    "美食家蜜蜂",
+    "小星扇贝",
+    "长袜羊毛",
+    "美甲金龟",
+    "蓝珀鸟羽",
+    "路灯花",
+    "珠花贝壳"
   ],
-  "capacity": 10,
+  "capacity": 33,
   "points": [
     {
-      "x": 11964.59,
-      "y": 9774.67,
+      "x": 11846.96,
+      "y": 9216.1,
       "radius": 8.5,
       "jump": false,
-      "action": "",
-      "params": {}
+      "action": "wait",
+      "params": {
+        "seconds": 26.0
+      }
     },
     {
-      "x": 11959.34,
-      "y": 9782.67,
+      "x": 11845.96,
+      "y": 9212.1,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 11959.34,
-      "y": 9785.67,
+      "x": 11857.96,
+      "y": 9206.1,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 11956.34,
-      "y": 9791.67,
+      "x": 11863.96,
+      "y": 9200.1,
       "radius": 2.8,
       "jump": false,
       "action": "",
       "params": {}
     },
     {
-      "x": 11948.34,
-      "y": 9796.41,
+      "x": 11890.96,
+      "y": 9224.1,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11917.96,
+      "y": 9245.1,
       "radius": 3.2,
       "jump": false,
       "action": "wait",
       "params": {
-        "seconds": 30.5
+        "seconds": 22.3
+      }
+    },
+    {
+      "x": 11944.96,
+      "y": 9266.1,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 20.8
+      }
+    },
+    {
+      "x": 11971.96,
+      "y": 9275.1,
+      "radius": 2.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 11973.58,
+      "y": 9278.81,
+      "radius": 3.2,
+      "jump": false,
+      "action": "wait",
+      "params": {
+        "seconds": 65.0
       }
     }
   ]

@@ -602,21 +602,18 @@ class Teleporter:
         }
         miraland_headers = (
             "纪念山地", "花愿镇", "微风绿野", "小石树田村", "石树田无人区",
-            "祈愿树林", "巨木之森", "蜗牛城", "心愿原野", "伊赞之土",
-        )
-        cicia_headers = (
+            "祈愿树林", "巨木之森", "蜗牛城", "埋骨地", "磐城",
+            "心愿原野", "伊赞之土",
             "西西亚", "西西亚城", "茜尔梅斯", "浊息之沼",
         )
         mismatch = False
-        if any(name in header for name in cicia_headers):
-            # 3.0 Cicia is not yet covered by any bundled navigation map image;
-            # treat it as a distinct map so relocalization triggers teleport recovery.
-            mismatch = True
-        elif header in fixed_headers and fixed_headers[header] != spec_id:
+        if header in fixed_headers and fixed_headers[header] != spec_id:
             mismatch = True
         elif "家园" in header and spec_id != "home":
             mismatch = True
         elif spec_id in fixed_headers.values() and len(header) >= 2 and spec_title not in header:
+            mismatch = True
+        elif spec_id != "miraland" and any(name in header for name in miraland_headers):
             mismatch = True
         elif spec_id == "home" and any(name in header for name in (*fixed_headers, *miraland_headers)):
             mismatch = True
