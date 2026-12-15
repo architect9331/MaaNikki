@@ -1,6 +1,7 @@
 """Route editor actions: recording a run and executing a user route."""
 from maa.custom_action import CustomAction
 from registration import agent_action
+from daily.jusen_dock_farm import JusenDockFarmRun
 from daily.minigame_bling import MinigameBlingRun
 from daily.route_studio import OpenWorldCollectRun, RouteRecorder, UserRouteRun
 from daily.runtime import parameters
@@ -28,3 +29,9 @@ class OpenWorldCollectAction(CustomAction):
 class MinigameBlingAction(CustomAction):
     def run(self, context, argv):
         return MinigameBlingRun(context).run(parameters(context, argv.node_name))
+
+
+@agent_action("nikki.jusen_dock_farm")
+class JusenDockFarmAction(CustomAction):
+    def run(self, context, argv):
+        return JusenDockFarmRun(context).run(parameters(context, argv.node_name))

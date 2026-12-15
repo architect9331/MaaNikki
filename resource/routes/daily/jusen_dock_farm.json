@@ -1,0 +1,164 @@
+{
+  "schema_version": 3,
+  "id": "jusen_dock_farm",
+  "title": "【巨森码头刷怪】巨森码头 → 刷怪营地",
+  "map": "miraland",
+  "start_radius": 8,
+  "timeout": 180,
+  "teleport": {
+    "name": "巨森码头",
+    "province": "伊赞之土",
+    "region": "巨木之森",
+    "x": 3659.669,
+    "y": 9690.566
+  },
+  "points": [
+    {
+      "x": 3659.67,
+      "y": 9690.57,
+      "radius": 2.5,
+      "jump": false,
+      "action": "key",
+      "params": {
+        "key": "falling",
+        "hold": 0.1
+      }
+    },
+    {
+      "x": 3675.57,
+      "y": 9697.47,
+      "radius": 2.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3687.67,
+      "y": 9697.22,
+      "radius": 2.2,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3692.87,
+      "y": 9696.12,
+      "radius": 1.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3692.67,
+      "y": 9688.97,
+      "radius": 1.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3692.67,
+      "y": 9683.87,
+      "radius": 1.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3690.72,
+      "y": 9664.12,
+      "radius": 2.0,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3694.92,
+      "y": 9660.1,
+      "radius": 1.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3700.52,
+      "y": 9656.02,
+      "radius": 2.0,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3712.02,
+      "y": 9659.87,
+      "radius": 2.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3726.47,
+      "y": 9662.07,
+      "radius": 2.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3740.37,
+      "y": 9661.92,
+      "radius": 2.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3752.82,
+      "y": 9660.42,
+      "radius": 2.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3787.62,
+      "y": 9658.92,
+      "radius": 2.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3786.42,
+      "y": 9621.22,
+      "radius": 1.8,
+      "jump": true,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3786.17,
+      "y": 9618.04,
+      "radius": 1.8,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3784.42,
+      "y": 9599.32,
+      "radius": 1.5,
+      "jump": false,
+      "action": "",
+      "params": {}
+    },
+    {
+      "x": 3785.24,
+      "y": 9591.85,
+      "radius": 1.2,
+      "jump": false,
+      "action": "",
+      "params": {}
+    }
+  ]
+}

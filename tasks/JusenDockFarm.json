@@ -1,0 +1,138 @@
+{
+  "task": [
+    {
+      "name": "jusen_dock_farm",
+      "label": "巨森码头刷怪（神女）",
+      "entry": "MaaNikki_JusenDockFarm",
+      "group": ["daily", "periodic"],
+      "default_check": false,
+      "description": "依赖神女套装「生于无瑕」（星天洄游·弓箭）。传送至伊赞之土・巨木之森「巨森码头」前往崖顶营地，循环进出素材激化幻境刷新魔气怪并自动清怪，刷取每日噗灵与纯真丝线（需前台运行）。",
+      "option": ["JusenDockTarget", "JusenDockStopMode", "JusenDockStartMode"]
+    }
+  ],
+  "option": {
+    "JusenDockTarget": {
+      "type": "select",
+      "label": "最大刷取轮数",
+      "default_case": "Full300",
+      "description": "每轮执行一次「进出素材激化幻境刷新 → E 技能与左键弓箭清怪」，每 10 轮回退营地后点按 Q 并回正站位；检测到上限提示时会自动提前结束。",
+      "cases": [
+        {
+          "name": "Full300",
+          "label": "拿满每日上限（最多 300 轮，达上限自动停）",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "rounds": 300
+              }
+            }
+          }
+        },
+        {
+          "name": "Mid100",
+          "label": "刷取 100 轮",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "rounds": 100
+              }
+            }
+          }
+        },
+        {
+          "name": "Quick30",
+          "label": "速刷 30 轮",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "rounds": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "Trial3",
+          "label": "试跑 3 轮（验证路线与进出幻境刷怪）",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "rounds": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "JusenDockStopMode": {
+      "type": "select",
+      "label": "上限停机策略",
+      "default_case": "BlingCap",
+      "description": "大世界每日噗灵上限为 16 万、纯真丝线上限为 600。默认在识别到噗灵或通用上限提示时停止。",
+      "cases": [
+        {
+          "name": "BlingCap",
+          "label": "噗灵达每日上限时停止（默认）",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "stop_mode": "bling_cap"
+              }
+            }
+          }
+        },
+        {
+          "name": "BothCap",
+          "label": "噗灵与丝线均达上限时停止",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "stop_mode": "both_cap"
+              }
+            }
+          }
+        },
+        {
+          "name": "RoundsOnly",
+          "label": "仅按轮数停止（忽略上限提示）",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "stop_mode": "rounds_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "JusenDockStartMode": {
+      "type": "select",
+      "label": "起点方式",
+      "default_case": "AutoNavigate",
+      "description": "默认自动传送至「巨森码头」并跑图前往营地（若已在营地附近则跳过跑图）；如已手动到达营地也可直接开刷。",
+      "cases": [
+        {
+          "name": "AutoNavigate",
+          "label": "自动传送巨森码头并前往营地（默认）",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "navigate": true
+              }
+            }
+          }
+        },
+        {
+          "name": "DirectCamp",
+          "label": "已在营地，直接开始进出幻境刷怪",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "navigate": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

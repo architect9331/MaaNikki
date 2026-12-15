@@ -84,5 +84,20 @@
     },
     "post_delay": 0,
     "next": []
+  },
+  "MaaNikki_JusenDockFarm": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.jusen_dock_farm",
+    "custom_action_param": {
+      "rounds": 300,
+      "batch_size": 10,
+      "stop_mode": "bling_cap",
+      "navigate": true,
+      "route": "jusen_dock_farm",
+      "skill_key": "E"
+    },
+    "post_delay": 0,
+    "next": []
   }
 }

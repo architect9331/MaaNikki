@@ -78,6 +78,8 @@ TASK_KEY_ALIASES = {
     "StarlightCrystals": "SC",
     "minigame_bling": "MB",
     "MinigameBling": "MB",
+    "jusen_dock_farm": "JDF",
+    "JusenDockFarm": "JDF",
     "monthly_crystal_exchange": "MCE",
     "MonthlyCrystalExchange": "MCE",
     "weekly_free_gifts": "WFG",
