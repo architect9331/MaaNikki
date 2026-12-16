@@ -13,14 +13,20 @@ Navigates from the Jusen Dock Warp Spire (巨森码头) in Itzaland's Giant Tree
 from __future__ import annotations
 
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
+import json
 import math
 import re
 import sys
 
 import cv2
+from account_state import game_day
 from adventure_report import try_record_adventure_entry
 from client_config import logs_dir
+from collection.backpack import read_top_bling
+from data_paths import data_path
 from file_io import write_json
 from game_keys import Binding, parse_key
 from navigation.controller import ForegroundInput
@@ -69,10 +75,231 @@ PICKUP_TOAST_ROI = [44, 365, 236, 230]
 _CAP_RE = re.compile(r"已达.*上限|今日.*上限|获取上限|达到上限|无法获得更多")
 _BLING_CAP_RE = re.compile(r"噗灵")
 _THREAD_CAP_RE = re.compile(r"丝线")
+_EXP_CAP_RE = re.compile(r"心得|经验")
 _EXIT_MODAL_CONFIRM_RE = re.compile(r"^(确认|确定|好的|离开|退出)$")
 _EXIT_MODAL_HINT_RE = re.compile(r"退出|离开|幻境|确认")
-_DROP_BLING_RE = re.compile(r"噗灵\s*[xX×+]?\s*(\d+)")
-_DROP_THREAD_RE = re.compile(r"纯真丝线\s*[xX×+]?\s*(\d+)")
+_DROP_BLING_RE = re.compile(r"[噗联扑]灵\s*[xX×*+:]?\s*(\d+)")
+_DROP_THREAD_RE = re.compile(r"纯真丝线\s*[xX×*+:]?\s*(\d+)?")
+_DROP_QTY_RE = re.compile(r"([\u4e00-\u9fa5]{2,12})\s*(?:[xX×*+:]|\s+)?(\d{1,3})$")
+_DROP_TRAILING_X_RE = re.compile(r"([\u4e00-\u9fa5]{2,12})\s*[xX×*+:]$")
+_TOAST_NOISE_KEYWORDS = (
+    "心得", "经验", "探索度", "任务", "追踪", "距离", "前往", "点击",
+    "查看", "地图", "奇想日历", "幻境挑战", "后刷新", "星光的追寻", "拾光",
+)
+
+# Backpack Bling delta guardrails: one Jusen Dock camp clear yields ~600 Bling
+# (up to a generous bound of 3,000/round); larger jumps are treated as OCR glitches.
+_MAX_BLING_PER_ROUND = 3000
+_MIN_BLING_DELTA_CEILING = 20000
+_TOAST_POLL_MIN_INTERVAL_S = 0.42
+_TOAST_SLOT_EXPIRE_S = 3.2
+
+
+@lru_cache(maxsize=1)
+def _known_drop_materials() -> frozenset[str]:
+    """Load canonical material names from crafting_catalog.json for toast matching."""
+    names: set[str] = {
+        "纯真丝线",
+        "破碎陶片",
+        "缠乱麻绳",
+        "焦枯布块",
+        "缠绕丝带",
+        "振翅布块",
+        "狠厉布块",
+        "重铸布块",
+    }
+    try:
+        catalog_path = data_path("resource/data/crafting_catalog.json", ROOT)
+        if catalog_path.is_file():
+            raw = json.loads(catalog_path.read_text(encoding="utf-8-sig"))
+            for meta in (raw.get("materials") or {}).values():
+                if not isinstance(meta, dict):
+                    continue
+                nm = str(meta.get("name") or "").strip()
+                if len(nm) >= 2 and nm != "噗灵":
+                    names.add(nm)
+    except Exception:
+        pass
+    return frozenset(names)
+
+
+def _match_drop_material(candidate: str, known: frozenset[str]) -> str | None:
+    """Resolve an OCR candidate string against known world/monster drop material names."""
+    cand = re.sub(r"[^\u4e00-\u9fa5]", "", candidate or "")
+    if len(cand) < 2:
+        return None
+    if cand in known:
+        return cand
+    if len(cand) >= 3:
+        best_name: str | None = None
+        for name in known:
+            if len(name) == len(cand) and sum(1 for a, b in zip(cand, name) if a != b) == 1:
+                if best_name is not None:
+                    return None
+                best_name = name
+        if best_name is not None:
+            return best_name
+    return None
+
+
+@dataclass
+class _ActiveDropSlot:
+    name: str
+    qty: int
+    y_center: float
+    last_seen: float
+
+
+class _DropToastTracker:
+    """Tracks left-HUD drop toasts with vertical-scroll deduplication and per-line cap checks."""
+
+    def __init__(self, known_materials: frozenset[str] | None = None):
+        self._known = known_materials if known_materials is not None else _known_drop_materials()
+        self._slots: list[_ActiveDropSlot] = []
+
+    def reset(self) -> None:
+        self._slots.clear()
+
+    @staticmethod
+    def inspect_cap_rows(rows: list[tuple[str, list[int] | None]], stats: dict) -> str | None:
+        """Inspect OCR rows individually for Bling/Thread daily cap notices.
+
+        Checked line-by-line so an adjacent combat-EXP cap line ('今日战斗心得已达上限')
+        never merges with a '噗灵×100' drop line to trigger a false Bling cap.
+        """
+        cap_kind: str | None = None
+        for text, _ in rows:
+            compact = re.sub(r"\s+", "", text or "")
+            if not compact or not _CAP_RE.search(compact):
+                continue
+            has_bling = bool(_BLING_CAP_RE.search(compact))
+            has_thread = bool(_THREAD_CAP_RE.search(compact))
+            if has_bling:
+                stats["bling_capped"] = True
+                cap_kind = "both" if (has_thread or cap_kind == "thread") else "bling"
+            if has_thread:
+                stats["thread_capped"] = True
+                cap_kind = "both" if (has_bling or cap_kind == "bling") else "thread"
+            if not has_bling and not has_thread:
+                if _EXP_CAP_RE.search(compact):
+                    stats["exp_capped"] = True
+                else:
+                    stats["generic_capped"] = True
+                    cap_kind = cap_kind or "generic"
+        return cap_kind
+
+    def _parse_drop_row(self, text: str) -> tuple[str, int] | None:
+        compact = re.sub(r"\s+", "", text or "")
+        if len(compact) < 2:
+            return None
+        if _CAP_RE.search(compact):
+            return None
+        if any(noise in compact for noise in _TOAST_NOISE_KEYWORDS):
+            return None
+
+        m_bling = _DROP_BLING_RE.search(compact)
+        if m_bling:
+            qty = int(m_bling.group(1))
+            if 1 <= qty <= 50000:
+                return "噗灵", qty
+            return None
+
+        m_thread = _DROP_THREAD_RE.search(compact)
+        if m_thread:
+            qty = int(m_thread.group(1)) if m_thread.group(1) else 1
+            if 1 <= qty <= 100:
+                return "纯真丝线", qty
+            return None
+
+        qty_m = _DROP_QTY_RE.search(compact)
+        if qty_m:
+            raw_name = re.sub(r"^获得", "", qty_m.group(1))
+            qty = int(qty_m.group(2))
+            if 1 <= qty <= 50:
+                resolved = _match_drop_material(raw_name, self._known)
+                if resolved is not None:
+                    return resolved, qty
+            return None
+
+        trail_m = _DROP_TRAILING_X_RE.search(compact)
+        if trail_m:
+            raw_name = re.sub(r"^获得", "", trail_m.group(1))
+            resolved = _match_drop_material(raw_name, self._known)
+            if resolved is not None:
+                return resolved, 1
+            return None
+
+        raw_name = re.sub(r"^获得", "", compact)
+        if raw_name in self._known:
+            return raw_name, 1
+        return None
+
+    def process_toast_rows(
+        self,
+        rows: list[tuple[str, list[int] | None]],
+        stats: dict,
+        *,
+        now: float | None = None,
+    ) -> str | None:
+        """Process one frame of left-toast OCR rows: update cap flags & deduplicated drops."""
+        ts = time.monotonic() if now is None else now
+        cap_kind = self.inspect_cap_rows(rows, stats)
+
+        self._slots = [s for s in self._slots if (ts - s.last_seen) <= _TOAST_SLOT_EXPIRE_S]
+
+        parsed: list[tuple[str, int, float]] = []
+        for idx, (text, box) in enumerate(rows):
+            item = self._parse_drop_row(text)
+            if item is None:
+                continue
+            name, qty = item
+            if box is not None and len(box) >= 4:
+                y_center = float(box[1]) + float(box[3]) * 0.5
+            else:
+                y_center = float(PICKUP_TOAST_ROI[1] + 28 * idx)
+            parsed.append((name, qty, y_center))
+
+        if not parsed:
+            return cap_kind
+
+        # Greedy 1-to-1 matching against active toast slots (new toasts push older rows downward).
+        candidates: list[tuple[float, int, int]] = []
+        for oi, (name, _qty, y_c) in enumerate(parsed):
+            for si, slot in enumerate(self._slots):
+                if slot.name != name:
+                    continue
+                dy = slot.y_center - y_c
+                if -155.0 <= dy <= 115.0:
+                    candidates.append((abs(dy), oi, si))
+        candidates.sort(key=lambda pair: pair[0])
+
+        matched_obs: dict[int, int] = {}
+        used_slots: set[int] = set()
+        for _, oi, si in candidates:
+            if oi in matched_obs or si in used_slots:
+                continue
+            matched_obs[oi] = si
+            used_slots.add(si)
+
+        observed_items: dict[str, int] = stats.setdefault("observed_items", {})
+        for oi, (name, qty, y_c) in enumerate(parsed):
+            if oi in matched_obs:
+                slot = self._slots[matched_obs[oi]]
+                slot.y_center = y_c
+                slot.last_seen = ts
+                continue
+            self._slots.append(_ActiveDropSlot(name=name, qty=qty, y_center=y_c, last_seen=ts))
+            if name == "噗灵":
+                stats["observed_bling_toasts"] += 1
+                stats["observed_bling_sum"] += qty
+                stats["bling_toasts_since_read"] = int(stats.get("bling_toasts_since_read") or 0) + qty
+            elif name == "纯真丝线":
+                stats["observed_thread_toasts"] += 1
+                stats["observed_thread_sum"] += qty
+                observed_items["纯真丝线"] = observed_items.get("纯真丝线", 0) + qty
+            else:
+                observed_items[name] = observed_items.get(name, 0) + qty
+        return cap_kind
 
 # Faithfully preserves the combat burst timings from hjh.json (hold_s, gap_after_s).
 _BURST_CLICKS: tuple[tuple[float, float], ...] = (
@@ -128,6 +355,7 @@ class JusenDockFarmRun(Runtime):
         super().__init__(context)
         self._locator: Locator | None = None
         self._last_pose = None
+        self._toast_tracker = _DropToastTracker()
 
     def _miraland_locator(self) -> Locator | None:
         if self._locator is None:
@@ -556,48 +784,190 @@ class JusenDockFarmRun(Runtime):
                 return True
         return False
 
-    def _inspect_drops_and_caps(self, frame, stats: dict) -> str | None:
-        """Scan screen for daily Bling/Thread cap notices and record observed left toasts."""
+    def _read_backpack_bling(self) -> int | None:
+        """Open the standard backpack view briefly and read the top-bar Bling balance.
+
+        Requires two consistent frames to prevent single-frame OCR digit drops from
+        inflating delta calculations. Always returns to the overworld HUD afterwards.
+        """
+        if self.stopped:
+            return None
+        opened_here = False
+        try:
+            if not self.hit("MaaNikki_BackpackReady"):
+                if not self.main():
+                    return None
+                if not self.ui.enter_page(
+                    lambda: self.key("backpack"),
+                    "MaaNikki_BackpackReady",
+                    source="MaaNikki_MainDetected",
+                    recover=self.ui.main,
+                    attempts=2,
+                ):
+                    return None
+                opened_here = True
+            if not self.pause(0.2):
+                return None
+
+            readings: list[int] = []
+            for _ in range(3):
+                if self.stopped:
+                    return None
+                frame = self.capture()
+                val = read_top_bling(self, frame) if frame is not None else None
+                if val is not None:
+                    if val in readings:
+                        return val
+                    readings.append(val)
+                if not self.pause(0.15):
+                    return None
+            return readings[-1] if len(readings) == 1 else None
+        except Exception:
+            return None
+        finally:
+            if opened_here and not self.stopped:
+                try:
+                    self.main()
+                except Exception:
+                    pass
+
+    def _sync_bling_balance(self, stats: dict, *, stage: str) -> None:
+        """Read current Backpack Bling and accumulate sanity-bounded positive delta."""
+        balance = self._read_backpack_bling()
+        if balance is None:
+            return
+        rounds_now = int(stats["completed_rounds"])
+        prev_balance = stats.get("last_bling_balance")
+        if stats.get("bling_start") is None:
+            stats["bling_start"] = balance
+            stats["last_bling_balance"] = balance
+            stats["last_bling_read_round"] = rounds_now
+            stats["bling_toasts_since_read"] = 0
+            self.log(f"已读取初始噗灵余额：{balance:,}。", detail=True)
+            return
+
+        prev_round = int(stats.get("last_bling_read_round") or 0)
+        delta_rounds = max(1, rounds_now - prev_round)
+        delta = balance - int(prev_balance)
+        max_plausible = max(_MIN_BLING_DELTA_CEILING, delta_rounds * _MAX_BLING_PER_ROUND)
+        if 0 <= delta <= max_plausible:
+            stats["measured_bling_gain"] = int(stats.get("measured_bling_gain") or 0) + delta
+            stats["last_bling_balance"] = balance
+            stats["last_bling_read_round"] = rounds_now
+            stats["bling_toasts_since_read"] = 0
+            self.log(
+                f"背包噗灵同步（{stage}）：本次 +{delta:,}，累计 +{stats['measured_bling_gain']:,}（余额 {balance:,}）。",
+                detail=True,
+            )
+        elif delta < 0:
+            # Player spent Bling manually while paused; rebase without subtracting past gains.
+            stats["last_bling_balance"] = balance
+            stats["last_bling_read_round"] = rounds_now
+            stats["bling_toasts_since_read"] = 0
+            self.log(
+                f"背包噗灵余额减少（{prev_balance:,} -> {balance:,}），已重置基准继续累计收益。",
+                detail=True,
+            )
+        else:
+            self.log(
+                f"背包噗灵读数异常跳变（{prev_balance:,} -> {balance:,}，间隔 {delta_rounds} 轮），已忽略本次读数。",
+                detail=True,
+            )
+
+    @staticmethod
+    def _effective_bling_gain(stats: dict) -> int:
+        if stats.get("bling_start") is not None:
+            measured = int(stats.get("measured_bling_gain") or 0)
+            # Include deduplicated toasts from rounds after the most recent backpack sync.
+            pending = (
+                int(stats.get("bling_toasts_since_read") or 0)
+                if int(stats.get("completed_rounds") or 0) > int(stats.get("last_bling_read_round") or 0)
+                else 0
+            )
+            return max(0, measured + pending)
+        return max(0, int(stats.get("observed_bling_sum") or 0))
+
+    def _flush_adventure_report(
+        self,
+        stats: dict,
+        *,
+        upsert_key: str,
+        report_day: str,
+        final: bool,
+    ) -> None:
+        """Write or update this run's Adventure Daily Report entry."""
+        if int(stats.get("completed_rounds") or 0) <= 0:
+            return
+        rounds = int(stats["completed_rounds"])
+        detail = f"完成 {rounds} 轮进出幻境刷怪"
+        if not final:
+            detail += "（进行中）"
+        cap_notes: list[str] = []
+        if stats.get("bling_capped"):
+            cap_notes.append("噗灵达上限")
+        if stats.get("thread_capped"):
+            cap_notes.append("丝线达上限")
+        if not cap_notes and stats.get("generic_capped"):
+            cap_notes.append("已达每日上限")
+        if cap_notes:
+            detail += " · " + " / ".join(cap_notes)
+
+        items: dict[str, int] = {}
+        bling_gain = self._effective_bling_gain(stats)
+        if bling_gain > 0:
+            items["噗灵"] = bling_gain
+        for name, qty in (stats.get("observed_items") or {}).items():
+            if int(qty or 0) > 0:
+                items[str(name)] = int(qty)
+
+        if not final:
+            status = "partial"
+        elif stats.get("stop_reason") in (None, "completed", "daily_cap_reached"):
+            status = "completed"
+        else:
+            status = "partial"
+
+        meta = {k: v for k, v in stats.items() if k != "observed_items"}
+        meta["bling_gain"] = bling_gain
+        meta["bling_source"] = "backpack_delta" if stats.get("bling_start") is not None else "toast_ocr"
+        try_record_adventure_entry(
+            ROOT,
+            self,
+            category="combat",
+            task="jusen_dock_farm",
+            title="巨森码头刷怪",
+            detail=detail,
+            runs=rounds,
+            items=items,
+            meta=meta,
+            status=status,
+            upsert_key=upsert_key,
+            day=report_day,
+        )
+
+    def _inspect_drops_and_caps(
+        self,
+        frame,
+        stats: dict,
+        *,
+        check_center_notice: bool = False,
+    ) -> str | None:
+        """Scan left pickup toast stack (and optionally center notices) for drops & daily caps."""
         if frame is None:
             return None
-        notice_rows = _extract_ocr_rows(
-            self.recognize("MaaNikki_Daily_OCR", {"roi": CAP_NOTICE_ROI}, image=frame),
-            min_score=0.45,
-        )
-        cap_kind = None
-        if notice_rows:
-            joined = " ".join(text for text, _ in notice_rows)
-            if _CAP_RE.search(joined):
-                has_bling = bool(_BLING_CAP_RE.search(joined))
-                has_thread = bool(_THREAD_CAP_RE.search(joined))
-                if has_bling and not has_thread:
-                    stats["bling_capped"] = True
-                    cap_kind = "bling"
-                elif has_thread and not has_bling:
-                    stats["thread_capped"] = True
-                    cap_kind = "thread"
-                elif has_bling and has_thread:
-                    stats["bling_capped"] = True
-                    stats["thread_capped"] = True
-                    cap_kind = "both"
-                else:
-                    stats["generic_capped"] = True
-                    cap_kind = "generic"
-
         toast_rows = _extract_ocr_rows(
             self.recognize("MaaNikki_Daily_OCR", {"roi": PICKUP_TOAST_ROI}, image=frame),
             min_score=0.45,
         )
-        if toast_rows:
-            for text, _ in toast_rows:
-                m_bling = _DROP_BLING_RE.search(text)
-                if m_bling:
-                    stats["observed_bling_toasts"] += 1
-                    stats["observed_bling_sum"] += int(m_bling.group(1))
-                m_thread = _DROP_THREAD_RE.search(text)
-                if m_thread:
-                    stats["observed_thread_toasts"] += 1
-                    stats["observed_thread_sum"] += int(m_thread.group(1))
+        cap_kind = self._toast_tracker.process_toast_rows(toast_rows, stats)
+        if check_center_notice:
+            notice_rows = _extract_ocr_rows(
+                self.recognize("MaaNikki_Daily_OCR", {"roi": CAP_NOTICE_ROI}, image=frame),
+                min_score=0.45,
+            )
+            center_cap = _DropToastTracker.inspect_cap_rows(notice_rows, stats)
+            if center_cap and not cap_kind:
+                cap_kind = center_cap
         return cap_kind
 
     @staticmethod
@@ -612,6 +982,37 @@ class JusenDockFarmRun(Runtime):
         # Default 'bling_cap': stop on Bling cap or generic daily cap notice.
         return bool(stats["bling_capped"] or stats["generic_capped"])
 
+    def _wait_and_poll_toasts(
+        self,
+        inputs: ForegroundInput,
+        duration: float,
+        stats: dict,
+        *,
+        last_poll_at: list[float],
+        check_center_notice: bool = False,
+    ) -> None:
+        """Wait for `duration` seconds while polling left drop toasts without stretching cadence."""
+        deadline = time.monotonic() + max(0.0, float(duration))
+        did_center = False
+        while not self.stopped:
+            now = time.monotonic()
+            remaining = deadline - now
+            if remaining <= 0.02:
+                break
+            if (now - last_poll_at[0]) >= _TOAST_POLL_MIN_INTERVAL_S and remaining >= 0.08:
+                last_poll_at[0] = now
+                frame = self.capture()
+                if frame is not None and not self.stopped:
+                    self._inspect_drops_and_caps(
+                        frame,
+                        stats,
+                        check_center_notice=check_center_notice and not did_center,
+                    )
+                    did_center = True
+                continue
+            sleep_for = min(remaining, max(0.03, _TOAST_POLL_MIN_INTERVAL_S - (now - last_poll_at[0])))
+            inputs.wait(sleep_for, restore=False)
+
     def _execute_combat_burst(
         self,
         inputs: ForegroundInput,
@@ -621,9 +1022,12 @@ class JusenDockFarmRun(Runtime):
         stats: dict,
     ) -> None:
         self.log("已回到巨森码头营地，正在释放神女战技与弓箭攻击…", detail=True)
+        self._toast_tracker.reset()
+        last_poll_at = [0.0]
+
         inputs.wait(0.45, restore=False)
         self._hold_binding(inputs, skill_binding, 0.11)
-        inputs.wait(0.55, restore=False)
+        self._wait_and_poll_toasts(inputs, 0.55, stats, last_poll_at=last_poll_at)
 
         clicks = _BURST_CLICKS + (_BATCH_TAIL_CLICKS if with_batch_tail else ())
         for idx, (hold_s, gap_s) in enumerate(clicks):
@@ -632,11 +1036,16 @@ class JusenDockFarmRun(Runtime):
             inputs.hold("attack", hold_s, restore=False)
             if self.stopped:
                 return
-            # Sample mid-burst and end-of-burst frames for transient cap toasts.
-            if idx in (3, len(clicks) - 1):
-                frame = self.capture()
-                self._inspect_drops_and_caps(frame, stats)
-            inputs.wait(gap_s, restore=False)
+            self._wait_and_poll_toasts(
+                inputs,
+                gap_s,
+                stats,
+                last_poll_at=last_poll_at,
+                check_center_notice=(idx == len(clicks) - 1),
+            )
+        # Brief trailing poll window so late-arriving monster drop toasts settle before opening menus.
+        if not self.stopped:
+            self._wait_and_poll_toasts(inputs, 0.85, stats, last_poll_at=last_poll_at)
 
     def _run_batch_reset(
         self,
@@ -704,6 +1113,9 @@ class JusenDockFarmRun(Runtime):
         mins, secs = divmod(int(elapsed), 60)
         rounds = int(stats["completed_rounds"])
         parts = [f"共完成 {rounds} 轮刷怪", f"耗时 {mins} 分 {secs} 秒"]
+        bling_gain = self._effective_bling_gain(stats)
+        if bling_gain > 0:
+            parts.append(f"噗灵 +{bling_gain:,}")
         if stats["bling_capped"]:
             parts.append("已触发噗灵每日上限")
         if stats["thread_capped"]:
@@ -750,13 +1162,24 @@ class JusenDockFarmRun(Runtime):
             "revive_recoveries": 0,
             "bling_capped": False,
             "thread_capped": False,
+            "exp_capped": False,
             "generic_capped": False,
             "observed_bling_toasts": 0,
             "observed_bling_sum": 0,
             "observed_thread_toasts": 0,
             "observed_thread_sum": 0,
+            "observed_items": {},
+            "bling_start": None,
+            "last_bling_balance": None,
+            "last_bling_read_round": 0,
+            "measured_bling_gain": 0,
+            "bling_toasts_since_read": 0,
             "stop_reason": "completed",
         }
+        run_stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        report_upsert_key = f"jusen_dock_farm:{run_stamp}"
+        report_day = game_day().isoformat()
+        post_cap_bling_synced = False
         started_at = time.monotonic()
         fg_inputs: ForegroundInput | None = None
         previous_inputs = self.navigation_inputs
@@ -777,6 +1200,9 @@ class JusenDockFarmRun(Runtime):
                     stats["stop_reason"] = "main_unavailable"
                     self.log("未能确认大世界主界面，无法开始巨森码头刷怪。")
                     return False
+
+                # Read initial Bling balance via Backpack so Adventure Report records exact gain.
+                self._sync_bling_balance(stats, stage="初始")
 
                 # Step 1: Reach the Jusen Dock camp (or verify player is already there).
                 already_at_camp = self._locate_camp(max_radius_px=SKIP_ROUTE_RADIUS_PX) is not None
@@ -911,6 +1337,14 @@ class JusenDockFarmRun(Runtime):
                         break
 
                     stats["completed_rounds"] += 1
+                    if stats["completed_rounds"] == 1:
+                        self._flush_adventure_report(
+                            stats,
+                            upsert_key=report_upsert_key,
+                            report_day=report_day,
+                            final=False,
+                        )
+
                     if self._should_stop_on_cap(stop_mode, stats):
                         stats["stop_reason"] = "daily_cap_reached"
                         self.log(
@@ -920,7 +1354,23 @@ class JusenDockFarmRun(Runtime):
 
                     if is_batch_end:
                         self._run_batch_reset(fg_inputs, q_binding=q_binding)
+                        if not self.stopped and not post_cap_bling_synced:
+                            self._sync_bling_balance(stats, stage=f"第 {stats['completed_rounds']} 轮")
+                            if stats["bling_capped"]:
+                                post_cap_bling_synced = True
+                        self._flush_adventure_report(
+                            stats,
+                            upsert_key=report_upsert_key,
+                            report_day=report_day,
+                            final=False,
+                        )
 
+                if (
+                    not self.stopped
+                    and stats["completed_rounds"] > int(stats.get("last_bling_read_round") or 0)
+                    and not post_cap_bling_synced
+                ):
+                    self._sync_bling_balance(stats, stage="结束")
                 self._log_summary(stats, started_at)
                 return not self.stopped
         except (NavigationError, GameWindowClosed, OSError, RuntimeError, ValueError, cv2.error) as error:
@@ -943,36 +1393,18 @@ class JusenDockFarmRun(Runtime):
                 stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
                 write_json(folder / f"{stamp}.json", {
                     **stats,
+                    "bling_gain": self._effective_bling_gain(stats),
                     "target_rounds": max_rounds,
                     "batch_size": batch_size,
                     "stop_mode": stop_mode,
                     "navigate": navigate,
                     "route": route_name,
                 })
-                if stats["completed_rounds"] > 0:
-                    detail = f"完成 {stats['completed_rounds']} 轮进出幻境刷怪"
-                    if stats["bling_capped"] or stats["generic_capped"]:
-                        detail += " · 已达每日上限"
-                    items: dict[str, int] = {}
-                    if stats["observed_bling_sum"] > 0:
-                        items["噗灵"] = int(stats["observed_bling_sum"])
-                    if stats["observed_thread_sum"] > 0:
-                        items["纯真丝线"] = int(stats["observed_thread_sum"])
-                    try_record_adventure_entry(
-                        ROOT,
-                        self,
-                        category="combat",
-                        task="jusen_dock_farm",
-                        title="巨森码头刷怪",
-                        detail=detail,
-                        runs=int(stats["completed_rounds"]),
-                        items=items,
-                        meta=dict(stats),
-                        status=(
-                            "completed"
-                            if stats.get("stop_reason") in (None, "completed", "daily_cap_reached")
-                            else "partial"
-                        ),
-                    )
+                self._flush_adventure_report(
+                    stats,
+                    upsert_key=report_upsert_key,
+                    report_day=report_day,
+                    final=True,
+                )
             except Exception:
                 pass

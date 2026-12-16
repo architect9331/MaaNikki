@@ -138,6 +138,8 @@ def _recompute_day(day_doc: dict) -> dict:
     energy_spent = 0
     realm_runs = 0
     realm_materials_gained = 0
+    combat_runs = 0
+    combat_materials_gained = 0
     open_world_pickups = 0
     zhaoxi_score: int | None = None
     xinghai_score: int | None = None
@@ -152,6 +154,8 @@ def _recompute_day(day_doc: dict) -> dict:
         energy_spent += e_spent
         if cat == "realm":
             realm_runs += e_runs
+        elif cat == "combat":
+            combat_runs += e_runs
 
         e_items = entry.get("items")
         if isinstance(e_items, dict):
@@ -167,6 +171,8 @@ def _recompute_day(day_doc: dict) -> dict:
                     open_world_pickups += val
                 elif cat == "realm" and name != "噗灵":
                     realm_materials_gained += val
+                elif cat == "combat" and name != "噗灵":
+                    combat_materials_gained += val
 
         meta = entry.get("meta")
         if isinstance(meta, dict):
@@ -180,9 +186,11 @@ def _recompute_day(day_doc: dict) -> dict:
     summary = {
         "energy_spent": energy_spent,
         "realm_runs": realm_runs,
+        "combat_runs": combat_runs,
         "bling_gained": merged_items.get("噗灵", 0),
         "particles_gained": merged_items.get("闪光粒子", 0),
         "realm_materials_gained": realm_materials_gained,
+        "combat_materials_gained": combat_materials_gained,
         "starlight_crystals_gained": merged_items.get("星光结晶", 0),
         "open_world_pickups": open_world_pickups,
         "zhaoxi_score": zhaoxi_score,

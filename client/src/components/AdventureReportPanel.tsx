@@ -34,9 +34,11 @@ export interface AdventureReportEntry {
 export interface AdventureReportDaySummary {
   energy_spent?: number;
   realm_runs?: number;
+  combat_runs?: number;
   bling_gained?: number;
   particles_gained?: number;
   realm_materials_gained?: number;
+  combat_materials_gained?: number;
   starlight_crystals_gained?: number;
   open_world_pickups?: number;
   zhaoxi_score?: number | null;
@@ -72,13 +74,14 @@ interface AdventureReportResponse {
 }
 
 type ChartMetric = 'energy' | 'bling' | 'runs' | 'yield';
-type CategoryFilter = 'all' | 'realm' | 'blessing' | 'starsea' | 'open_world' | 'daily' | 'minigame' | 'dig' | 'crown';
+type CategoryFilter = 'all' | 'realm' | 'blessing' | 'starsea' | 'open_world' | 'combat' | 'daily' | 'minigame' | 'dig' | 'crown';
 
 const CATEGORY_META: Record<string, { label: string; tone: string }> = {
   realm: { label: '幻境挑战', tone: 'bg-accent/15 text-accent' },
   blessing: { label: '闪光分解', tone: 'bg-purple-500/15 text-purple-400' },
   starsea: { label: '星海收集', tone: 'bg-sky-500/15 text-sky-400' },
   open_world: { label: '大世界采集', tone: 'bg-emerald-500/15 text-emerald-400' },
+  combat: { label: '野外刷怪', tone: 'bg-indigo-500/15 text-indigo-400' },
   daily: { label: '每日日常', tone: 'bg-amber-500/15 text-amber-400' },
   minigame: { label: '小游戏', tone: 'bg-orange-500/15 text-orange-400' },
   dig: { label: '美鸭梨挖掘', tone: 'bg-teal-500/15 text-teal-400' },
@@ -121,6 +124,20 @@ function formatCompactCount(val: number): string {
   return val.toLocaleString('zh-CN');
 }
 
+function dayCombatMaterials(day: AdventureReportDay | undefined): number {
+  if (!day) return 0;
+  const fromSummary = day.summary?.combat_materials_gained;
+  if (typeof fromSummary === 'number') return fromSummary;
+  let total = 0;
+  for (const entry of day.entries ?? []) {
+    if (entry.category !== 'combat' || !entry.items) continue;
+    for (const [name, qty] of Object.entries(entry.items)) {
+      if (name !== '噗灵' && qty > 0) total += qty;
+    }
+  }
+  return total;
+}
+
 function dayYieldTotal(day: AdventureReportDay | undefined, materialFilter: string): number {
   if (!day) return 0;
   if (materialFilter !== 'all') {
@@ -128,7 +145,7 @@ function dayYieldTotal(day: AdventureReportDay | undefined, materialFilter: stri
   }
   const s = day.summary;
   if (!s) return 0;
-  return (s.realm_materials_gained ?? 0) + (s.starlight_crystals_gained ?? 0) + (s.open_world_pickups ?? 0);
+  return (s.realm_materials_gained ?? 0) + (s.starlight_crystals_gained ?? 0) + (s.open_world_pickups ?? 0) + dayCombatMaterials(day);
 }
 
 function metricValue(day: AdventureReportDay | undefined, metric: ChartMetric, materialFilter: string): number {
@@ -157,8 +174,8 @@ export function AdventureReportPanel() {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [hoverDay, setHoverDay] = useState<string | null>(null);
 
-  const loadReport = useCallback(async (targetKey?: string) => {
-    setLoading(true);
+  const loadReport = useCallback(async (targetKey?: string, options?: { silent?: boolean }) => {
+    if (!options?.silent) setLoading(true);
     try {
       const chosen = targetKey ?? accountKey;
       const res = isTauri()
@@ -182,20 +199,34 @@ export function AdventureReportPanel() {
     } catch (err) {
       setError(String(err));
     } finally {
-      setLoading(false);
+      if (!options?.silent) setLoading(false);
     }
   }, [accountKey, todayKey]);
 
   useEffect(() => {
     void loadReport();
-    if (!isTauri()) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadReport(undefined, { silent: true });
+      }
+    }, 20_000);
+    const onFocus = () => {
+      void loadReport(undefined, { silent: true });
+    };
+    window.addEventListener('focus', onFocus);
     let dispose: (() => void) | undefined;
-    void listen('adventure-report-changed', () => {
-      void loadReport();
-    }).then((fn) => {
-      dispose = fn;
-    });
-    return () => dispose?.();
+    if (isTauri()) {
+      void listen('adventure-report-changed', () => {
+        void loadReport(undefined, { silent: true });
+      }).then((fn) => {
+        dispose = fn;
+      });
+    }
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      dispose?.();
+    };
   }, [loadReport]);
 
   const daysMap = data?.report?.days ?? {};
@@ -225,6 +256,7 @@ export function AdventureReportPanel() {
     let crystals = 0;
     let pickups = 0;
     let realmMaterials = 0;
+    let combatMaterials = 0;
     let filteredMaterialTotal = 0;
     let activeDays = 0;
     for (const day of monthDays) {
@@ -239,6 +271,7 @@ export function AdventureReportPanel() {
       crystals += s.starlight_crystals_gained ?? 0;
       pickups += s.open_world_pickups ?? 0;
       realmMaterials += s.realm_materials_gained ?? 0;
+      combatMaterials += dayCombatMaterials(doc);
       if (materialFilter !== 'all') {
         filteredMaterialTotal += doc.items?.[materialFilter] ?? 0;
       }
@@ -251,6 +284,7 @@ export function AdventureReportPanel() {
       crystals,
       pickups,
       realmMaterials,
+      combatMaterials,
       filteredMaterialTotal,
       activeDays,
     };
@@ -273,7 +307,11 @@ export function AdventureReportPanel() {
       const doc = daysMap[day];
       const v = materialFilter !== 'all'
         ? (doc?.items?.[materialFilter] ?? 0)
-        : (doc?.summary?.energy_spent ?? 0) + (doc?.summary?.open_world_pickups ?? 0) * 5 + (doc?.summary?.starlight_crystals_gained ?? 0) * 20;
+        : (doc?.summary?.energy_spent ?? 0)
+          + (doc?.summary?.open_world_pickups ?? 0) * 5
+          + dayCombatMaterials(doc) * 2
+          + Math.round((doc?.summary?.bling_gained ?? 0) / 1000)
+          + (doc?.summary?.starlight_crystals_gained ?? 0) * 20;
       if (v > maxVal) maxVal = v;
     }
     return maxVal;
@@ -389,10 +427,14 @@ export function AdventureReportPanel() {
           label={materialFilter === 'all' ? '本月材料与星光结晶' : `本月「${materialFilter}」`}
           value={
             materialFilter === 'all'
-              ? <>{(monthTotals.realmMaterials + monthTotals.crystals).toLocaleString('zh-CN')} <span className="text-xs font-normal text-text-secondary">份</span></>
+              ? <>{(monthTotals.realmMaterials + monthTotals.combatMaterials + monthTotals.crystals).toLocaleString('zh-CN')} <span className="text-xs font-normal text-text-secondary">份</span></>
               : <>{monthTotals.filteredMaterialTotal.toLocaleString('zh-CN')} <span className="text-xs font-normal text-text-secondary">个</span></>
           }
-          detail={`星光结晶 ${monthTotals.crystals} 个 · 幻境材料 ${monthTotals.realmMaterials.toLocaleString('zh-CN')} 个`}
+          detail={
+            monthTotals.combatMaterials > 0
+              ? `星光结晶 ${monthTotals.crystals} · 幻境 ${monthTotals.realmMaterials.toLocaleString('zh-CN')} · 刷怪 ${monthTotals.combatMaterials.toLocaleString('zh-CN')}`
+              : `星光结晶 ${monthTotals.crystals} 个 · 幻境材料 ${monthTotals.realmMaterials.toLocaleString('zh-CN')} 个`
+          }
         />
         <Stat
           label="大世界拾取与选中日心愿"
@@ -425,9 +467,14 @@ export function AdventureReportPanel() {
                 const doc = daysMap[day];
                 const s = doc?.summary;
                 const filteredQty = materialFilter !== 'all' ? (doc?.items?.[materialFilter] ?? 0) : 0;
+                const combatQty = dayCombatMaterials(doc);
                 const intensityRaw = materialFilter !== 'all'
                   ? filteredQty
-                  : (s?.energy_spent ?? 0) + (s?.open_world_pickups ?? 0) * 5 + (s?.starlight_crystals_gained ?? 0) * 20;
+                  : (s?.energy_spent ?? 0)
+                    + (s?.open_world_pickups ?? 0) * 5
+                    + combatQty * 2
+                    + Math.round((s?.bling_gained ?? 0) / 1000)
+                    + (s?.starlight_crystals_gained ?? 0) * 20;
                 const hasActivity = materialFilter !== 'all'
                   ? filteredQty > 0
                   : (s?.entry_count ?? doc?.entries?.length ?? 0) > 0;
@@ -462,13 +509,17 @@ export function AdventureReportPanel() {
                         ? (filteredQty > 0 ? `+${formatCompactCount(filteredQty)}` : '')
                         : (s?.energy_spent ?? 0) > 0
                           ? `${s!.energy_spent}⚡`
-                          : (s?.open_world_pickups ?? 0) > 0
-                            ? `${s!.open_world_pickups}采`
-                            : (s?.starlight_crystals_gained ?? 0) > 0
-                              ? `✦${s!.starlight_crystals_gained}`
-                              : hasActivity
-                                ? '✓'
-                                : ''}
+                          : (s?.bling_gained ?? 0) >= 1000
+                            ? `${formatCompactCount(s!.bling_gained!)}灵`
+                            : (s?.open_world_pickups ?? 0) > 0
+                              ? `${s!.open_world_pickups}采`
+                              : combatQty > 0
+                                ? `${combatQty}怪`
+                                : (s?.starlight_crystals_gained ?? 0) > 0
+                                  ? `✦${s!.starlight_crystals_gained}`
+                                  : hasActivity
+                                    ? '✓'
+                                    : ''}
                     </div>
                   </button>
                 );
@@ -601,6 +652,7 @@ export function AdventureReportPanel() {
               ['blessing', '闪光分解'],
               ['starsea', '星海收集'],
               ['open_world', '大世界采集'],
+              ['combat', '野外刷怪'],
               ['minigame', '小游戏'],
               ['dig', '美鸭梨挖掘'],
               ['daily', '每日日常'],
