@@ -201,6 +201,12 @@ class Divination:
         if not self.rt.key("interact", .45):
             raise NavigationError("交互按键失败")
 
+    def _map_spire_locked(self) -> bool:
+        return bool(self.rt.text([675, 177, 551, 391], r"未解锁", image=self.image))
+
+    def _calendar_still_daily(self) -> bool:
+        return bool(self.rt.text([120, 100, 480, 560], r"每日灵感|朝夕心愿", image=self.image))
+
     def select_spire(self, spire):
         """Click the nearby spire and retry if the map transition swallows the click."""
         for attempt in range(1, 4):
@@ -208,12 +214,14 @@ class Divination:
             try:
                 return self.wait("露珀之家", destination, 3.5)
             except NavigationError:
-                if attempt == 3:
-                    raise
                 self.capture()
                 found = destination(self.gray)
                 if found:
                     return found
+                if self._map_spire_locked():
+                    raise NavigationError("流转之柱「露珀之家」尚未解锁，请先在游戏中解锁后再试")
+                if attempt == 3:
+                    raise
                 next_spire = spire_on_map(self.gray)
                 if not next_spire:
                     raise
@@ -230,8 +238,13 @@ class Divination:
             raise NavigationError("未能进入奇想日历")
         self.wait("奇想日历", lambda _: self.rt.hit("MaaNikki_CalendarReady", image=self.image))
         self.click((94, 273))
-        card = self.wait("西西亚的真真占卜入口",
-                         lambda g: find(g, "calendar", CALENDAR_CARD_ROI))
+        try:
+            card = self.wait("西西亚的真真占卜入口",
+                             lambda g: find(g, "calendar", CALENDAR_CARD_ROI))
+        except NavigationError:
+            if self._calendar_still_daily():
+                raise NavigationError("奇想日历尚未解锁西西亚页面，请先解锁西西亚后再试")
+            raise
         self.click(card)
         spire = self.wait("占卜店附近的流转之柱", spire_on_map, 16, stable=3)
         selected = self.select_spire(spire)
