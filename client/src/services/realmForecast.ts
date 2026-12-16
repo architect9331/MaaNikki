@@ -97,7 +97,7 @@ export interface FearlessEstimate {
   /** Energy needed for the remainder of today. */
   energy: number;
   days: number;
-  status: 'done_today' | 'pending' | 'not_unlocked' | 'quick_locked';
+  status: 'done_today' | 'pending' | 'not_unlocked' | 'quick_locked' | 'capped';
 }
 
 export interface TrendMilestone {
@@ -249,6 +249,20 @@ export function computeFearlessEstimate(
   const totalDailyCap = Math.max(1, Number(obs?.total ?? FEARLESS_DAILY_CAP));
   const perDayRuns = totalDailyCap;
   const perDayEnergy = perDayRuns * FEARLESS_ENERGY_PER_RUN;
+
+  if (obs?.status === 'capped') {
+    return {
+      kind: 'fearless',
+      perDayEnergy: 0,
+      perDayRuns: 0,
+      todayKnown: isToday,
+      remainingToday: 0,
+      totalDailyCap,
+      energy: 0,
+      days: 0,
+      status: 'capped',
+    };
+  }
 
   if (isToday && (obs?.status === 'not_unlocked' || obs?.status === 'quick_locked')) {
     return {
@@ -1514,15 +1528,17 @@ export function simulateQueueSchedule(options: {
     queuedFinishDay: rankOf('fearless') !== null ? (prefixSim.finishDays.fearless ?? afterSim?.finishDays.fearless ?? null) : null,
     dailyPerDay: fearless.perDayEnergy,
     note:
-      fearless.status === 'not_unlocked'
-        ? '未解锁 3.0 试炼（自动跳过）'
-        : fearless.status === 'quick_locked'
-          ? '尚未首通（自动跳过）'
-          : fearless.todayKnown
-            ? fearless.energy === 0
-              ? `今日 0/${fearless.totalDailyCap} 已清完`
-              : `今日已确认剩余 ${fearless.remainingToday}/${fearless.totalDailyCap}`
-            : `每日固定 ${fearless.perDayEnergy} 体力（${fearless.totalDailyCap} 次）`,
+      fearless.status === 'capped'
+        ? '无畏辉晶已达获取上限（自动跳过）'
+        : fearless.status === 'not_unlocked'
+          ? '未解锁 3.0 试炼（自动跳过）'
+          : fearless.status === 'quick_locked'
+            ? '尚未首通（自动跳过）'
+            : fearless.todayKnown
+              ? fearless.energy === 0
+                ? `今日 0/${fearless.totalDailyCap} 已清完`
+                : `今日已确认剩余 ${fearless.remainingToday}/${fearless.totalDailyCap}`
+              : `每日固定 ${fearless.perDayEnergy} 体力（${fearless.totalDailyCap} 次）`,
   };
 
   const weeklyEstimate: QueueGoalEstimate = {
@@ -1678,7 +1694,7 @@ export function simulateQueueSchedule(options: {
   for (const entry of enabledEntries) {
     const g = goals[entry.goal];
     const labelMap: Record<RealmGoal, string> = {
-      fearless: '今日无畏心芒完成',
+      fearless: fearless.status === 'capped' ? '无畏辉晶已达上限' : '今日无畏心芒完成',
       weekly: '本周幻境完成',
       renewal: '焕新材料备齐',
       crafting: '制衣晶石备齐',

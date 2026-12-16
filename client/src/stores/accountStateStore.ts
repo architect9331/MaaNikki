@@ -69,7 +69,7 @@ export interface FearlessTrialObservation {
   game_day?: string;
   remaining?: number | null;
   total?: number;
-  status?: 'available' | 'completed' | 'not_unlocked' | 'quick_locked';
+  status?: 'available' | 'completed' | 'not_unlocked' | 'quick_locked' | 'capped';
   observed_at?: string;
 }
 export interface MaterialHistoryPoint {

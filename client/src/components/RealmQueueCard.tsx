@@ -479,13 +479,15 @@ export function RealmQueueCard({
 
   const { fearless, renewal, crafting, blessing, queueSummary, glowComputing } = useRealmForecast({ optionValues: values });
   const fearlessDetail =
-    fearless.status === 'not_unlocked'
-      ? '魔物试炼未检测到「无畏心芒试炼」（未解锁 3.0 时自动跳过）'
-      : fearless.status === 'quick_locked'
-        ? '尚未首次通关「无畏心芒试炼」，无法快速挑战（自动跳过）'
-        : fearless.todayKnown
-          ? `魔物试炼每日 ${fearless.totalDailyCap} 次（20 体力/次）· 今日剩余 ${fearless.remainingToday}/${fearless.totalDailyCap}`
-          : GOAL_INFO.fearless.detail;
+    fearless.status === 'capped'
+      ? '无畏辉晶已达获取上限，已自动跳过，不再占用每日活跃能量'
+      : fearless.status === 'not_unlocked'
+        ? '魔物试炼未检测到「无畏心芒试炼」（未解锁 3.0 时自动跳过）'
+        : fearless.status === 'quick_locked'
+          ? '尚未首次通关「无畏心芒试炼」，无法快速挑战（自动跳过）'
+          : fearless.todayKnown
+            ? `魔物试炼每日 ${fearless.totalDailyCap} 次（20 体力/次）· 今日剩余 ${fearless.remainingToday}/${fearless.totalDailyCap}`
+            : GOAL_INFO.fearless.detail;
   const materials = useWardrobePlanStore((state) => state.materials);
   const modeLabelOf = (m: string) => (m === 'power' ? '战力' : m === 'selected' ? '自选' : '全收集');
   const renewalRegionBadge = regionSummaryBadge(materials.renewal_regions, renewal.mode);

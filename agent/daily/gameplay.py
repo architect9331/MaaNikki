@@ -128,6 +128,19 @@ class Gameplay:
         record = re.sub(r"\s+", "", self.rt.text([740, 310, 360, 60], image=image) or "")
         return bool(re.search(r"最佳[时時][间間][记記][录錄][：:]?暂无", record))
 
+    def fearless_reward_capped(self, image=None):
+        """Return True when 无畏辉晶 has reached its acquisition cap on the selected 无畏心芒试炼 page."""
+        image = self.rt.capture() if image is None else image
+        if image is None:
+            return False
+        ready = self.rt.recognize("MaaNikki_Monster_PageReady", image=image)
+        if not ready or not ready.hit:
+            return False
+        banner = re.sub(r"\s+", "", self.rt.text([660, 455, 480, 70], image=image) or "")
+        capped = bool(re.search(r"无畏[辉輝]晶已[达達][获獲]取上限|已[达達][获獲]取上限", banner))
+        self.rt.evidence.observe("fearless_reward_capped", capped=capped, text=banner)
+        return capped
+
     # Accordion header cards in 魔物试炼幻境 contain a second subtitle line
     # ("产出：无畏心芒提升素材" etc.) ~30px below the title inside the same ~70px
     # header card; exclude subtitles and sibling group headers when looking for
@@ -209,7 +222,9 @@ class Gameplay:
         if "无畏心芒" in title_text:
             return "selected"
 
-        # Scroll to the very top of 魔物试炼幻境 where 无畏心芒试炼 always sits when unlocked.
+        # Scroll to the top of 魔物试炼幻境 first, then scan downward if needed
+        # (无畏心芒试炼 can sit at the bottom of the boss list once regional
+        # bosses expand or 无畏辉晶 reaches its cap).
         frame = self._scroll_realm_to_top()
         if frame is None or not self.rt.hit("MaaNikki_Monster_PageReady", image=frame):
             return "failed"
@@ -217,24 +232,46 @@ class Gameplay:
         if "无畏心芒" in title_text:
             return "selected"
 
-        res = self.rt.recognize(
-            "MaaNikki_Daily_OCR",
-            {
-                "roi": self.REALM_HEADER_ROI,
-                "expected": r"无畏心芒|巨石岩仔|贪婪囚鸟|魔气怪群|地缚狼首|艺变怪潮|艺蚀魔影|心愿原野|[伊尹]赞之土|西西亚|产出[：:]",
-            },
-            image=frame,
-        )
-        items = list(getattr(res, "filtered_results", None) or []) if res and res.hit else []
-        fearless_boxes = []
-        for item in items:
-            txt = re.sub(r"\s+", "", getattr(item, "text", "") or "")
-            if "无畏心芒" not in txt or self._REALM_SUBTITLE_RE.search(txt):
-                continue
-            fearless_boxes.append(list(item.box))
-        fearless_boxes.sort(key=lambda b: (b[1], b[0]))
+        def _scan_fearless(img):
+            res = self.rt.recognize(
+                "MaaNikki_Daily_OCR",
+                {
+                    "roi": self.REALM_HEADER_ROI,
+                    "expected": r"无畏心芒|巨石岩仔|贪婪囚鸟|魔气怪群|地缚狼首|艺变怪潮|艺蚀魔影|心愿原野|[伊尹]赞之土|西西亚|产出[：:]",
+                },
+                image=img,
+            )
+            matched = list(getattr(res, "filtered_results", None) or []) if res and res.hit else []
+            boxes = []
+            for item in matched:
+                txt = re.sub(r"\s+", "", getattr(item, "text", "") or "")
+                if "无畏心芒" not in txt or self._REALM_SUBTITLE_RE.search(txt):
+                    continue
+                boxes.append(list(item.box))
+            boxes.sort(key=lambda b: (b[1], b[0]))
+            return boxes, bool(matched)
+
+        rx, ry, rw, rh = self.REALM_SCROLL_ROI
+        fearless_boxes, saw_any = _scan_fearless(frame)
+        for _ in range(8):
+            if fearless_boxes or self.rt.stopped:
+                break
+            before = frame[ry:ry + rh, rx:rx + rw].copy()
+            if not self.ui.scroll(self.REALM_SCROLL_ROI, -900) or not self.rt.pause(0.3):
+                return "failed"
+            next_frame = self.rt.capture()
+            if next_frame is None or not self.rt.hit("MaaNikki_Monster_PageReady", image=next_frame):
+                return "failed"
+            frame = next_frame
+            fearless_boxes, has_items = _scan_fearless(frame)
+            saw_any |= has_items
+            if fearless_boxes:
+                break
+            if float(np.mean(cv2.absdiff(before, frame[ry:ry + rh, rx:rx + rw]))) <= 2.0:
+                break
+
         if not fearless_boxes:
-            if items:
+            if saw_any:
                 return "not_unlocked"
             return "failed"
 
@@ -249,17 +286,31 @@ class Gameplay:
             if frame is None:
                 return "failed"
 
+        def _click_child(img, hdr_box):
+            child = self._find_fearless_child_box(img, hdr_box)
+            if child is None and hdr_box[1] >= 500:
+                if self.ui.scroll(self.REALM_SCROLL_ROI, -600) and self.rt.pause(0.3):
+                    scrolled = self.rt.capture()
+                    if scrolled is not None:
+                        img = scrolled
+                        boxes_after, _ = _scan_fearless(img)
+                        if len(boxes_after) >= 2 and boxes_after[-1][1] - boxes_after[0][1] >= 55:
+                            child = boxes_after[-1]
+                        elif boxes_after:
+                            child = self._find_fearless_child_box(img, boxes_after[0])
+            if child is None:
+                return False
+            if not self.ui.click_box(child) or not self.rt.pause(0.35):
+                return False
+            return bool(self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4))
+
         header_box = fearless_boxes[0]
         chevron = self._realm_chevron_state(frame, header_box[1] - 12, header_box[1] + header_box[3] + 24)
         # If the accordion is already expanded, click its child row directly so
         # we don't collapse it by clicking the header.
         if chevron == "expanded":
-            child_box = self._find_fearless_child_box(frame, header_box)
-            if child_box is not None:
-                if not self.ui.click_box(child_box) or not self.rt.pause(0.35):
-                    return "failed"
-                if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
-                    return "selected"
+            if _click_child(frame, header_box):
+                return "selected"
 
         # Click the matched entry once: either it selects a flat row directly,
         # or it expands a collapsed accordion header.
@@ -285,12 +336,8 @@ class Gameplay:
             if "无畏心芒" in title_text:
                 return "selected"
 
-        child_box = self._find_fearless_child_box(frame, header_box)
-        if child_box is not None:
-            if not self.ui.click_box(child_box) or not self.rt.pause(0.35):
-                return "failed"
-            if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
-                return "selected"
+        if _click_child(frame, header_box):
+            return "selected"
         return "failed"
 
     def exhausted(self, allow_exhausted, energy=None):

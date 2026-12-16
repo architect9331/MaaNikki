@@ -23,22 +23,23 @@ def _known_uid(rt) -> str | None:
     return getattr(rt, "_account_uid", None) or (getattr(session, "account_uid", None) if session else None)
 
 
-def _today_completed_cached(rt) -> bool:
-    """Return True if account observations already confirmed 0 remaining runs today."""
+def _today_skip_reason(rt) -> str | None:
+    """Return 'capped' or 'completed' when today's observation already proved no runs are needed."""
     uid = _known_uid(rt)
     if not uid:
-        return False
+        return None
     try:
         account = AccountState(ROOT, uid, rt)
         obs = (account.load().get("observations") or {}).get("fearless_trial")
-        if not isinstance(obs, dict):
-            return False
-        return (
-            obs.get("game_day") == game_day().isoformat()
-            and obs.get("remaining") == 0
-        )
+        if not isinstance(obs, dict) or obs.get("game_day") != game_day().isoformat():
+            return None
+        if obs.get("status") == "capped":
+            return "capped"
+        if obs.get("remaining") == 0:
+            return "completed"
+        return None
     except Exception:
-        return False
+        return None
 
 
 def _record_fearless_state(
@@ -105,7 +106,11 @@ class FearlessChallengeAction(CustomAction):
                 rt.log("无畏心芒试炼设置未能应用，本次停止。")
                 return False
 
-            if _today_completed_cached(rt):
+            skip_reason = _today_skip_reason(rt)
+            if skip_reason == "capped":
+                rt.log("「无畏心芒试炼」无畏辉晶已达获取上限，自动跳过。")
+                return True
+            if skip_reason == "completed":
                 rt.log("今日无畏心芒试炼奖励次数已用完（3/3），自动跳过。")
                 return True
 
@@ -134,6 +139,11 @@ class FearlessChallengeAction(CustomAction):
             remaining, total, stage_energy = _read_fearless_state(game)
             if stage_energy is not None:
                 energy = stage_energy
+
+            if game.fearless_reward_capped():
+                _record_fearless_state(rt, status="capped", remaining=remaining, total=total)
+                rt.log("「无畏心芒试炼」无畏辉晶已达获取上限，自动跳过。")
+                return True
 
             if remaining == 0:
                 _record_fearless_state(rt, status="completed", remaining=0, total=total)
@@ -218,6 +228,7 @@ class FearlessChallengeAction(CustomAction):
 
             rt.pause(0.3)
             rem_after, total_after, _ = _read_fearless_state(game)
+            capped_after = game.fearless_reward_capped()
             final_total = total_after or total
             if rem_after is not None and rem_after < remaining:
                 completed_runs = remaining - rem_after
@@ -228,7 +239,7 @@ class FearlessChallengeAction(CustomAction):
 
             _record_fearless_state(
                 rt,
-                status="completed" if final_remaining == 0 else "available",
+                status="capped" if capped_after else ("completed" if final_remaining == 0 else "available"),
                 remaining=final_remaining,
                 total=final_total,
             )
@@ -245,7 +256,10 @@ class FearlessChallengeAction(CustomAction):
                 runs=completed_runs,
                 items={},
             )
-            rt.log(f"无畏心芒试炼已完成 {completed_runs} 次（今日剩余 {final_remaining}/{final_total}）。")
+            if capped_after:
+                rt.log(f"无畏心芒试炼已完成 {completed_runs} 次，无畏辉晶已达获取上限。")
+            else:
+                rt.log(f"无畏心芒试炼已完成 {completed_runs} 次（今日剩余 {final_remaining}/{final_total}）。")
             return True
 
         returned = True
