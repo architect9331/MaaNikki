@@ -2,6 +2,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex, OnceLock,
 };
+use std::time::Duration;
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
@@ -54,21 +55,30 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     show_main_window(app);
                 }
                 "start" => {
-                    // 发送开始任务事件到前端
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.emit("tray-start-tasks", ());
-                    }
-                }
-                "stop" => {
-                    // 发送停止任务事件到前端
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.emit("tray-stop-tasks", ());
-                    }
-                }
-                "quit" => {
-                    // 真正退出应用（切出事件回调，避免同步销毁窗口触发 tao 事件循环重入）
+                    // 异步切出托盘菜单回调，等待 Win32 TrackPopupMenu 完全退出后再通知前端
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        if let Some(window) = app_handle.get_webview_window("main") {
+                            let _ = window.emit("tray-start-tasks", ());
+                        }
+                    });
+                }
+                "stop" => {
+                    // 异步切出托盘菜单回调，等待 Win32 TrackPopupMenu 完全退出后再通知前端
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        if let Some(window) = app_handle.get_webview_window("main") {
+                            let _ = window.emit("tray-stop-tasks", ());
+                        }
+                    });
+                }
+                "quit" => {
+                    // 真正退出应用（等待托盘菜单模态循环完全退出后再销毁窗口，避免 tao 事件循环重入）
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
                         app_handle.exit(0);
                     });
                 }
@@ -99,10 +109,11 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 显示主窗口（异步切出事件回调，避免 Windows 下同步调用 ShowWindow/SetFocus 触发 tao 事件循环重入）
+/// 显示主窗口（异步切出事件回调并稍作让步，等待 TrackPopupMenu/Win32 回调退栈后再执行 ShowWindow/SetFocus，避免 tao 事件循环重入）
 fn show_main_window(app: &AppHandle) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         if let Some(window) = app_handle.get_webview_window("main") {
             let _ = window.show();
             let _ = window.unminimize();
@@ -114,9 +125,10 @@ fn show_main_window(app: &AppHandle) {
 /// 处理窗口关闭请求，返回 true 表示应该阻止关闭（最小化到托盘）
 pub fn handle_close_requested(app: &AppHandle) -> bool {
     if get_minimize_to_tray() {
-        // 异步隐藏窗口，避免在 CloseRequested 回调内同步调用 ShowWindow 触发 tao 事件循环重入崩溃
+        // 异步延迟隐藏窗口，确保 CloseRequested 回调完全退栈后再调用 ShowWindow，避免 tao 事件循环重入崩溃
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
             if let Some(window) = app_handle.get_webview_window("main") {
                 let _ = window.hide();
             }
