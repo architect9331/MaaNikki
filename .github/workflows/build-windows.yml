@@ -7,6 +7,14 @@ on:
         description: 'Target version (e.g. 0.10.0) or bump rule (patch / minor / major). Leave blank to auto-detect.'
         required: false
         default: ''
+      macos_runner:
+        description: 'Preferred macOS Apple Silicon runner image for the first attempt.'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-26
 
 permissions:
   contents: read
@@ -79,87 +87,70 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
-  build-macos:
+  build-macos-1:
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.28.0
-      - uses: astral-sh/setup-uv@v6
-      - name: Install pinned Rust toolchain
-        run: rustup show
-      - name: Install standalone CPython 3.12.10
-        run: |
-          uv python install 3.12.10 --managed-python
-          py_bin="$(uv python find 3.12.10 --managed-python)"
-          py_home="$(cd "$(dirname "$py_bin")/.." && pwd -P)"
-          echo "MACOS_PYTHON_HOME=$py_home" >> "$GITHUB_ENV"
-      - name: Import the macOS signing certificate
-        # Optional: without these secrets (forks, pull requests) the package is signed ad hoc.
-        # MACOS_SIGNING_CERT_P12: base64 of a .p12 holding the certificate and its private key.
-        env:
-          CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
-        run: |
-          if [ -z "$CERT_P12" ]; then
-            echo "No MACOS_SIGNING_CERT_P12 secret; signing ad hoc."
-            exit 0
-          fi
-          keychain="$RUNNER_TEMP/maanikki-signing.keychain-db"
-          keychain_password="$(openssl rand -hex 24)"
-          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          existing_keychains=()
-          while IFS= read -r kc; do
-            kc="${kc#"${kc%%[![:space:]]*}"}"
-            kc="${kc%\"}"
-            kc="${kc#\"}"
-            [ -n "$kc" ] && existing_keychains+=("$kc")
-          done < <(security list-keychains -d user)
-          security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
-          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$CERT_PASSWORD" -A -T /usr/bin/codesign -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
-          rm -f "$RUNNER_TEMP/signing.p12"
-          # A self-signed certificate is listed as untrusted, which codesign accepts when the
-          # identity is given by its SHA-1 together with the keychain.
-          identity="$(security find-identity -p codesigning "$keychain" | grep -m1 -oE '\b[0-9A-F]{40}\b' || true)"
-          [ -n "$identity" ] || { security find-identity -p codesigning "$keychain"; echo "No code signing identity in MACOS_SIGNING_CERT_P12" >&2; exit 1; }
-          # Smoke-test codesign immediately so keychain/ACL errors fail in seconds instead of after Rust builds.
-          cp /usr/bin/true "$RUNNER_TEMP/codesign-probe"
-          codesign --force --sign "$identity" --keychain "$keychain" --timestamp=none "$RUNNER_TEMP/codesign-probe"
-          codesign --verify "$RUNNER_TEMP/codesign-probe"
-          rm -f "$RUNNER_TEMP/codesign-probe"
-          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-          echo "MACOS_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-      - name: Build and verify macOS arm64 package
-        run: bash scripts/package_macos.sh --python "$MACOS_PYTHON_HOME"
-      - name: Remove the signing keychain
-        if: always()
-        run: |
-          [ -z "${MACOS_SIGN_KEYCHAIN:-}" ] || security delete-keychain "$MACOS_SIGN_KEYCHAIN" || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MaaNikki-macOS-arm64
-          path: |
-            artifacts/MaaNikki-v*-macos-arm64.zip
-            artifacts/MaaNikki-v*-macos-arm64-SHA256SUMS.txt
-          if-no-files-found: error
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+      runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    secrets: inherit
+
+  build-macos-2:
+    needs: [prepare, build-macos-1]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.should_build == 'true' &&
+      (needs.build-macos-1.result == 'cancelled' || needs.build-macos-1.result == 'failure')
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+      runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-15' || 'macos-26' }}
+    secrets: inherit
+
+  build-macos-3:
+    needs: [prepare, build-macos-1, build-macos-2]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.should_build == 'true' &&
+      needs.build-macos-1.result != 'success' &&
+      needs.build-macos-2.result != 'success' &&
+      (needs.build-macos-1.result == 'cancelled' || needs.build-macos-2.result == 'cancelled')
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+      runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    secrets: inherit
+
+  build-macos-4:
+    needs: [prepare, build-macos-1, build-macos-2, build-macos-3]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.should_build == 'true' &&
+      needs.build-macos-1.result != 'success' &&
+      needs.build-macos-2.result != 'success' &&
+      needs.build-macos-3.result != 'success' &&
+      (needs.build-macos-2.result == 'cancelled' || needs.build-macos-3.result == 'cancelled')
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+      runner: ${{ needs.build-macos-2.result == 'cancelled' && (inputs.macos_runner == 'macos-26' && 'macos-15' || 'macos-26') || (inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15') }}
+    secrets: inherit
 
   publish:
-    needs: [prepare, build, build-macos]
+    needs: [prepare, build, build-macos-1, build-macos-2, build-macos-3, build-macos-4]
     if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
       needs.prepare.outputs.should_build == 'true' &&
+      needs.build.result == 'success' &&
+      (needs.build-macos-1.result == 'success' ||
+       needs.build-macos-2.result == 'success' ||
+       needs.build-macos-3.result == 'success' ||
+       needs.build-macos-4.result == 'success') &&
       github.event_name == 'workflow_dispatch' &&
       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
@@ -200,7 +191,11 @@ jobs:
 
   mirrors:
     needs: [prepare, publish]
-    if: needs.prepare.outputs.should_build == 'true'
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.should_build == 'true' &&
+      needs.publish.result == 'success'
     uses: ./.github/workflows/sync-update-mirrors.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
