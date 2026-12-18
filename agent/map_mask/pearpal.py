@@ -42,8 +42,11 @@ CHEST = {"16", "259"}
 BOX_HIGH = {"15", "17", "147"}
 BOX_MID = {"14", "151"}
 BOX_LOW = {"13", "152"}
+CICIA_STAGE = "12000043"
 WORLDS = {
     "1": "miraland",
+    # This Cicia stage has world-space coordinates but no overworld entrance.
+    CICIA_STAGE: "miraland",
     "4020034": "wanxiang",
     "10000001": "firework",
     "10000002": "serenity",
@@ -64,7 +67,7 @@ KIND_NAMES = {
     "box_high": "高级宝箱", "box_mid": "中级宝箱", "box_low": "初级宝箱",
 }
 DIFFICULTY_NAMES = {1: "低", 2: "中", 3: "高"}
-CACHE_SCHEMA = 5
+CACHE_SCHEMA = 6
 LIMIT = 32 * 1024 * 1024
 
 
@@ -81,7 +84,7 @@ def _is_auth_failure(value: dict) -> bool:
     code = value.get("code")
     if code in (None, 0):
         return False
-    if code == 401:
+    if code in (401, 1801, "401", "1801"):
         return True
     text = str(value.get("info") or value.get("msg") or value.get("message") or "").lower()
     if not text:
@@ -97,6 +100,7 @@ def _is_auth_failure(value: dict) -> bool:
         or "请先登录" in text
         or "请重新登录" in text
         or "not logged" in text
+        or "need login" in text
         or "login required" in text
     )
 
@@ -278,6 +282,31 @@ class Tutorial:
     error: str = ""
 
 
+def stage_points(raw, stages):
+    entrances = {}
+    for item in raw:
+        stage = item.get("stage_id") or item.get("stageId")
+        if stage:
+            entrances.setdefault(str(stage), {})[item.get("tag")] = item
+
+    for stage, parents in entrances.items():
+        children = stages.get(stage)
+        if not isinstance(children, list):
+            continue
+        # Shared stages such as 7010302 have an entrance in each region.
+        # Single entrances can have children with a dungeon-specific tag.
+        fallback = next(iter(parents.values())) if len(parents) == 1 else None
+        for child in children:
+            if not isinstance(child, dict):
+                continue
+            parent = parents.get(child.get("tag"), fallback)
+            if parent is None:
+                continue
+            yield {**parent, **child, "x": parent.get("x"), "y": parent.get("y"),
+                   "entrance": True, "parent_id": str(parent.get("id") or ""),
+                   "parent_title": localized_text(parent.get("description"))}
+
+
 class PearPal:
     """Background network workers, immutable spatial index, non-blocking tutorial cache."""
     def __init__(self, root: Path):
@@ -304,10 +333,13 @@ class PearPal:
         self.stop.set()
         self.tutorial_wake.set()
 
+    def has_credentials(self):
+        return self.login.is_file()
+
     def visible(self, map_id, bounds, kinds):
         with self.lock:
             data, ready, message = self.points.get(map_id), self.ready, self.message
-        if not self.login.is_file():
+        if not self.has_credentials():
             return (), "请在设置中登录美鸭梨"
         if not ready or data is None:
             return (), message
@@ -463,16 +495,7 @@ class PearPal:
             raw = post("spawner/list", world_id=world_id, catalog_type_id=[]).get("list")
             if not isinstance(raw, list):
                 raise DataError("美鸭梨点位格式发生变化。")
-            parents = {str(p.get("stage_id") or p.get("stageId")): p for p in raw}
-            expanded = list(raw)
-            for stage, children in stages.items():
-                parent = parents.get(str(stage))
-                if parent and isinstance(children, list):
-                    p_id = str(parent.get("id") or "")
-                    p_title = localized_text(parent.get("description"))
-                    expanded.extend({**parent, **child, "x": parent.get("x"), "y": parent.get("y"),
-                                     "entrance": True, "parent_id": p_id, "parent_title": p_title}
-                                    for child in children if isinstance(child, dict))
+            expanded = [*raw, *stage_points(raw, stages)]
             for item in expanded:
                 catalog = (item.get("catalog_id") or item.get("catalogId") or item.get("catalog")
                            or item.get("category"))
@@ -501,20 +524,23 @@ class PearPal:
                     continue
                 if math.isfinite(x) and math.isfinite(y):
                     title = localized_text(item.get("description"))
+                    if world_id == CICIA_STAGE:
+                        title = f"西西亚副本 · {title or item['id']}"
                     point = Point(str(item["id"]), kind, map_id, x, y,
                                   bool(item.get("entrance")), title=title,
                                   parent_id=str(item.get("parent_id") or ""),
                                   parent_title=str(item.get("parent_title") or ""),
                                   catalog_name=CATALOG_NAMES.get(cat_str, KIND_NAMES.get(kind, "")))
-                    points[(world_id, point.id)] = point
+                    points[(map_id, point.id)] = point
         if not points:
             raise DataError("美鸭梨地图没有返回收集点。")
         if not self.stop.is_set():
             write_json(self.cache, {"schema_version": CACHE_SCHEMA,
                                     "points": [asdict(p) for p in points.values()]})
         return list(points.values())
+
     def _write_status(self, payload: dict):
-        if not self.login.is_file():
+        if not self.has_credentials():
             return
         status_path = self.directory / "status.json"
         merged = {}
@@ -538,7 +564,7 @@ class PearPal:
         public, revision, failures, auth_failures = None, None, 0, 0
         while not self.stop.is_set():
             try:
-                if not self.login.is_file():
+                if not self.has_credentials():
                     with self.lock:
                         self.points, self.ready, self.message = {}, False, "请在设置中登录美鸭梨"
                     public, revision, auth_failures = None, None, 0
@@ -566,11 +592,11 @@ class PearPal:
                 }
                 if public is None:
                     public = self._public()
-                if self.stop.is_set() or not self.login.is_file() or self.login.read_bytes() != current:
+                if self.stop.is_set() or not self.has_credentials() or self.login.read_bytes() != current:
                     continue
                 index = {}
                 remaining = [p for p in public if p.id not in awarded[p.kind]]
-                for map_id in WORLDS.values():
+                for map_id in set(WORLDS.values()):
                     ordered = tuple(sorted((p for p in remaining if p.map_id == map_id), key=lambda p: p.x))
                     index[map_id] = ordered, tuple(p.x for p in ordered)
                 now = time.time()
@@ -629,7 +655,7 @@ class PearPal:
             deadline = time.monotonic() + delay
             while not self.stop.wait(.5) and time.monotonic() < deadline:
                 try:
-                    if not self.login.is_file() or self.login.read_bytes() != revision:
+                    if not self.has_credentials() or self.login.read_bytes() != revision:
                         break
                 except OSError:
                     break
