@@ -582,7 +582,22 @@ class MapMask:
                 if near is not None:
                     key = near
             grouped.setdefault(key, []).append(point)
-        return tuple((*key, len(items), tuple(items)) for key, items in grouped.items()), hint
+        return tuple((*key, len(items), tuple(items)) for key, items in grouped.items()
+                     if not self._covers_map_controls(key[0], key[1], len(items))), hint
+
+    def _covers_map_controls(self, x, y, count):
+        # Fixed controls use the same 1280x720 space as projected points.
+        # Include the enlarged hover icon and the count badge to its right.
+        radius = 23
+        right = x + (radius if count == 1 else 20 + 7 * len(str(count)))
+        left, top, bottom = x - radius, y - radius, y + radius
+        name_x, name_y, _, name_h = self.region_roi
+        return (
+            (left <= 140 and top <= 60)  # back button and title
+            or (right >= name_x - 14 and top <= name_y + name_h + 90)  # region and progress
+            or (left <= 305 and bottom >= 590)  # tools and zoom
+            or (right >= 1045 and bottom >= 590)  # filters and marker actions
+        )
 
     def _project_minimap(self, locator, x, y, scale, circle):
         cx, cy, r_in = circle[:3]
