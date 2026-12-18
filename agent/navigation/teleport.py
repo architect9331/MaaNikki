@@ -122,7 +122,7 @@ class Teleporter:
         self.event({"type": "map_region_menu_closed", "success": closed})
         return closed
 
-    def region(self, checkpoint):
+    def region(self, checkpoint, *, reselect=False):
         wanted = checkpoint["region"]
         province = checkpoint["province"]
         region_roi = self.rt.ui.roi("AreaBigMapRegionName")
@@ -183,7 +183,7 @@ class Teleporter:
             return False
 
         try:
-            if read_region() == normalized(wanted):
+            if not reselect and read_region() == normalized(wanted):
                 if menu_visible() and not self.close_region_menu():
                     raise NavigationError("当前已在目标区域，但地图区域列表未能关闭。")
                 if self.rt.ui.wait_page(region_ready, seconds=8):
@@ -660,6 +660,19 @@ class Teleporter:
             on_transport()
         self.transport(checkpoint)
 
+    def settle_pan(self):
+        if not self.rt.pause(.15):
+            raise NavigationError("地图传送已停止。")
+        # Animated HUD decorations should not delay every terrain drag.
+        self.rt.ui.stable(threshold=.995, seconds=1.5, roi=[300, 120, 650, 480])
+
+    def pan(self, begin, end, *, focus_generation=None):
+        self.event({"type": "map_pan", "begin": begin, "end": end})
+        if not self.rt.action("Swipe", begin=begin, end=end, duration=300,
+                              focus_generation=focus_generation):
+            raise NavigationError("地图拖动失败。")
+        self.settle_pan()
+
     def center(self, x, y, force=False, *, allow_visible=False):
         panned = False
         expected = None
@@ -679,15 +692,9 @@ class Teleporter:
             if math.hypot(dx, dy) < (20/2/scale if force else 200*2/3):
                 return target
             begin, end = terrain_pan(dx, dy)
-            self.event({"type": "map_pan", "begin": begin, "end": end})
-            if not self.rt.action("Swipe", begin=begin, end=end, duration=300):
-                raise NavigationError("地图拖动失败。")
+            self.pan(begin, end)
             expected = (px-(end[0]-begin[0])*scale, py-(end[1]-begin[1])*scale)
             panned = True
-            if not self.rt.pause(.15):
-                raise NavigationError("地图传送已停止。")
-            # Animated HUD decorations should not delay every terrain drag.
-            self.rt.ui.stable(threshold=.995, seconds=1.5, roi=[300, 120, 650, 480])
         raise NavigationError("多次拖动地图后仍未能将目标传送点移入视野。")
 
     def _candidate_text_changed(self, frame, hit):

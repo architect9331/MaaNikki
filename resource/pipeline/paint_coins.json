@@ -1,0 +1,20 @@
+{
+  "MaaNikki_PaintCoins": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.gameplay",
+    "custom_action_param": {"kind": "paint_coins"},
+    "post_delay": 0,
+    "next": []
+  },
+  "MaaNikki_PaintCoins_Target": {
+    "action": "Custom",
+    "custom_action": "nikki.feature_settings",
+    "custom_action_param": {"value": 4}
+  },
+  "MaaNikki_PaintCoins_Limit": {
+    "action": "Custom",
+    "custom_action": "nikki.feature_settings",
+    "custom_action_param": {"value": 0}
+  }
+}

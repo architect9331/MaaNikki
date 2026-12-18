@@ -43,6 +43,7 @@ STATIC_NODE_LABELS = {
     "MaaNikki_OpenWorldCollect": "大世界材料采集",
     "MaaNikki_RouteTest": "路线测试",
     "MaaNikki_MinigameBling": "小游戏刷噗灵",
+    "MaaNikki_PaintCoins": "小游戏刷金币",
     "MaaNikki_Wardrobe": "读取衣柜",
     "MaaNikki_WardrobeRead": "读取衣柜",
     "MaaNikki_RenewalRead": "读取焕新",

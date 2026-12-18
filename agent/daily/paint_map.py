@@ -1,0 +1,187 @@
+"""Locate the underground spire on the third zoom level of the 西西亚城 map."""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from navigation.models import NavigationError
+from navigation.teleport import Teleporter, terrain_pan
+from task_control import task_time as time
+from .paint_board import find, match, template
+
+# Centers of independent street patches in the same reference view as the pin.
+LANDMARKS = ((610, 589), (742, 537), (973, 449), (792, 368), (506, 111), (855, 249))
+PIN = (700, 216)
+CITY = {"province": "西西亚", "region": "西西亚城"}
+ZOOM_CENTERS = (85, 126, 167, 209)
+
+
+def zoom_level(image):
+    """Only one of the four segments should be gold."""
+    bar = cv2.cvtColor(image[690:697, :230], cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(bar, (10, 80, 160), (30, 255, 255))
+    active = [i for i, x in enumerate(ZOOM_CENTERS, 1) if mask[:, x-9:x+9].mean() > 160]
+    return active[0] if len(active) == 1 else None
+
+
+def project_pin(gray):
+    # Terrain pans as a single translation. Ignore isolated matches to other
+    # streets, map markers, quest overlays and player-specific icons.
+    offsets = []
+    for (x, y), patch in zip(LANDMARKS, np.split(template("streets"), len(LANDMARKS))):
+        score, u, v = match(gray, patch)
+        if score >= .81:
+            offsets.append((u-x, v-y))
+    if len(offsets) < 2:
+        return None
+    shifts = np.array(offsets)
+    shift = np.median(shifts, axis=0)
+    agree = np.max(np.abs(shifts - shift), axis=1) <= 3
+    if agree.sum() < 2 or agree.sum() * 2 <= len(offsets):
+        return None
+    dx, dy = np.rint(np.median(shifts[agree], axis=0)).astype(int)
+    return PIN[0] + int(dx), PIN[1] + int(dy)
+
+
+def selection(gray):
+    if find(gray, "spire", (80, 491, 276, 88)):
+        button = find(gray, "teleport", (947, 609, 293, 110))
+        if button:
+            return "teleport", button
+    # The unhovered entry over the surface map has a different background
+    # from the red selected row on the underground map.
+    roi = (670, 162, 546, 393)
+    row = find(gray, "city_row", roi, .83) or find(gray, "row", roi, .83)
+    if row:
+        return "map", row
+    return None
+
+
+def city_scale(image, gray):
+    if find(gray, "city", (1036, 45, 190, 57), .8):
+        return zoom_level(image)
+    return None
+
+
+def in_view(point):
+    x, y = point
+    return 240 <= x <= 976 and 125 <= y <= 555
+
+
+def pin_icon(gray, point):
+    x, y = point
+    return find(gray, "alley_pin", (x-23, y-26, 46, 52), .76)
+
+
+def visible_pin(image, gray):
+    if city_scale(image, gray) == 3:
+        point = project_pin(gray)
+        if point and in_view(point):
+            return pin_icon(gray, point)
+    return None
+
+
+def drag_points(point, stalled):
+    x, y = point
+    begin, end = terrain_pan(x - 640, y - 360)
+    if not stalled:
+        return begin, end
+    # Move the start away from the quest marker above the garden. At the
+    # default city view the road and river are clear around (612, 196).
+    dx, dy = end[0] - begin[0], end[1] - begin[1]
+    start = [612 if stalled == 1 else 660, 196 if dy > 0 else 510]
+    return start, [min(940, max(260, start[0] + dx)), min(570, max(130, start[1] + dy))]
+
+
+def drag_map(game, travel, point, stalled):
+    rt, inputs = game.rt, travel.inputs
+    begin, end = drag_points(point, stalled)
+    # Background window input borrows the cursor per action. It must keep the
+    # entire gesture in swipe_window_points, even after a missed drag.
+    window = rt._use_window_input(inputs)
+    # Only Windows foreground Seize needs the stepped fallback. On macOS
+    # the controller tracks held buttons inside its own swipe gesture.
+    stepped = stalled and inputs.mac is None and not window and not rt.background_mode()
+    method = "窗口拖动" if window else "分段拖动" if stepped else "标准拖动"
+    game.log(f"传送点 {point}，{method} {begin} → {end}。")
+    game.fresh()
+
+    def move(target):
+        if not rt.action("TouchMove", target=target, focus_generation=game.focus):
+            raise NavigationError("地图拖动时移动鼠标失败")
+
+    if not window:
+        # Seize can press before the game sees the new cursor position.
+        move(begin)
+        game.pause(.3)
+        game.fresh()
+    if not stepped:
+        travel.pan(begin, end, focus_generation=game.focus)
+        return
+
+    # Only fall back after the landmarks confirmed the native swipe stalled.
+    # Use the project's guarded button handling and release even on Stop.
+    try:
+        inputs.mouse_down(0)
+        game.pause(.12)
+        for i in range(1, 21):
+            move([round(a + (b-a)*i/20) for a, b in zip(begin, end)])
+            game.pause(.02)
+        game.pause(.1)
+    finally:
+        inputs.release_mouse(0)
+    travel.settle_pan()
+
+
+def locate_spire(game, locator, inputs):
+    """Recenter even if the player started in another part of the city."""
+    game.stage = "切换西西亚城"
+    game.log("打开地图，前往地下·锈舌巷。")
+    rt = game.rt
+    if not rt.ui.open_map():
+        raise NavigationError("未能打开地图")
+    travel = Teleporter(rt, locator, inputs=inputs)
+    travel.deadline = time.monotonic() + 90
+    travel.region(CITY, reselect=True)
+    # The header switches to 西西亚城 before the camera leaves the old region.
+    rt.ui.stable(threshold=.99, seconds=4, roi=[300, 120, 650, 480])
+    if not travel.exit_layer_view():
+        raise NavigationError("未能关闭地图楼层面板")
+
+    def scale(gray):
+        return city_scale(game.image, gray)
+
+    def position(gray):
+        return project_pin(gray) if scale(gray) == 3 else None
+
+    for _ in range(4):
+        level = game.wait("西西亚城地图比例尺", scale, 8)
+        if level == 3:
+            break
+        game.click((251 if level < 3 else 41, 693))
+        game.pause(.6)
+    else:
+        raise NavigationError("未能调整西西亚城地图比例尺")
+
+    point = game.wait("西西亚城街道位置", position, 8)
+    stalled = 0
+    for _ in range(4):
+        if in_view(point):
+            break
+        game.stage = "拖动西西亚城地图"
+        drag_map(game, travel, point, stalled)
+        before = point
+        point = game.wait("拖动后西西亚城街道位置", position, 8)
+        dx, dy = point[0] - before[0], point[1] - before[1]
+        game.log(f"地图实际位移 ({dx}, {dy})，传送点 {point}。")
+        stalled = stalled + 1 if max(abs(dx), abs(dy)) < 10 else 0
+        if stalled >= 3 and not in_view(point):
+            raise NavigationError("连续三次拖动地图未见明显位移")
+    if not in_view(point):
+        raise NavigationError("未能将地下·锈舌巷移入视野")
+    # Several visually identical spires are close to one another.
+    # Require an icon at the projected point, then verify its name.
+    marker = pin_icon(game.gray, point)
+    if not marker:
+        raise NavigationError("未在预期位置识别到流转之柱，请检查地图标记点筛选")
+    return marker
