@@ -7,14 +7,24 @@ import re
 import numpy as np
 
 
-HEADER = r".+[·.．・:：]?\s*(?:[头頭]部|手部|[脚腳]部)\s*$"
-TITLE = re.compile(r"^(.+?)[·.．・:：]?\s*(头部|手部|脚部)$")
+TITLE_SEPARATORS = "·.．・:：…•‧‥․。"
+HEADER = r".+[·.．・:：…•‧‥․。]*\s*(?:[头頭]部|手部|[脚腳]部)\s*$"
+TITLE = re.compile(r"^(.+?)[·.．・:：…•‧‥․。\s]*(头部|手部|脚部)$")
 LEVEL = re.compile(r"(?:等级|[Ll][Vv]|级)[\s.．·:：]*(10|[0-9])(?=\D|$)")
 COLORS = {color + "色": color for color in "蓝绿紫红粉黄白彩"}
 COLORS.update({"彩虹色": "彩", "炫彩色": "彩"})
 COLOR_OCR_THRESHOLD = .70
 COLOR_DECORATIONS = "●○◯〇•·"
 TEXT_NORMALIZATION = str.maketrans("頭腳", "头脚")
+
+
+def parse_title(text: str) -> tuple[str, str] | None:
+    """Split a '<set_name> · <slot>' header, stripping dot/ellipsis OCR separator noise."""
+    match = TITLE.fullmatch(text)
+    if match is None:
+        return None
+    name = match.group(1).rstrip(TITLE_SEPARATORS)
+    return (name, match.group(2)) if name else None
 
 
 def tooltip_facts(results, catalog, *, threshold=.85, color_threshold=None, allow_protected=False,
@@ -42,14 +52,14 @@ def tooltip_facts(results, catalog, *, threshold=.85, color_threshold=None, allo
     titles = {}
 
     def add_title(parts):
-        match = TITLE.fullmatch("".join(part["text"] for part in parts))
-        if not match:
+        parsed = parse_title("".join(part["text"] for part in parts))
+        if parsed is None:
             return
-        name = match.group(1).rstrip("·.．・:：")
+        name, slot = parsed
         if name in definitions or (allow_protected or allow_unknown) and 1 <= len(name) <= 64:
-            key = (name, match.group(2), min(part["box"][0] for part in parts),
+            key = (name, slot, min(part["box"][0] for part in parts),
                    min(part["box"][1] for part in parts))
-            titles[key] = (name, match.group(2), parts)
+            titles[key] = (name, slot, parts)
 
     for line in lines:
         add_title([line])

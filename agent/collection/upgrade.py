@@ -6,7 +6,7 @@ import re
 import numpy as np
 
 from task_control import ForegroundChanged, task_time as time
-from .details import COLORS, TEXT_NORMALIZATION, TITLE
+from .details import COLORS, TEXT_NORMALIZATION, TITLE, parse_title
 from .locking import READY
 from .scanner import LEVEL, FocusRetryBudget, IncompleteObservation, RescanSlot, clean_text
 
@@ -316,11 +316,11 @@ class UpgradeUI:
             # Do not treat fading-in empty right-panel fields as a stabilized mismatch.
             fields_populated = bool(title_text and (not need_color or color_text))
             if fields_populated and fields == previous:
-                match = TITLE.fullmatch(title_text)
-                read_name = match.group(1).rstrip("·.．・:：") if match is not None else ""
+                parsed = parse_title(title_text)
+                read_name, read_slot = parsed if parsed is not None else ("", "")
                 if (
-                    match is None
-                    or match.group(2) != current["slot"]
+                    parsed is None
+                    or read_slot != current["slot"]
                     or not self._matches_zhencai_name(read_name, current["name"])
                 ):
                     raise RuntimeError("臻彩进阶页未同时确认同一对象的名称和部位，停止且不重试")
