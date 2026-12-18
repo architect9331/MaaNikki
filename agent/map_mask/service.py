@@ -43,6 +43,17 @@ REGIONS = {
         "壳壳岛", "巨藤林地", "巨兽堡垒", "遗忘旧街", "叶子河", "陶罐村",
         "巨人墓园", "安眠之林", "古木荫地", "巨森码头", "帕克亚湖心岛",
         "巨兽观测点", "岩村遗址", "巨人哨所遗址", "蜗牛农场", "蜗牛城瀑布",
+        "西西亚", "西西亚城", "茜尔梅斯", "浊息之沼",
+        "珀索德菈湾", "瓦芙洛尔村", "白日梦艺术之家", "女王十字中央车站",
+        "西西亚艺术学院", "瑟薇兰庭园", "柯尔蒂河", "勒芙莱艺术博物馆",
+        "复调环岛", "艾图瓦勒街区", "银岸沙滩", "瑟希莉尔广场", "乐佳朵街区",
+        "佩黎赫步行街", "爱可拉音乐厅", "蒙克莱坡地", "萨凡特广场", "瑰庭南岸",
+        "丽维埃拉街", "里耶颂大桥", "阿蕾格斯岛", "右岸蓝调街区", "蒂多尼村",
+        "迷岸雾林", "浊息之沼观测站", "浊息之沼晶石矿洞", "迷失之冠", "晦水浅泽",
+        "表达之冠", "创想之地", "神思博艺馆", "颂歌圣厅废墟", "旧轨安睡地",
+        "原质炼金工坊", "溯生炼金院", "露珀之家", "创造之冠", "淬心试炼台",
+        "美学之树", "澄净之冠", "生机温室", "静祷麦丘", "拾星滩", "瓦蕾尔大酒店",
+        "启思广场", "甘露苗圃", "圣律之冠", "坠星之地", "残光之冠", "灰幕庄园",
     ),
     "wanxiang": (
         "万相境", "彩靥城", "彩靥城集市", "九华监", "彩靥城近郊", "迷花甸",
@@ -58,27 +69,6 @@ REGIONS = {
     "danqing": (
         "丹青屿",
     ),
-}
-
-# Known game regions whose map tiles / PearPal coordinates are not yet bundled.
-# Recognizing them prevents false fallback matching against Miraland/Wanxiang.
-UNSUPPORTED_REGIONS = {
-    "cicia": (
-        "西西亚", "西西亚城", "茜尔梅斯", "浊息之沼",
-        "珀索德菈湾", "瓦芙洛尔村", "白日梦艺术之家", "女王十字中央车站",
-        "西西亚艺术学院", "瑟薇兰庭园", "柯尔蒂河", "勒芙莱艺术博物馆",
-        "复调环岛", "艾图瓦勒街区", "银岸沙滩", "瑟希莉尔广场", "乐佳朵街区",
-        "佩黎赫步行街", "爱可拉音乐厅", "蒙克莱坡地", "萨凡特广场", "瑰庭南岸",
-        "丽维埃拉街", "里耶颂大桥", "阿蕾格斯岛", "右岸蓝调街区", "蒂多尼村",
-        "迷岸雾林", "浊息之沼观测站", "浊息之沼晶石矿洞", "迷失之冠", "晦水浅泽",
-        "表达之冠", "创想之地", "神思博艺馆", "颂歌圣厅废墟", "旧轨安睡地",
-        "原质炼金工坊", "溯生炼金院", "露珀之家", "创造之冠", "淬心试炼台",
-        "美学之树", "澄净之冠", "生机温室", "静祷麦丘", "拾星滩", "瓦蕾尔大酒店",
-        "启思广场", "甘露苗圃", "圣律之冠", "坠星之地", "残光之冠", "灰幕庄园",
-    ),
-}
-UNSUPPORTED_REGION_LABELS = {
-    "cicia": "西西亚",
 }
 
 # Settled maximum zoom measured from captured map terrain. Miraland's opening
@@ -125,7 +115,7 @@ def _save_state(map_id, player_seeds, bigmap_seeds, bigmap_scales):
 
 
 class Gate:
-    def __init__(self, context, name):
+    def __init__(self, context, name, *, to_right_edge=False):
         data = fields(context, name)
         template = data["template"]
         if isinstance(template, list):
@@ -133,6 +123,7 @@ class Gate:
         self.gray = data.get("gray_limit")
         self.color = data.get("color")
         self.roi = data["roi"]
+        self.to_right_edge = to_right_edge
         threshold = data.get("threshold", .8)
         self.threshold = float(threshold[0] if isinstance(threshold, list) else threshold)
         self.prepared = prepared_template(RESOURCE / "image" / template,
@@ -140,7 +131,8 @@ class Gate:
 
     def hit(self, frame):
         x, y, width, height = self.roi
-        observed = frame[y:y+height, x:x+width]
+        right = frame.shape[1] if self.to_right_edge else x + width
+        observed = frame[y:y+height, x:right]
         target, mask = self.prepared.image, self.prepared.mask
         if self.color:
             observed = cv2.inRange(cv2.cvtColor(observed, cv2.COLOR_BGR2HSV),
@@ -161,6 +153,8 @@ class MapMask:
         self.gates = {key: Gate(rt.context, node) for key, node in (
             ("map", "MaaNikki_Navigation_MapFeature"), ("max", "MaaNikki_Navigation_MapMaxScale"),
             ("world", "MaaNikki_MainDetected"))}
+        # The region drawer's close button can straddle the navigation ROI.
+        self.region_menu = Gate(rt.context, "MaaNikki_Navigation_RegionMenuClose", to_right_edge=True)
         self.specs = maps(RESOURCE)
         # Asset ROIs already use the controller's 1280x720 coordinate system.
         self.region_roi = list(rt.ui.roi("AreaBigMapRegionName"))
@@ -228,6 +222,10 @@ class MapMask:
         self.next_submit = now + .05
         mode = ("bigmap" if self.gates["map"].hit(frame) else
                 "minimap" if self.gates["world"].hit(frame) else "hidden")
+        if mode == "bigmap" and self.region_menu.hit(frame):
+            # Invalidate pending matches too, so a late result cannot cover the menu.
+            self.hide()
+            return
         if mode == "minimap":
             self.minimap_seen_at = now
         elif mode == "hidden" and self.mode == "minimap" and now - self.minimap_seen_at < .45:
@@ -283,10 +281,6 @@ class MapMask:
             selected = next((key for key, names in REGIONS.items()
                              if any(name in compact or (len(name) >= 4 and name[:3] in compact)
                                     for name in names)), None)
-            if not selected:
-                selected = next((key for key, names in UNSUPPORTED_REGIONS.items()
-                                 if any(name in compact or (len(name) >= 4 and name[:3] in compact)
-                                        for name in names)), None)
             if selected:
                 break
         signature = tuple(readings), selected
@@ -371,13 +365,10 @@ class MapMask:
                     if hidden_since is not None and time.monotonic()-hidden_since > 1.8:
                         pending = track_pos = last_minimap_render = last_minimap_patch = None
                     hidden_since = None
-                    if not self.data.login.is_file():
+                    if not self.data.has_credentials():
                         hint = "请在设置的通用页面登录美鸭梨"
                     elif mode == "bigmap":
-                        if map_id in UNSUPPORTED_REGIONS:
-                            label = UNSUPPORTED_REGION_LABELS.get(map_id, "当前")
-                            hint = f"地图标记：{label}区域暂未支持"
-                        elif map_id not in REGIONS:
+                        if map_id not in REGIONS:
                             hint = "地图标记：正在识别地图区域…"
                         else:
                             last_known_map = map_id
@@ -436,10 +427,6 @@ class MapMask:
                                 state_dirty = True
                                 points, hint = self._project(locator, *center, scale, (640, 360),
                                                              (0, 65, 1280, 650), None)
-                    elif map_id in UNSUPPORTED_REGIONS:
-                        pending = track_pos = last_minimap_render = last_minimap_patch = None
-                        failures = 0
-                        diagnostic = {"search": "unsupported_region", "map": map_id, "reliable": False}
                     else:
                         primary_map = (map_id if map_id in REGIONS else
                                        (last_known_map if last_known_map in REGIONS else "miraland"))
@@ -568,7 +555,7 @@ class MapMask:
                     write_message(f"地图标记：mode={mode}, map={map_id}, projected={len(points)}, "
                                   f"hint={hint}, pose={diagnostic}, window={self.window.diagnostic()}", None)
                     last_hint, next_diagnostic = hint, now_mono + 10
-                window_hint = "" if (mode == "minimap" and self.data.login.is_file()) else hint
+                window_hint = "" if (mode == "minimap" and self.data.has_credentials()) else hint
                 with self.lock:
                     if generation == self.generation and not self.stop.is_set():
                         self.window.publish(points, window_hint, circle)
