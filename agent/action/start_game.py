@@ -14,7 +14,7 @@ from client_config import logs_dir, parse_custom_param
 from registration import agent_action
 from task_control import GameWindowClosed, TaskStopped, active_session, task_time as time
 from daily.runtime import Executors, ROOT
-from daily.ui import find_expired_notice_confirm_box
+from daily.ui import find_expired_notice_confirm_box, find_network_notice_confirm_box
 from game_view import ALLOWED_FRAME_SIZES, GameFrameSizeError, is_clipped_game_frame, require_game_frame
 from navigation.controller import is_window_unresponsive, probe_window_responsiveness
 
@@ -148,6 +148,12 @@ def _inspect_startup_screen(runtime, frame) -> dict:
             state["update_confirm_box"] = update_btn
     if state["restart_box"] is None and not state["update_dialog"]:
         state["notice_confirm_box"] = find_expired_notice_confirm_box(rows)
+        if state["notice_confirm_box"] is None:
+            # 「网关链接断开」 / 「网络状况不佳」 can open over the entry page at any time.
+            network_box = find_network_notice_confirm_box(rows)
+            if network_box is not None:
+                state["notice_confirm_box"] = network_box
+                state["notice_kind"] = "network"
     return state
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
@@ -628,12 +634,14 @@ class StartGameAction(CustomAction):
                     return True
             return False
 
-        def dismiss_notice(box):
+        def dismiss_notice(box, notice_kind=None):
             nonlocal notice_attempts, notice_logged, unknown_since
             if notice_attempts >= 5:
                 return False
             notice_attempts += 1
-            if not notice_logged:
+            if notice_kind == "network":
+                runtime.log("检测到「网关链接断开」等网络提示，正在点击确认后继续。")
+            elif not notice_logged:
                 runtime.log("检测到道具过期提示弹窗，正在点击确认关闭。")
                 notice_logged = True
             if not runtime.ui.click_box(box):
@@ -823,10 +831,18 @@ class StartGameAction(CustomAction):
                     if not confirm_update(update_confirm_box) and update_attempts >= 3:
                         return incomplete("客户端资源更新确认未生效")
             elif notice:
+                network_notice = st.get("notice_kind") == "network"
+                failed_reason = "网络提示弹窗确认未生效" if network_notice else "道具过期提示弹窗确认未生效"
                 if notice_attempts >= 5:
-                    return incomplete("道具过期提示弹窗确认未生效")
-                if not dismiss_notice(notice_confirm_box) and notice_attempts >= 5:
-                    return incomplete("道具过期提示弹窗确认未生效")
+                    return incomplete(failed_reason)
+                dismissed = dismiss_notice(notice_confirm_box, st.get("notice_kind"))
+                if not dismissed and notice_attempts >= 5:
+                    return incomplete(failed_reason)
+                if dismissed and network_notice:
+                    # The enter click that ran into the dropped gateway did not
+                    # count; give it back so the retry is not cut short.
+                    entered = max(0, entered - 1)
+                    entry_hidden_since = None
                 continue
             elif reward:
                 if not runtime.key("skip", .35):
