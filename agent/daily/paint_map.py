@@ -51,7 +51,9 @@ def selection(gray):
     # The unhovered entry over the surface map has a different background
     # from the red selected row on the underground map.
     roi = (670, 162, 546, 393)
-    row = find(gray, "city_row", roi, .83) or find(gray, "row", roi, .83)
+    # macOS capture scores the 地下·锈舌巷 row at ~.81-.83 while the other rows
+    # of the overlap list stay below .4, so .78 keeps a wide margin.
+    row = find(gray, "city_row", roi, .78) or find(gray, "row", roi, .78)
     if row:
         return "map", row
     return None
