@@ -29,7 +29,7 @@ from collection.backpack import read_top_bling
 from data_paths import data_path
 from file_io import write_json
 from game_keys import Binding, parse_key
-from navigation.controller import ForegroundInput, relative_camera
+from navigation.controller import ForegroundInput, MAX_CAMERA_PIXELS, relative_camera
 from navigation.heading import difference as heading_difference
 from navigation.models import GameWindowClosed, NavigationError, maps
 from navigation.vision import Locator
@@ -1074,11 +1074,11 @@ class JusenDockFarmRun(Runtime):
                 before, sent = previous
                 turned = heading_difference(pose.heading, before)
                 if abs(turned) >= 8 and turned * sent > 0:
-                    ratio = sent / turned
+                    ratio = max(1.5, min(40.0, sent / turned))
             delta = heading_difference(MONSTER_BEARING_DEG, pose.heading)
             if abs(delta) <= FACE_MONSTERS_TOLERANCE_DEG:
                 return
-            pixels = round(delta * ratio)
+            pixels = max(-MAX_CAMERA_PIXELS, min(MAX_CAMERA_PIXELS, round(delta * ratio)))
             self.log(
                 f"镜头朝向 {pose.heading:.0f}°，转向怪物方向 {MONSTER_BEARING_DEG:.0f}°（{delta:+.0f}°）。",
                 detail=True,
