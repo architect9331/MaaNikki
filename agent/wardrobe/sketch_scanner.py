@@ -36,6 +36,8 @@ ITEM_GRID_W = 1030
 ITEM_GRID_TOP = 60
 
 SCROLL_POINT = [640, 360]
+# Other points inside both grids, tried when a scroll at SCROLL_POINT does not move the list.
+STALL_RETRY_POINTS = ([900, 560], [420, 520])
 STRIP_HEIGHT = 720
 STRIP_OVERLAP = 120
 
@@ -442,11 +444,14 @@ class SketchScanner:
         self.rt.pause(0.55)
         return True
 
-    def _scroll_grid(self, dy: int, wait_s: float = 0.35) -> np.ndarray | None:
+    def _scroll_grid(
+        self, dy: int, wait_s: float = 0.35, point: list[int] | None = None
+    ) -> np.ndarray | None:
+        point = point or SCROLL_POINT
         if (
-            not self.rt.action("TouchMove", target=SCROLL_POINT)
+            not self.rt.action("TouchMove", target=point)
             or not self.rt.pause(0.08)
-            or not self.rt.action("Scroll", target=SCROLL_POINT, dx=0, dy=_platform_dy(dy))
+            or not self.rt.action("Scroll", target=point, dx=0, dy=_platform_dy(dy))
             or not self.rt.pause(wait_s)
             or not self.rt.action("TouchMove", target=_park_point(self.rt))
             or not self.rt.pause(0.1)
@@ -727,7 +732,8 @@ class SketchScanner:
         if frame is None:
             return
 
-        stagnant = 0
+        pages = 0
+        recovered = False
         for _ in range(max_pages):
             if self.rt.stopped:
                 break
@@ -742,16 +748,50 @@ class SketchScanner:
             nxt = self._scroll_grid(scroll_dy, wait_s=0.35)
             if nxt is None:
                 break
-            curr = self._grid_compare_slice(nxt, gx, gtop, gw)
-            frame = nxt
-            if curr.shape == prev.shape:
-                diff = float(np.mean(np.abs(curr.astype(np.float32) - prev.astype(np.float32))))
-                if diff < 1.5:
-                    stagnant += 1
-                    if stagnant >= 2:
-                        break
-                else:
-                    stagnant = 0
+            pages += 1
+            if self._grid_moved(prev, nxt, gx, gtop, gw):
+                frame = nxt
+                continue
+            # The grid did not move. Suit tabs normally end this way, but a scroll can
+            # also be dropped mid-list (12-06 / 12-20: 珍奇单品 stopped at 697 / 726 of ~950). A list that
+            # really ended stays put however often we retry; a dropped scroll moves again.
+            retried = self._retry_stalled_scroll(prev, scroll_dy, gx, gtop, gw)
+            if retried is None:
+                break
+            if not recovered:
+                recovered = True
+                self._save_scroll_recovered(label, nxt, pages)
+            frame = retried
+
+    def _grid_moved(self, prev: np.ndarray, frame: np.ndarray, x: int, top: int, w: int) -> bool:
+        curr = self._grid_compare_slice(frame, x, top, w)
+        if curr.shape != prev.shape:
+            return True
+        return float(np.mean(np.abs(curr.astype(np.float32) - prev.astype(np.float32)))) >= 1.5
+
+    def _retry_stalled_scroll(
+        self, prev: np.ndarray, dy: int, x: int, top: int, w: int
+    ) -> np.ndarray | None:
+        # 12-20: right after a game start the 珍奇单品 grid stopped taking wheel input at
+        # SCROLL_POINT on the same row every time (waiting up to 12 s did not help), while
+        # the same scroll from another point in the grid went through at once.
+        for wait_s, point in ((0.8, None), (1.0, STALL_RETRY_POINTS[0]), (1.0, STALL_RETRY_POINTS[1])):
+            if self.rt.stopped:
+                return None
+            nxt = self._scroll_grid(dy, wait_s=wait_s, point=point)
+            if nxt is None:
+                return None
+            if self._grid_moved(prev, nxt, x, top, w):
+                return nxt
+        return None
+
+    def _save_scroll_recovered(self, label: str, frame: np.ndarray | None, pages: int) -> None:
+        self.rt.diagnostic(
+            "sketch_scroll_stall",
+            f"设计图「{label}」中途滚不动，重试后恢复",
+            image=frame,
+            details={"tab": label, "pages": pages, "scanned_count": len(self.scanned_labels)},
+        )
 
     def save(self, reason: str | None = None, *, complete: bool = False) -> None:
         now = datetime.now(timezone.utc).isoformat()
