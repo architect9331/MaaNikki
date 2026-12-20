@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import re
 
 import cv2
 import numpy as np
@@ -23,6 +24,8 @@ GLYPHS = ("square", "left", "right", "down", "crystal", "star", "row", "step",
 SKILLS = {"column": (1042, 260), "row": (1042, 394), "square": (1042, 527)}
 COST = {"": 0, "column": 10, "row": 10, "square": 15}
 DIRECTIONS = {"up": -6, "down": 6, "left": -1, "right": 1}
+VALID_GOALS = frozenset((40, 60, 80, 100, 120, 150))
+UNLOCKED_TEXT_RE = re.compile(r"线索已达上限|已达上限|已解锁线索")
 
 
 @lru_cache(maxsize=32)
@@ -182,8 +185,8 @@ class Board:
             return self.insight == expected or (reward.footprints > 0 and self.insight > expected)
         return self.insight >= previous.insight
 
-    def choose(self) -> Move:
-        """Secure the clue first, then maximize gifts on the current board."""
+    def choose(self, *, prefer_thread: bool = False) -> Move:
+        """Secure the clue (or 100-card prophecy refresh) first, then maximize gifts."""
         if self.moves <= 0:
             raise ValueError("本局解读次数已用尽")
         if "ball" in self.icons:
@@ -193,12 +196,24 @@ class Board:
             raise ValueError("缺少好运预言进度")
 
         gap = 0 if self.unlocked else self.progress[1] - self.progress[0]
+        # In thread-farming mode, reaching the prophecy threshold triggers a full
+        # board refill with ~38% thread tiles plus an extra move, so still pursue it
+        # while plausibly reachable; otherwise focus directly on thread tiles.
+        chase_gap = bool(gap)
+        if prefer_thread and gap:
+            max_reach = self.moves * 11 + (18 if self.skills else 0)
+            chase_gap = gap <= max_reach
+
         options = [(m, self.rewards(m)) for m in self.candidates()]
-        if gap:
+        if chase_gap:
             # A footprint resolves only after the refill. Never count it toward
             # a guaranteed finish, even if two footprints are showing.
             finish = [(m, y) for m, y in options if len(m.cells) >= gap]
             if finish:
+                if prefer_thread:
+                    return max(finish, key=lambda p: (bool(p[0].skill), p[1].thread,
+                                                      p[1].insight_delta, p[1].gifts,
+                                                      len(p[0].cells)))[0]
                 return max(finish, key=lambda p: (bool(p[0].skill), p[1].insight_delta,
                                                   p[1].gifts, len(p[0].cells)))[0]
 
@@ -211,6 +226,13 @@ class Board:
             if move.skill or self.moves > 1:
                 credit = (.35 * reward.insight_delta + (balance >= COST["row"])
                           + .5 * (balance >= COST["square"]))
+            if prefer_thread:
+                if self.unlocked or not chase_gap:
+                    return (12 * reward.thread + 2.5 * reward.footprints
+                            + .5 * (reward.bling / 20 + reward.materials)
+                            + .25 * len(move.cells) + credit)
+                return (len(move.cells) + 2 * reward.footprints + credit
+                        + 1.2 * reward.thread + .15 * reward.gifts)
             if self.unlocked:
                 return 2 * reward.gifts + 2 * reward.footprints + .25 * len(move.cells) + credit
             return len(move.cells) + 2 * reward.footprints + credit + .15 * reward.gifts
@@ -220,14 +242,14 @@ class Board:
         if not spells:
             return normal[0]
         # Seven direct cards per read is a planning heuristic, not a guaranteed yield.
-        behind = gap > self.moves * 7
+        behind = chase_gap and gap > self.moves * 7
         if normal[1].footprints >= 2 and self.moves > 1 and not behind:
             return normal[0]
 
         # Clearing below a combo also moves it. Protect the combo from gravity
         # and unpredictable footprint cascades, not just direct intersection.
         cells = normal[0].cells
-        if len(cells) >= 12 and not (gap and self.moves == 1):
+        if len(cells) >= 12 and not (chase_gap and self.moves == 1):
             protected = {j for i in cells for j in range(i, 36, 6)}
             spells = [(m, y) for m, y in spells if not (m.cells & protected) and not y.footprints]
         if spells:
@@ -255,17 +277,49 @@ def digit(patch, sizes):
 
 
 def read_progress(red):
-    # Locate the slash as the number of digits changes (e.g. 9/40 -> 10/40).
-    anchor = find(red, "slash", (201, 342, 30, 29), .78)
+    # Locate the slash as digit counts shift (0/40, 10/40, 0/100, 12/100, 100/150).
+    anchor = find(red, "slash", (192, 342, 42, 29), .78)
     if not anchor:
         return None
     x, y = anchor
-    offsets = [-23, -11, 11, 23] if x > 216 else [-11, 11, 23]
-    numbers = [digit(red[y-12:y+12, x+k-8:x+k+8], (digits(12, 20),)) for k in offsets]
-    if None in numbers:
+    size = (digits(12, 20),)
+
+    def _read(dx):
+        if x + dx - 8 < 0 or x + dx + 8 > red.shape[1]:
+            return None
+        return digit(red[y-12:y+12, x+dx-8:x+dx+8], size)
+
+    l1 = _read(-11)
+    r1 = _read(11)
+    r2 = _read(23)
+    if l1 is None or r1 is None or r2 is None:
         return None
-    goal = numbers[-2]*10 + numbers[-1]
-    done = numbers[-3] + (numbers[0]*10 if len(numbers) == 4 else 0)
+    r3 = _read(35)
+    goal = r1*100 + r2*10 + r3 if r3 is not None else r1*10 + r2
+    if goal not in VALID_GOALS:
+        if r3 is not None and (r1*10 + r2) in VALID_GOALS:
+            goal = r1*10 + r2
+        else:
+            return None
+
+    # Centered text shifts the slash right by ~6px per extra left digit and left
+    # by ~6px for 3-digit goals. Reject frames where a tens/hundreds digit is expected but unreadable.
+    need_tens = (x > 216) if goal < 100 else (x > 211)
+    need_hundreds = goal > 100 and x > 216
+    l2 = _read(-23)
+    l3 = _read(-35) if (goal > 100 and l2 is not None) else None
+    if need_hundreds and (l3 is None or l3 == 0):
+        return None
+    if l3 is not None and l3 > 0:
+        done = l3*100 + l2*10 + l1
+    elif need_tens and (l2 is None or l2 == 0):
+        return None
+    elif l2 is not None and l2 > 0:
+        done = l2*10 + l1
+    elif l2 == 0:
+        return None
+    else:
+        done = l1
     if 0 <= done < goal:
         return done, goal
     return None
@@ -294,7 +348,7 @@ def read_counters(red, gray):
     return moves, insight, skills
 
 
-def read_board(image, gray):
+def read_board(image, gray, *, text_reader=None):
     """Reject partial deals, hover highlights and overlays. Caller parks the cursor."""
     if not on_board(gray):
         return None
@@ -328,6 +382,12 @@ def read_board(image, gray):
         return None
     moves, insight, skills = counters
     progress = None if lucky or unlocked else read_progress(image[:, :, 2])
+    if not (lucky or unlocked or progress) and text_reader is not None:
+        # Round 4+ (clues exhausted) displays '线索已达上限' in the unlocked label slot
+        # after popping the prophecy ball instead of '已解锁线索'.
+        label = re.sub(r"\s+", "", text_reader([115, 295, 208, 83], image) or "")
+        if UNLOCKED_TEXT_RE.search(label):
+            unlocked = True
     if not (lucky or unlocked or progress):
         return None
     return Board(tuple(colors), tuple(icons), skills, unlocked, moves, insight, progress)

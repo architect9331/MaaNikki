@@ -39,8 +39,17 @@ MAIN = "MaaNikki_MainDetected"
 ENTRY = "MaaNikki_Divination"
 PARK = (953, 97)
 MAX_ROUNDS = 3
+DEFAULT_THREAD_TARGET = 200
+DEFAULT_THREAD_MAX_ROUNDS = 25
+MAX_CUSTOM_ROUNDS = 50
 MAX_ADJUSTMENTS = 3
 SKILL_LABELS = {"column": "垂星", "row": "月弦", "square": "秘阵"}
+DIALOGUE_CHOICE_ROI = [806, 300, 440, 260]
+SETTLEMENT_TEXT_ROI = [340, 180, 700, 380]
+CAP_NOTICE_ROI = [200, 70, 880, 420]
+THREAD_CAP_RE = re.compile(r"丝线.*已达.*上限|今日丝线.*上限")
+EXHAUSTED_SETTLE_RE = re.compile(r"已获得全部线索|全部线索")
+NO_CLUE_SETTLE_RE = re.compile(r"好运未至|未获得好运")
 
 
 def nearby_pose(locator, image, point, radius):
@@ -126,10 +135,78 @@ def result_action(gray):
 
 
 class Divination:
-    def __init__(self, runtime):
+    def __init__(self, runtime, options=None):
         self.rt = runtime
         self.image = self.gray = self.generation = None
         self.stage = "启动"
+        opts = options if isinstance(options, dict) else {}
+        mode = str(opts.get("mode", "clues")).strip().lower()
+        self.mode = mode if mode in ("clues", "thread", "rounds") else "clues"
+        if self.mode == "thread":
+            self.target_thread = max(1, int(opts.get("target_thread", DEFAULT_THREAD_TARGET)))
+            self.max_rounds = max(1, min(MAX_CUSTOM_ROUNDS, int(opts.get("max_rounds", DEFAULT_THREAD_MAX_ROUNDS))))
+        elif self.mode == "rounds":
+            self.target_thread = 0
+            self.max_rounds = max(1, min(MAX_CUSTOM_ROUNDS, int(opts.get("max_rounds", 10))))
+        else:
+            self.target_thread = 0
+            self.max_rounds = MAX_ROUNDS
+        self.clues_exhausted = False
+        self.round_thread = 0
+        self.total_thread = 0
+        self.thread_capped = False
+        self._already_done_at_npc = False
+
+    def _ocr_text(self, roi, image=None):
+        raw = self.rt.text(roi, image=self.image if image is None else image)
+        return raw if isinstance(raw, str) else ""
+
+    def _find_dialogue_choice(self, expected):
+        result = self.rt.recognize(
+            "MaaNikki_Daily_OCR",
+            {"roi": DIALOGUE_CHOICE_ROI, "expected": expected},
+            self.image,
+        )
+        box = getattr(getattr(result, "best_result", None), "box", None) if result and result.hit else None
+        if not box or len(box) < 4:
+            return None
+        return int(box[0] + box[2] // 2), int(box[1] + box[3] // 2)
+
+    def _check_thread_cap(self):
+        if self.thread_capped or self.mode != "thread":
+            return
+        notice = re.sub(r"\s+", "", self._ocr_text(CAP_NOTICE_ROI))
+        if notice and THREAD_CAP_RE.search(notice):
+            self.thread_capped = True
+
+    def _settlement_outcome(self):
+        outcome = result_action(self.gray)
+        if outcome is not None:
+            count, default_target = outcome
+            if self.mode == "clues":
+                return count, default_target
+            again = find(self.gray, "again", (877, 547, 196, 78))
+            exit_pt = find(self.gray, "exit", (747, 551, 132, 63))
+            return (count, again, exit_pt) if (again and exit_pt) else None
+        if not find(self.gray, "result", (766, 161, 250, 109)):
+            return None
+        again = find(self.gray, "again", (877, 547, 196, 78))
+        exit_pt = find(self.gray, "exit", (747, 551, 132, 63))
+        if not (again and exit_pt):
+            return None
+        has_remaining = bool(find(self.gray, "remaining", (788, 512, 180, 62)))
+        settle_text = re.sub(r"\s+", "", self._ocr_text(SETTLEMENT_TEXT_ROI))
+        if not has_remaining and EXHAUSTED_SETTLE_RE.search(settle_text):
+            return (0, exit_pt) if self.mode == "clues" else (0, again, exit_pt)
+        if has_remaining and NO_CLUE_SETTLE_RE.search(settle_text):
+            count_text = re.sub(r"\s+", "", self._ocr_text([930, 515, 65, 55]))
+            m = re.search(r"([0-3])", count_text)
+            if m:
+                count = int(m.group(1))
+                if self.mode == "clues":
+                    return count, (again if count else exit_pt)
+                return count, again, exit_pt
+        return None
 
     def log(self, text):
         self.rt.log("真真占卜：" + text)
@@ -319,7 +396,8 @@ class Divination:
             self.travel(locator, inputs)
         self.approach(locator)
         chosen = False
-        for _ in range(12):
+        continued = False
+        for _ in range(20):
             self.wait("希比娅对话或水晶球", lambda g: crystal(g) or dialogue(g), allow_tutorial=True)
             if crystal(self.gray):
                 return
@@ -328,18 +406,39 @@ class Divination:
                 self.click(start)
                 chosen = True
                 self.pause(.8)
-            elif start:
+                continue
+            if start:
                 self.pause(.3)
-            else:
-                if chosen:
-                    line = re.sub(r"\s+", "", self.rt.text([315, 578, 705, 80], image=self.image))
-                    if re.search(r"占卜[0零]次|次数已用完|明天再来|无法再占卜", line):
+                continue
+            if chosen:
+                cont = self._find_dialogue_choice(r"继续占卜")
+                if cont:
+                    self.clues_exhausted = True
+                    if self.mode == "clues":
+                        decline = self._find_dialogue_choice(r"暂时不需要")
+                        if decline:
+                            self.click(decline)
+                            self.wait("返回主界面", lambda _: self.rt.hit(MAIN, image=self.image), 12)
+                            self._already_done_at_npc = True
+                            return
                         raise NavigationError("今日已无占卜次数，未开启新局")
-                # Never advance an unrecognized choice menu with the default key.
-                if self.rt.text([806, 376, 430, 169], "占卜", image=self.image):
-                    self.pause(.35)
+                    if not continued:
+                        self.log("今日线索已全部取得，选择继续占卜。")
+                        self.click(cont)
+                        continued = True
+                        self.pause(.8)
+                        continue
+                    self.pause(.3)
                     continue
-                self.interact()
+                line = re.sub(r"\s+", "", self._ocr_text([315, 578, 705, 80]))
+                if self.mode == "clues" and re.search(r"占卜[0零]次|次数已用完|明天再来|无法再占卜", line):
+                    raise NavigationError("今日已无占卜次数，未开启新局")
+            # Never advance an unrecognized choice menu with the default key.
+            choice_text = self._ocr_text([806, 376, 430, 169])
+            if "占卜" in choice_text:
+                self.pause(.35)
+                continue
+            self.interact()
         raise NavigationError("希比娅未开启占卜，请检查今日剩余次数和教学进度")
 
     def wait_board_or_result(self, last, move, *, board_stable=2):
@@ -350,11 +449,14 @@ class Divination:
         last_repark = 0.0
         while time.monotonic() < deadline:
             self.capture(parked=use_parked)
-            outcome = result_action(self.gray)
+            outcome = self._settlement_outcome()
             if outcome:
+                self._check_thread_cap()
                 value, needed = outcome, 2
             else:
-                board = read_board(self.image, self.gray)
+                if not on_board(self.gray):
+                    self._check_thread_cap()
+                board = read_board(self.image, self.gray, text_reader=self._ocr_text)
                 value = board if board and (last is None or board.follows(last, move)) else None
                 needed = board_stable
                 if (board is None and on_board(self.gray)
@@ -428,6 +530,7 @@ class Divination:
 
     def play(self):
         self._enter_board()
+        self.round_thread = 0
         last = move = None
         last_footprints = 0
         for step in range(1, 41):
@@ -445,9 +548,15 @@ class Divination:
             if isinstance(state_now, tuple):
                 return state_now
             board = state_now
-            move = board.choose()
+            if board.progress and board.progress[1] >= 100:
+                self.clues_exhausted = True
+            prefer_thread = (self.mode == "thread" or self.clues_exhausted)
+            move = board.choose(prefer_thread=prefer_thread)
             if board.unlocked and not (last and last.unlocked):
-                self.log("已解锁线索，继续获取占卜馈赠。")
+                if self.clues_exhausted:
+                    self.log("已触发好运刷新，优先收集纯真丝线与馈赠。")
+                else:
+                    self.log("已解锁线索，继续获取占卜馈赠。")
             if move.skill:
                 self.click(SKILLS[move.skill])
                 self.wait("灵技目标选择", skill_prompt, stable=2)
@@ -455,35 +564,108 @@ class Divination:
             else:
                 self.click(CENTERS[move.index])
             reward = board.rewards(move)
+            self.round_thread += reward.thread
             phase = "收集馈赠" if board.unlocked else "解读好运牌"
             if board.progress:
                 phase = f"好运预言 {board.progress[0]}/{board.progress[1]}"
             self.rt.log(f"真真占卜：第 {step} 步，{phase}，剩余 {board.moves} 次，启示 {board.insight}，"
                         f"{SKILL_LABELS.get(move.skill, '解读')}第 {move.index//6+1} 行第 {move.index%6+1} 列，"
                         f"预计直接 {len(move.cells)} 张，脚印 {reward.footprints}，"
-                        f"启示 {reward.insight_delta:+d}。",
+                        f"丝线 +{reward.thread}，启示 {reward.insight_delta:+d}。",
                         detail=True)
             last = board
             last_footprints = reward.footprints
             self.pause(1.05 + 1.25 * reward.footprints)
         raise NavigationError("单局操作达到上限")
 
-    def play_rounds(self):
-        previous = MAX_ROUNDS
-        for game in range(1, MAX_ROUNDS + 1):
-            self.log(f"开始本次任务的第 {game} 局。")
-            count, target = self.play()
-            self.stage = "核对剩余线索"
-            self.log(f"结算完成，今日还可获得 {count} 条线索。")
-            if count >= previous:
-                raise NavigationError("剩余线索没有减少，不再开局")
-            if count and game == MAX_ROUNDS:
-                raise NavigationError("达到三局上限，不再开局")
-            self.click(target)
+    def _record_progress(self, account, day, *, clues_done=False, thread_done=False):
+        if not account or game_day().isoformat() != day:
+            return
+        if self.mode == "clues":
+            if clues_done:
+                account.update(lambda data: data["observations"].update(divination_completed=day))
+            return
+        earned = self.total_thread
+
+        def _update(data):
+            obs = data["observations"]
+            if clues_done:
+                obs["divination_completed"] = day
+            if thread_done:
+                obs["divination_thread_completed"] = day
+            obs["divination_thread_earned"] = {"day": day, "earned": earned}
+
+        account.update(_update)
+
+    def play_rounds(self, account=None, day=None):
+        if self.mode == "clues":
+            previous = MAX_ROUNDS
+            for game in range(1, MAX_ROUNDS + 1):
+                self.log(f"开始本次任务的第 {game} 局。")
+                count, target = self.play()
+                self.stage = "核对剩余线索"
+                self.log(f"结算完成，今日还可获得 {count} 条线索。")
+                if count >= previous:
+                    raise NavigationError("剩余线索没有减少，不再开局")
+                if count and game == MAX_ROUNDS:
+                    raise NavigationError("达到三局上限，不再开局")
+                self.click(target)
+                if count == 0:
+                    self.wait("返回主界面", lambda _: self.rt.hit(MAIN, image=self.image), 16)
+                    return
+                previous = count
+            return
+
+        for game in range(1, self.max_rounds + 1):
+            if self.mode == "thread":
+                self.log(
+                    f"开始第 {game}/{self.max_rounds} 局"
+                    f"（今日已累计纯真丝线约 {self.total_thread}/{self.target_thread}）。"
+                )
+            else:
+                self.log(f"开始本次任务的第 {game}/{self.max_rounds} 局。")
+            outcome = self.play()
+            if len(outcome) == 3:
+                count, again_pt, exit_pt = outcome
+            else:
+                count, target = outcome
+                again_pt = exit_pt = target
+            self.stage = "核对结算结果"
+            self.total_thread += self.round_thread
             if count == 0:
+                self.clues_exhausted = True
+            clue_note = "今日线索已全部取得" if count == 0 else f"今日还可获得 {count} 条线索"
+            if self.mode == "thread":
+                self.log(
+                    f"第 {game} 局结算完成，{clue_note}；本局直接收集纯真丝线约 {self.round_thread}，"
+                    f"今日累计约 {self.total_thread}/{self.target_thread}。"
+                )
+            else:
+                self.log(
+                    f"第 {game}/{self.max_rounds} 局结算完成，{clue_note}；"
+                    f"本局直接收集纯真丝线约 {self.round_thread}。"
+                )
+
+            stop_reason = None
+            thread_done = False
+            if self.mode == "thread" and self.thread_capped:
+                stop_reason = "检测到今日纯真丝线已达上限"
+                thread_done = True
+            elif self.mode == "thread" and self.total_thread >= self.target_thread:
+                stop_reason = f"今日纯真丝线已达目标（约 {self.total_thread}/{self.target_thread}）"
+                thread_done = True
+            elif game >= self.max_rounds:
+                stop_reason = f"已完成设定的 {self.max_rounds} 局"
+
+            self._record_progress(account, day, clues_done=(count == 0))
+            if stop_reason:
+                self.log(f"{stop_reason}，退出占卜。")
+                self.click(exit_pt)
                 self.wait("返回主界面", lambda _: self.rt.hit(MAIN, image=self.image), 16)
+                if thread_done:
+                    self._record_progress(account, day, clues_done=(count == 0), thread_done=True)
                 return
-            previous = count
+            self.click(again_pt)
 
     def run(self):
         try:
@@ -495,13 +677,30 @@ class Divination:
                 # the account when entering from the world.
                 if not (on_board(self.gray) or crystal(self.gray)):
                     account = AccountState.for_runtime(ROOT, self.rt)
-                    if account.load()["observations"].get("divination_completed") == day:
-                        self.log("今日线索已全部取得，跳过。")
-                        return True
+                    obs = account.load()["observations"]
+                    earned = obs.get("divination_thread_earned")
+                    if isinstance(earned, dict) and earned.get("day") == day:
+                        self.total_thread = max(0, int(earned.get("earned", 0)))
+                    if self.mode == "clues":
+                        if obs.get("divination_completed") == day:
+                            self.log("今日线索已全部取得，跳过。")
+                            return True
+                    elif self.mode == "thread":
+                        if obs.get("divination_thread_completed") == day:
+                            self.log("今日真真占卜纯真丝线已达目标或上限，跳过。")
+                            return True
+                        if obs.get("divination_completed") == day:
+                            self.clues_exhausted = True
+                    else:
+                        if obs.get("divination_completed") == day:
+                            self.clues_exhausted = True
                     self.enter(inputs)
-                self.play_rounds()
-                if account and game_day().isoformat() == day:
-                    account.update(lambda data: data["observations"].update(divination_completed=day))
+                    if self._already_done_at_npc:
+                        self._record_progress(account, day, clues_done=True)
+                        return self.rt.finish(ENTRY)[1]
+                self.play_rounds(account=account, day=day)
+                if self.mode == "clues":
+                    self._record_progress(account, day, clues_done=True)
                 return self.rt.finish(ENTRY)[1]
         except TaskStopped:
             raise

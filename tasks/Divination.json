@@ -7,7 +7,80 @@
       "group": ["daily"],
       "controller": ["nikki_windows", "nikki_macos"],
       "default_check": false,
-      "description": "仅支持简体中文。需先完成教学并解锁「露珀之家」流转之柱。自动前往希比娅处占卜，消耗当日占卜次数和局内启示。每次最多三局，取得线索后继续收集馈赠，不自动寻宝。"
+      "description": "仅支持简体中文。需先完成教学并解锁「露珀之家」流转之柱。自动前往希比娅处占卜，默认拿满每日 3 条好运线索后退出（不自动寻宝）；也可选线索用尽后继续占卜刷取纯真丝线与噗灵（每日独立上限 200 丝线 / 20,000 噗灵，与大世界 600 丝线 / 160,000 噗灵共享总上限）。",
+      "option": ["DivinationMode"]
     }
-  ]
+  ],
+  "option": {
+    "DivinationMode": {
+      "type": "select",
+      "label": "运行目标",
+      "default_case": "CluesOnly",
+      "description": "默认只拿满每日 3 条好运线索。选择拿满 200 纯真丝线或自定义局数时，线索用尽后会继续占卜并优先收集纯真丝线。",
+      "cases": [
+        {
+          "name": "CluesOnly",
+          "label": "仅完成每日 3 条线索（默认）",
+          "pipeline_override": {
+            "MaaNikki_Divination": {
+              "custom_action_param": {
+                "kind": "divination",
+                "mode": "clues"
+              }
+            }
+          }
+        },
+        {
+          "name": "Thread200",
+          "label": "拿满 200 纯真丝线（最多 25 局，达上限自动停）",
+          "pipeline_override": {
+            "MaaNikki_Divination": {
+              "custom_action_param": {
+                "kind": "divination",
+                "mode": "thread",
+                "target_thread": 200,
+                "max_rounds": 25
+              }
+            }
+          }
+        },
+        {
+          "name": "CustomRounds",
+          "label": "自定义占卜局数",
+          "option": ["DivinationRounds"],
+          "pipeline_override": {
+            "MaaNikki_Divination": {
+              "custom_action_param": {
+                "kind": "divination",
+                "mode": "rounds"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DivinationRounds": {
+      "type": "input",
+      "layout": "inline",
+      "label": "占卜局数",
+      "description": "本次任务连续游玩的总局数（1～50 局）；第 4 局起线索用尽后会自动继续并优先收集纯真丝线。",
+      "inputs": [
+        {
+          "name": "rounds",
+          "label": "局数",
+          "default": "10",
+          "pipeline_type": "int",
+          "verify": "^(?:[1-9]|[1-4][0-9]|50)$",
+          "pattern_msg": "请输入 1 至 50 之间的整数局数。"
+        }
+      ],
+      "pipeline_override": {
+        "MaaNikki_Divination": {
+          "custom_action_param": {
+            "max_rounds": "{rounds}"
+          }
+        }
+      }
+    }
+  }
 }

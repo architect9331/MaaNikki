@@ -50,7 +50,7 @@ class GameplayAction(CustomAction):
             game = Gameplay(runtime)
             if kind == "divination":
                 from daily.divination import Divination
-                return Divination(runtime).run()
+                return Divination(runtime, options).run()
             if kind == "weekly_shop":
                 from daily.shop import WeeklyShop
                 return WeeklyShop(runtime).run()
