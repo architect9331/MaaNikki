@@ -29,7 +29,7 @@ from collection.backpack import read_top_bling
 from data_paths import data_path
 from file_io import write_json
 from game_keys import Binding, parse_key
-from navigation.controller import ForegroundInput
+from navigation.controller import ForegroundInput, relative_camera
 from navigation.heading import difference as heading_difference
 from navigation.models import GameWindowClosed, NavigationError, maps
 from navigation.vision import Locator
@@ -58,6 +58,12 @@ CAMP_VERIFY_MIN_SCORE = 0.22
 DRIFT_REPOSITION_RADIUS_PX = 4.5
 ANCHOR_ARRIVE_RADIUS_PX = 2.0
 STEER_MAX_STEPS = 12
+# The skill and bow fire along the camera. After leaving the realm the camera
+# can face away from the camp monsters (their red HUD markers then sit along the
+# bottom edge), so turn the camera to the reset→fight bearing before the burst.
+MONSTER_BEARING_DEG = math.degrees(math.atan2(CAMP_FIGHT_X - CAMP_RESET_X, -(CAMP_FIGHT_Y - CAMP_RESET_Y))) % 360.0
+CAMERA_PIXELS_PER_DEGREE = 12.5  # starting guess: median of macOS navigation calibrations
+FACE_MONSTERS_TOLERANCE_DEG = 15.0
 
 MAX_CONSECUTIVE_REALM_FAILURES = 3
 MAX_REVIVE_RECOVERIES = 3
@@ -1026,6 +1032,9 @@ class JusenDockFarmRun(Runtime):
         last_poll_at = [0.0]
 
         inputs.wait(0.45, restore=False)
+        self._face_monsters(inputs)
+        if self.stopped:
+            return
         self._hold_binding(inputs, skill_binding, 0.11)
         self._wait_and_poll_toasts(inputs, 0.55, stats, last_poll_at=last_poll_at)
 
@@ -1046,6 +1055,41 @@ class JusenDockFarmRun(Runtime):
         # Brief trailing poll window so late-arriving monster drop toasts settle before opening menus.
         if not self.stopped:
             self._wait_and_poll_toasts(inputs, 0.85, stats, last_poll_at=last_poll_at)
+
+    def _face_monsters(self, inputs: ForegroundInput) -> None:
+        """Turn the camera toward the camp monsters using the minimap heading.
+
+        The skill and bow fire along the camera, so only the camera matters.
+        Start from the macOS calibration and refine the pixels-per-degree from
+        the measured rotation, so other mouse sensitivities converge too.
+        """
+        ratio = CAMERA_PIXELS_PER_DEGREE
+        previous = None
+        for _ in range(3):
+            pose = self._locate_camp()
+            if pose is None or pose.heading is None or getattr(pose, "heading_confidence", 0.0) < 0.45:
+                self.log("未读到镜头朝向，按原朝向攻击。")
+                return
+            if previous is not None:
+                before, sent = previous
+                turned = heading_difference(pose.heading, before)
+                if abs(turned) >= 8 and turned * sent > 0:
+                    ratio = sent / turned
+            delta = heading_difference(MONSTER_BEARING_DEG, pose.heading)
+            if abs(delta) <= FACE_MONSTERS_TOLERANCE_DEG:
+                return
+            pixels = round(delta * ratio)
+            self.log(
+                f"镜头朝向 {pose.heading:.0f}°，转向怪物方向 {MONSTER_BEARING_DEG:.0f}°（{delta:+.0f}°）。",
+                detail=True,
+            )
+            if not relative_camera(inputs.controller, pixels, 0):
+                self.log("转动镜头失败，按原朝向攻击。")
+                return
+            previous = (pose.heading, pixels)
+            inputs.wait(0.4, restore=False)
+            if self.stopped:
+                return
 
     def _run_batch_reset(
         self,
