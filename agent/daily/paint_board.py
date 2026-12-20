@@ -117,7 +117,10 @@ class Result:
 
 def result(gray):
     won = bool(find(gray, "won", (500, 185, 290, 90)))
-    if not won and not find(gray, "lost", (496, 255, 290, 98)):
+    # Early purple hits show 「创作失败」; losing after entering 越界开场 shows 「黯然收场」
+    # in the same title ROI with identical remaining-budget and exit/retry layout.
+    if not won and not (find(gray, "lost", (496, 255, 290, 98))
+                        or find(gray, "lost_late", (496, 255, 290, 98))):
         return None
     y = 519 if won else 452
     # Retry can remain visible at zero. Also accept a centered exit.
