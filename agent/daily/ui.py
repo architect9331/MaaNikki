@@ -44,7 +44,10 @@ _RE_UPDATE_RESTART_BODY = re.compile(r"更新完成.*(?:请|請)重[启啟啓]|(
 STABLE_MIN_SECONDS = 2.5 if sys.platform == "darwin" else .6
 # 「网络状况不佳，请稍后再试」 with a single 确认: shows up on scene loads over a slow
 # connection (often when reaching the CN server from abroad); confirming just closes it.
-_RE_NETWORK_NOTICE_BODY = re.compile(r"网[络絡]状况不佳|网[络絡](连接)?异常|请稍后再试")
+# 「网关链接断开,请检查网络并重新尝试」 has the same layout and shows up on the entry page.
+_RE_NETWORK_NOTICE_BODY = re.compile(
+    r"网[络絡]状况不佳|网[络絡](连接)?异常|请稍后再试|网[关關][链鏈连連]接断开|(?:请|請)[检檢]查网[络絡]"
+)
 NETWORK_NOTICE_CHECK_INTERVAL = 1.0
 BLESSING_OVERFLOW_MODAL_ROI = [360, 195, 560, 315]
 _RE_BLESSING_OVERFLOW_TITLE = re.compile(r"祝福[闪閃]光[数數]量溢出")
