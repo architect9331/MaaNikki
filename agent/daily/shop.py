@@ -1,6 +1,8 @@
 """Shared shop entry, diagnostics, and weekly free gift claims."""
 from __future__ import annotations
 
+import re
+
 from .settings import ROOT
 from account_state import AccountState, period_key
 
@@ -211,3 +213,77 @@ class WeeklyShop(ShopWorkflow):
             if image is None:
                 return self.fail("未能读取礼包列表")
         return self.fail("礼包列表查找超过上限")
+
+
+class CollectorLetter(ShopWorkflow):
+    """收藏家之函: claim the annual card's weekly reward when the card is owned."""
+
+    TASK = "collector_letter"
+    ENTRY = "MaaNikki_CollectorLetter"
+    LABEL = "收藏家之函"
+    ITEM = "weekly_reward"
+    READY = "MaaNikki_Shop_CollectorReady"
+    SIDEBAR_ROI = WeeklyShop.SIDEBAR_ROI
+    SIDEBAR_SCROLL_ROI = WeeklyShop.SIDEBAR_SCROLL_ROI
+    PURCHASED_ROI = [460, 535, 280, 85]   # 「已购买」 under the card on the left
+    REMAINING_ROI = [840, 320, 210, 60]   # 「剩余N周」 under 领取奖励
+    CLAIM_ROI = [840, 510, 220, 85]       # 「本周已领」 or the claim button
+
+    def open(self):
+        if self.ui.page_matches(self.READY) and self.ui.wait_page(self.READY):
+            return True
+        return self.open_shop() and self.ui.find(
+            roi=self.SIDEBAR_ROI, node="MaaNikki_Shop_CollectorTab",
+            scroll_roi=self.SIDEBAR_SCROLL_ROI)
+
+    def read(self):
+        image = self.rt.capture()
+        if image is None or not self.rt.hit(self.READY, image=image):
+            return None
+        purchased = bool(self.rt.text(self.PURCHASED_ROI, "已购买", image=image))
+        remaining_text = "".join(self.rt.text(self.REMAINING_ROI, r"剩余\s*\d+\s*周", image=image).split())
+        match = re.search(r"剩余(\d+)周", remaining_text)
+        status = "".join(self.rt.text(self.CLAIM_ROI, ".+", image=image).split())
+        return {"purchased": purchased, "remaining": int(match.group(1)) if match else None,
+                "status": status, "image": image}
+
+    def scan(self):
+        state = None
+        for _ in range(4):
+            state = self.read()
+            if state is not None and (state["status"] or state["purchased"]):
+                break
+            if not self.rt.pause(.4):
+                return False
+        if state is None:
+            return self.fail("未确认收藏家之函页面")
+        remaining = state["remaining"]
+        weeks = f"（剩余 {remaining} 周）" if remaining is not None else ""
+        if not state["purchased"] or remaining == 0:
+            self.confirm(self.ITEM, "not_purchased")
+            self.rt.log(f"{self.LABEL}：未购买或已到期，本周跳过。")
+            return True
+        if "本周已领" in state["status"]:
+            self.confirm(self.ITEM, "already_claimed")
+            self.rt.log(f"{self.LABEL}：本周奖励已领取{weeks}，跳过。")
+            return True
+        button = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": self.CLAIM_ROI, "expected": "^领\\s*取$"},
+                                   image=state["image"])
+        if not button or not button.hit or not button.box or "已领" in state["status"]:
+            # Unknown wording: never press anything we cannot name.
+            return self.fail(f"未识别到领取按钮（读到「{state['status'] or '无'}」）")
+        if not self.rt.image_current(state["image"]) or not self.ui.click_box(list(button.box)):
+            return False
+        if self.ui.page_matches("MaaNikki_RewardLayer") or not self.ui.wait_page(self.READY, seconds=2):
+            self.ui.skip_reward()
+        if not self.ui.wait_page(self.READY):
+            return self.fail("领取后未能返回收藏家之函页面")
+        for _ in range(5):
+            after = self.read()
+            if after is not None and "本周已领" in after["status"]:
+                self.confirm(self.ITEM, "claimed")
+                self.rt.log(f"{self.LABEL}：已领取本周奖励{weeks}。")
+                return True
+            if not self.rt.pause(.4):
+                return False
+        return self.fail("领取后未确认「本周已领」")

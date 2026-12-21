@@ -1,0 +1,14 @@
+{
+  "task": [
+    {
+      "name": "collector_letter",
+      "label": "收藏家之函周奖励",
+      "entry": "MaaNikki_CollectorLetter",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "description": "商城「收藏家之函」：已购买年卡时，领取每周奖励（北京时间每周一 04:00 刷新），并记录剩余周数。未购买或已到期时本周跳过，本周完成后自动跳过，下周恢复。"
+    }
+  ]
+}
