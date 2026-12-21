@@ -185,8 +185,19 @@ class Board:
             return self.insight == expected or (reward.footprints > 0 and self.insight > expected)
         return self.insight >= previous.insight
 
+    def estimate_footprint_thread(self, move: Move, reward: Rewards) -> float:
+        """Conservative (0.5x expected) estimate of thread cleared by footprint cascades."""
+        if reward.footprints <= 0:
+            return 0.0
+        rem_cells = 36 - len(move.cells)
+        if rem_cells <= 0:
+            return 0.0
+        rem_thread = sum(1 for i in range(36) if i not in move.cells and self.icons[i] == "thread")
+        expected = min(rem_thread, (rem_thread / rem_cells) * 6.5) * reward.footprints
+        return 0.5 * expected
+
     def choose(self, *, prefer_thread: bool = False) -> Move:
-        """Secure the clue (or 100-card prophecy refresh) first, then maximize gifts."""
+        """Secure the clue/prophecy refresh first, then maximize gifts (or thread)."""
         if self.moves <= 0:
             raise ValueError("本局解读次数已用尽")
         if "ball" in self.icons:
@@ -195,17 +206,11 @@ class Board:
         if not self.unlocked and not self.progress:
             raise ValueError("缺少好运预言进度")
 
+        # Always pursue the prophecy refresh before unlocking: hitting 40/60/80/100
+        # refills the entire board at ~38% thread weight plus an extra move.
         gap = 0 if self.unlocked else self.progress[1] - self.progress[0]
-        # In thread-farming mode, reaching the prophecy threshold triggers a full
-        # board refill with ~38% thread tiles plus an extra move, so still pursue it
-        # while plausibly reachable; otherwise focus directly on thread tiles.
-        chase_gap = bool(gap)
-        if prefer_thread and gap:
-            max_reach = self.moves * 11 + (18 if self.skills else 0)
-            chase_gap = gap <= max_reach
-
         options = [(m, self.rewards(m)) for m in self.candidates()]
-        if chase_gap:
+        if gap:
             # A footprint resolves only after the refill. Never count it toward
             # a guaranteed finish, even if two footprints are showing.
             finish = [(m, y) for m, y in options if len(m.cells) >= gap]
@@ -226,14 +231,11 @@ class Board:
             if move.skill or self.moves > 1:
                 credit = (.35 * reward.insight_delta + (balance >= COST["row"])
                           + .5 * (balance >= COST["square"]))
-            if prefer_thread:
-                if self.unlocked or not chase_gap:
+            if self.unlocked:
+                if prefer_thread:
                     return (12 * reward.thread + 2.5 * reward.footprints
                             + .5 * (reward.bling / 20 + reward.materials)
                             + .25 * len(move.cells) + credit)
-                return (len(move.cells) + 2 * reward.footprints + credit
-                        + 1.2 * reward.thread + .15 * reward.gifts)
-            if self.unlocked:
                 return 2 * reward.gifts + 2 * reward.footprints + .25 * len(move.cells) + credit
             return len(move.cells) + 2 * reward.footprints + credit + .15 * reward.gifts
 
@@ -242,14 +244,14 @@ class Board:
         if not spells:
             return normal[0]
         # Seven direct cards per read is a planning heuristic, not a guaranteed yield.
-        behind = chase_gap and gap > self.moves * 7
+        behind = gap > self.moves * 7
         if normal[1].footprints >= 2 and self.moves > 1 and not behind:
             return normal[0]
 
         # Clearing below a combo also moves it. Protect the combo from gravity
         # and unpredictable footprint cascades, not just direct intersection.
         cells = normal[0].cells
-        if len(cells) >= 12 and not (chase_gap and self.moves == 1):
+        if len(cells) >= 12 and not (gap and self.moves == 1):
             protected = {j for i in cells for j in range(i, 36, 6)}
             spells = [(m, y) for m, y in spells if not (m.cells & protected) and not y.footprints]
         if spells:

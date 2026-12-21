@@ -40,7 +40,7 @@ ENTRY = "MaaNikki_Divination"
 PARK = (953, 97)
 MAX_ROUNDS = 3
 DEFAULT_THREAD_TARGET = 200
-DEFAULT_THREAD_MAX_ROUNDS = 25
+DEFAULT_THREAD_MAX_ROUNDS = 12
 MAX_CUSTOM_ROUNDS = 50
 MAX_ADJUSTMENTS = 3
 SKILL_LABELS = {"column": "垂星", "row": "月弦", "square": "秘阵"}
@@ -153,6 +153,7 @@ class Divination:
             self.max_rounds = MAX_ROUNDS
         self.clues_exhausted = False
         self.round_thread = 0
+        self.round_thread_est = 0.0
         self.total_thread = 0
         self.thread_capped = False
         self._already_done_at_npc = False
@@ -531,6 +532,7 @@ class Divination:
     def play(self):
         self._enter_board()
         self.round_thread = 0
+        self.round_thread_est = 0.0
         last = move = None
         last_footprints = 0
         for step in range(1, 41):
@@ -565,6 +567,7 @@ class Divination:
                 self.click(CENTERS[move.index])
             reward = board.rewards(move)
             self.round_thread += reward.thread
+            self.round_thread_est += reward.thread + board.estimate_footprint_thread(move, reward)
             phase = "收集馈赠" if board.unlocked else "解读好运牌"
             if board.progress:
                 phase = f"好运预言 {board.progress[0]}/{board.progress[1]}"
@@ -631,19 +634,20 @@ class Divination:
                 count, target = outcome
                 again_pt = exit_pt = target
             self.stage = "核对结算结果"
-            self.total_thread += self.round_thread
+            round_est = max(self.round_thread, int(self.round_thread_est))
+            self.total_thread += round_est
             if count == 0:
                 self.clues_exhausted = True
             clue_note = "今日线索已全部取得" if count == 0 else f"今日还可获得 {count} 条线索"
             if self.mode == "thread":
                 self.log(
-                    f"第 {game} 局结算完成，{clue_note}；本局直接收集纯真丝线约 {self.round_thread}，"
-                    f"今日累计约 {self.total_thread}/{self.target_thread}。"
+                    f"第 {game} 局结算完成，{clue_note}；本局估算纯真丝线约 {round_est}"
+                    f"（直接 {self.round_thread}），今日累计约 {self.total_thread}/{self.target_thread}。"
                 )
             else:
                 self.log(
                     f"第 {game}/{self.max_rounds} 局结算完成，{clue_note}；"
-                    f"本局直接收集纯真丝线约 {self.round_thread}。"
+                    f"本局估算纯真丝线约 {round_est}（直接 {self.round_thread}）。"
                 )
 
             stop_reason = None
