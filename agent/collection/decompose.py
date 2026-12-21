@@ -475,3 +475,282 @@ class DuplicateDecomposer(LowRarityDecomposer):
                                      source=READY, attempts=3):
             raise IncompleteObservation("分解结束未能返回祝福闪光列表")
         return selected["count"] > 0
+
+
+def surplus_targets(owner):
+    """Unlocked, unmaxed five-star copies whose part already has every colour.
+
+    These are exactly the copies queued_rolls() leaves out, so selecting them
+    never touches an embryo that may still be upgraded for a missing colour.
+    """
+    owned = owner.owned_colors()
+    unfinished = owner.organization.get("unfinished")
+    wanted = {}
+    for slot, rows in owner.organization["slots"].items():
+        for row in rows:
+            if (row["rarity"] != 5 or row["maximum"] or row["locked"] or not row.get("mutable", True)
+                    or unfinished is not None and row.get("id") == unfinished
+                    or not row.get("collectible") or row["name"] not in owner.definitions
+                    or not owner.part_complete(row["name"], slot, owned=owned)):
+                continue
+            key = (row["name"], slot, row["color"], row["level"])
+            wanted[key] = wanted.get(key, 0) + int(row.get("count", 1))
+    return wanted
+
+
+class SurplusDecomposer(LowRarityDecomposer):
+    """Pick only surplus copies on the decomposition grid, one click per copy.
+
+    Used while embryos still await upgrades, when the five-star auto-fill
+    would also take those embryos. Each copy is identified by its hover
+    tooltip before it is clicked, and every click must add exactly one copy
+    to the material count; anything else stops before submission.
+    """
+
+    BATCH = 100
+
+    def __init__(self, owner, *, dry_run=False):
+        super().__init__(owner)
+        from .scanner import InventoryScanner
+        folder = owner.folder / "surplus_decompose"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.page = InventoryScanner(self.rt, owner.catalog, folder)
+        self.dry_run = bool(dry_run)
+
+    def _count(self):
+        state, _ = self.read()
+        return state
+
+    def _layout_of(self, frame):
+        """Card positions only: sparkle animations change pixels, never positions."""
+        from .scanner import LEVEL
+        levels = self.page.ocr(self.page.grid, frame, LEVEL)
+        return levels, self.page.cards(frame, levels)
+
+    @staticmethod
+    def _same_layout(first, second):
+        return bool(first) and len(first) == len(second) and all(
+            abs(a[0] - b[0]) <= 3 and abs(a[1] - b[1]) <= 3 for a, b in zip(first, second))
+
+    def _top(self):
+        page = self.page
+        frame = self.rt.capture()
+        if frame is None:
+            return None
+        _, boxes = self._layout_of(frame)
+        for _ in range(40):
+            if not page.scroll_list(1800):
+                return None
+            current = self.rt.capture()
+            if current is None:
+                return None
+            _, now = self._layout_of(current)
+            # At the top a further upward scroll leaves every card where it was,
+            # and the first row sits against the grid's upper edge.
+            if self._same_layout(boxes, now) and min(box[1] for box in now) <= page.grid[1] + 12:
+                return current
+            boxes = now
+        return None
+
+    def _advance(self, frame, generation):
+        page = self.page
+        _, before = self._layout_of(frame)
+        after, delta = page.advance(frame, generation)
+        if after is not None:
+            return after, delta
+        current = self.rt.capture()
+        if current is None:
+            return None, None
+        _, now = self._layout_of(current)
+        # The last page: the wheel no longer moves any card.
+        if self._same_layout(before, now):
+            return current, 0
+        return None, None
+
+    def _select_batch(self, wanted):
+        """Walk the grid from the top, clicking wanted copies until the batch is full."""
+        from .scanner import LEVEL
+        page = self.page
+        frame = self._top()
+        if frame is None:
+            raise IncompleteObservation("未确认分解列表顶部")
+        generation = page.current_generation()
+        start = self._count()
+        if start["count"]:
+            raise RuntimeError("逐件挑选前分解材料未清空")
+        chosen, position, seen, picks = 0, 0, [], []
+        for page_index in range(200):
+            if self.rt.stopped:
+                raise RuntimeError("用户停止")
+            if not page.ready(frame):
+                raise IncompleteObservation("分解页特征丢失")
+            page._page_frame, page._tooltip_roi = frame, None
+            levels = page.ocr(page.grid, frame, LEVEL)
+            boxes = page.cards(frame, levels)
+            new_boxes = [box for box in boxes if not any(
+                abs(box[0] - px) < 12 and abs(box[1] + position - py) < 12 for px, py in seen)]
+            card_levels = [page.level(box, levels) for box in new_boxes]
+            matches = page.matcher.match_batch(frame, new_boxes, levels=card_levels)
+            page.check_generation(generation)
+            for box, match, level in zip(new_boxes, matches, card_levels):
+                seen.append((box[0], box[1] + position))
+                candidate = (match or {}).get("candidate") or {}
+                guess = (candidate.get("name"), candidate.get("slot"), candidate.get("color"), level)
+                # The icon guess only decides which copies earn a tooltip read;
+                # the tooltip alone decides what is clicked.
+                if not any(wanted.get(key) for key in wanted if key[:2] == guess[:2]):
+                    continue
+                facts, _ = page.confirm_copy(frame, box, match, level, generation, len(seen))
+                page.check_generation(generation)
+                if facts is None:
+                    continue
+                key = (facts["name"], facts["slot"], facts["color"], facts["level"])
+                if not wanted.get(key):
+                    continue
+                if not self.rt.action("Click", target=list(box)):
+                    raise RuntimeError("点选分解材料中断")
+                if not self._park_hover() or not self.rt.pause(.25):
+                    raise RuntimeError("点选分解材料中断")
+                after = self._count()
+                if after["count"] == start["count"] + chosen:
+                    # Not selectable (for example locked in the game): skip it.
+                    self.rt.log(f"「{key[0]}·{key[1]}」点选后未加入分解，已跳过。", detail=True)
+                    frame = self.rt.capture()
+                    page._page_frame, page._tooltip_roi = frame, None
+                    continue
+                if after["count"] != start["count"] + chosen + 1:
+                    raise RuntimeError("点选后分解材料数量与预期不符，已停止且不提交")
+                chosen += 1
+                wanted[key] -= 1
+                picks.append(list(key))
+                frame = self.rt.capture()
+                page._page_frame, page._tooltip_roi = frame, None
+                if chosen >= self.BATCH or not any(wanted.values()):
+                    return chosen, picks
+            frame, delta = self._advance(frame, generation)
+            if frame is None:
+                raise IncompleteObservation("分解列表翻页位置未确认")
+            if delta == 0:
+                break
+            position += delta
+        return chosen, picks
+
+    def _forget(self, picks):
+        """Remove decomposed copies from the saved stacks so later runs stay accurate."""
+        rows_by_slot = self.o.organization["slots"]
+        for name, slot, color, level in picks:
+            rows = rows_by_slot.get(slot, [])
+            row = next((row for row in rows if row["name"] == name and row["color"] == color
+                        and row["level"] == level and row["rarity"] == 5 and not row["locked"]
+                        and not row["maximum"]), None)
+            if row is None:
+                continue
+            row["count"] = int(row.get("count", 1)) - 1
+            if row["count"] <= 0:
+                index = rows.index(row)
+                rows.pop(index)
+                for later in rows[index:]:
+                    later["ordinal"] = max(0, later["ordinal"] - 1)
+        self.o.view.slot = None
+        self.o.verified.clear()
+
+    def run(self):
+        o = self.o
+        summary = o.report["surplus_decomposition"] = {
+            "complete": False, "copies": 0, "particles": 0, "batches": 0, "dry_run": self.dry_run}
+        wanted = surplus_targets(o)
+        total = sum(wanted.values())
+        summary["planned"] = total
+        if not total:
+            summary["complete"] = True
+            self.rt.log("没有已收齐部位的多余五星闪光可分解。")
+            return False
+        o.ensure_known_materials()
+        o.report["phase"] = "decompose_surplus"
+        self.rt.log(f"有待升级胚子，改为逐件挑选：共 {total} 件已收齐部位的多余五星闪光。")
+        try:
+            submit_budget = FocusRetryBudget(self.rt, max_stalled=3)
+            while any(wanted.values()):
+                submit_budget.begin()
+                before_pick = dict(wanted)
+                budget = FocusRetryBudget(self.rt, max_stalled=3)
+                while True:
+                    budget.begin()
+                    remaining = dict(wanted)
+                    try:
+                        # Opening the page clears any half-made selection first.
+                        state = self._ensure_open_and_filter(FIVE_STAR_FILTER)
+                        chosen, picks = self._select_batch(remaining)
+                        break
+                    except (RescanSlot, ForegroundChanged):
+                        if self.rt.stopped or not budget.advance():
+                            raise
+                        self.rt.log("挑选途中游戏离开前台，切回后清空已选材料并从头重新挑选。")
+                wanted = remaining
+                if not chosen:
+                    break
+                selected, frame = self.read()
+                if selected["count"] != chosen or any(selected[key] != state[key] for key in ("capacity", "particles")):
+                    raise RuntimeError("提交前分解材料数量、容量或粒子与挑选记录不一致")
+                if selected["gain"] is None or selected["gain"] <= 0:
+                    raise RuntimeError("预计分解粒子数量无法确认")
+                if self.dry_run:
+                    summary.update(copies=chosen, picks=picks)
+                    self.rt.log(f"只选不分解：已选中 {chosen} 件，预计获得 {selected['gain']} 闪光粒子，请在游戏里核对。")
+                    summary["complete"] = True
+                    return False
+                submit_focus_gen = self._last_read_focus_gen
+                operation = o.begin_change("decompose", None, {"source": "surplus_pick", "picks": picks}, frame,
+                                           rarity_max=5, **selected)
+                try:
+                    o.check_generation(self.generation)
+                    self.rt.check_focus()
+                    if submit_focus_gen is None or self.rt._focus_generation != submit_focus_gen:
+                        raise ForegroundChanged("提交分解前焦点变化，重新核对")
+                except (RescanSlot, ForegroundChanged):
+                    o.reconcile_change("cancelled_before_input")
+                    if not submit_budget.advance():
+                        raise
+                    self.rt.log("提交分解前游戏离开前台，已撤回本批，切回后重新挑选。")
+                    wanted = before_pick
+                    continue
+                o.submit_change(operation)
+                try:
+                    self.click("submit", focus_generation=submit_focus_gen, require_same_focus=False)  # Never retry a destructive submission.
+                except (RescanSlot, ForegroundChanged):
+                    o.reconcile_change("cancelled_before_input")
+                    if not submit_budget.advance():
+                        raise
+                    self.rt.log("点击分解前游戏离开前台，已撤回本批，切回后重新挑选。")
+                    wanted = before_pick
+                    continue
+                after, frame = self.await_result(selected, five_star=True)
+                o.confirm_change(operation, capacity_after=after["capacity"], particles_after=after["particles"],
+                                 after=o.image(f"surplus_{summary['batches'] + 1:02d}.jpg", frame))
+                self._forget(picks)
+                limit = (o.organization.get("capacity") or [0, 1000])[1]
+                o.organization.update(capacity=[after["capacity"], limit], particles=after["particles"])
+                summary["batches"] += 1
+                summary["copies"] += chosen
+                summary["particles"] += selected["gain"]
+                submit_budget.stalled = 0
+                o.checkpoint()
+                self.rt.log(f"逐件分解第 {summary['batches']} 批：{chosen} 件，获得 {selected['gain']} 闪光粒子。")
+            summary["complete"] = True
+            summary["missed"] = sum(wanted.values())
+            if summary["missed"]:
+                self.rt.log(f"分解列表里有 {summary['missed']} 件计划中的多余闪光没有找到，下次整理后会重新计算。")
+            self.rt.log(f"多余五星闪光分解完成：共 {summary['copies']} 件，获得 {summary['particles']} 闪光粒子。")
+        finally:
+            if summary["copies"] > 0 and not self.dry_run:
+                try_record_adventure_entry(
+                    ROOT, self.rt, category="blessing", task="decompose",
+                    title="已收齐部位的五星闪光分解", detail=f"分解 {summary['copies']} 件",
+                    runs=summary["copies"],
+                    items={"闪光粒子": summary["particles"]} if summary["particles"] > 0 else {},
+                    status="completed" if summary["complete"] else "partial")
+        self.rt.check_focus()
+        if not self.rt.ui.enter_page(lambda: self.rt.key(27, 0), "MaaNikki_Blessing_InventoryReady",
+                                     source=READY, attempts=3):
+            raise IncompleteObservation("分解结束未能返回祝福闪光列表")
+        return summary["copies"] > 0

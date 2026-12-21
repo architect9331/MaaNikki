@@ -11,10 +11,10 @@ from daily.runtime import Executors, parameters
 from client_config import logs_dir
 from daily.settings import ROOT
 from collection.pursuit import FiveStarPursuit
-from collection.decompose import DuplicateDecomposer, LowRarityDecomposer
+from collection.decompose import DuplicateDecomposer, LowRarityDecomposer, SurplusDecomposer
 from collection.inventory_workflow import FiveStarInventory
 from collection.organize import organize_inventory
-from collection.scanner import RescanSlot
+from collection.scanner import IncompleteObservation, RescanSlot
 from collection.statistics import is_enabled as stats_enabled, upload
 from collection.storage import InventoryStore
 from collection.blessing import SLOTS
@@ -355,7 +355,18 @@ class BlessingMaintainAction(CustomAction):
             )
             pursuit.prepare(f"manual_{mode}")
 
-            if pursuit.organization.get("decomposition_pending") or any(
+            # Read drops gained since the last pass before deciding from the saved queue.
+            # An upgrade with embryos already queued reads them in process_inventory.
+            if mode == "decompose" or (mode == "upgrade" and not pursuit.queued_rolls()):
+                if not pursuit.open():
+                    raise IncompleteObservation("未能打开祝福闪光列表")
+                pursuit.discover_prefixes()
+                pursuit.ensure_known_materials()
+
+            # The manual clean-up always tries the 4★ auto-fill: drops since the last
+            # full read may be missing from the saved queue, and the auto-fill never
+            # takes locked copies, so an empty batch simply ends the step.
+            if mode == "decompose" or pursuit.organization.get("decomposition_pending") or any(
                 row["rarity"] <= 4 and row["level"] == 0 and not row["locked"] and row["mutable"]
                 for rows in pursuit.organization.get("slots", {}).values()
                 for row in rows
@@ -395,6 +406,22 @@ class BlessingMaintainAction(CustomAction):
                         if copies < 100:
                             break
                     msg = "已完成低星素材与多余五星闪光清理"
+                elif (
+                    pursuit.pending is None
+                    and not (pursuit.organization.get("recovery") or {}).get("slots")
+                ):
+                    # Embryos still await upgrades, so the auto-fill would take them too.
+                    # Pick only copies of parts whose colours are all collected. An
+                    # unfinished upgrade target is an embryo, so it is never picked.
+                    rt.log(f"尚有 {pursuit.queued_rolls()} 个未升级五星胚子等待升级，胚子保留不分解。")
+                    SurplusDecomposer(pursuit, dry_run=options.get("dry_run") is True).run()
+                    report = pursuit.report.get("surplus_decomposition") or {}
+                    if report.get("dry_run"):
+                        msg = f"已完成四星及以下清理；只选不分解，已选中 {report.get('copies', 0)} 件多余五星闪光"
+                    elif not report.get("copies"):
+                        msg = "已完成四星及以下清理，没有需要逐件分解的多余五星闪光，待升级胚子已保留"
+                    else:
+                        msg = f"已完成四星及以下清理，并逐件分解 {report.get('copies', 0)} 件多余五星闪光，待升级胚子已保留"
                 else:
                     rt.log(
                         f"已完成四星及以下清理；尚有 {pursuit.queued_rolls()} 个未升级五星胚子等待升级，已保留未分解。"
@@ -402,6 +429,9 @@ class BlessingMaintainAction(CustomAction):
                     msg = "已完成四星及以下清理，待升级五星胚子已保留"
                 ok = pursuit.finish(msg)
 
+            # A selection-only test run leaves the picked copies on screen for review.
+            if mode == "decompose" and options.get("dry_run") is True:
+                return bool(ok)
             if not rt.stopped:
                 rt.main()
             _, finished = rt.finish(argv.node_name)
