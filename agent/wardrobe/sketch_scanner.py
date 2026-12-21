@@ -59,6 +59,14 @@ SUIT_BADGE_THRESHOLD = 0.65
 ITEM_BADGE_THRESHOLD = 0.68
 CRAFTED_CHECK_THRESHOLD = 0.72
 
+# 前往制作 page of one suit (opened from the 奇迹/传说 detail view).
+CRAFT_ENTRY_ROI = [800, 520, 480, 200]       # 「前往制作」 button on the detail view
+CRAFT_READY_ROI = [480, 85, 260, 60]         # 「请选择部件」 header
+CRAFT_NAME_ROI = [70, 485, 330, 65]          # suit name under the card
+CRAFT_STATUS_ROI = [980, 595, 295, 95]       # 「已达到制作上限」 or the 制作 button
+CRAFT_NEXT_SUIT = [430, 353]                 # right arrow beside the card (奇迹 suits only)
+CRAFT_LIMIT_TEXT = "已达到制作上限"
+
 GRID_TABS: tuple[tuple[str, str], ...] = (
     ("suit", "传说套装"),
     ("suit", "能力套装"),
@@ -399,6 +407,7 @@ class SketchScanner:
             "game_partial_suit_count": 0,
             "game_evo_full_suit_count": 0,
             "game_evo_partial_suit_count": 0,
+            "evo_crafted_suit_count": 0,
             "extra_craftable_count": 0,
             "scanned_count": 0,
             "unmatched_count": 0,
@@ -550,6 +559,71 @@ class SketchScanner:
                 if nxt is None:
                     break
                 frame = nxt
+
+    def _open_craft_page(self) -> bool:
+        """From a suit detail view, press 前往制作 and wait for the parts header."""
+        res = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": CRAFT_ENTRY_ROI, "expected": "前往制作"})
+        xywh = _rect_xywh(getattr(res, "box", None)) if res and res.hit else None
+        if xywh is None:
+            return False
+        bx, by, bw, bh = xywh
+        if not self.rt.action("Click", target=[int(bx + bw / 2), int(by + bh / 2)]):
+            return False
+        for _ in range(8):
+            if not self.rt.pause(0.35):
+                return False
+            ready = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": CRAFT_READY_ROI, "expected": "请选择部件"})
+            if ready and ready.hit:
+                return True
+        return False
+
+    def _read_craft_page(self) -> tuple[str | None, bool | None]:
+        """Return (suit key, whether the crafting limit is reached) for the open craft page."""
+        frame = self.rt.capture()
+        if frame is None:
+            return None, None
+        name = "".join(str(getattr(r, "text", "") or "") for r in _ocr_all(self.rt, CRAFT_NAME_ROI, frame))
+        matched_key, _ = _lookup_name(_norm(name), self.by_suit)
+        status = "".join(str(getattr(r, "text", "") or "") for r in _ocr_all(self.rt, CRAFT_STATUS_ROI, frame))
+        status = _norm(status)
+        if CRAFT_LIMIT_TEXT in status:
+            return matched_key, True
+        if "制作" in status:
+            return matched_key, False
+        return matched_key, None
+
+    def _note_evo_copy(self, key: str | None, at_limit: bool | None) -> None:
+        # Both copies crafted: the evolution copy is ready even if the suit is not
+        # evolved yet (another evolution material may still be missing). A suit
+        # whose final stage is owned needs nothing, so a gifted part cannot mislead.
+        if not key or not at_limit:
+            return
+        if key in self.evolvable_suits and key not in self.final_evo_owned_suits:
+            self.evo_crafted_suit_ids.add(self.suit_id_by_key.get(key) or key)
+
+    def _check_evo_copies(self) -> None:
+        """Read 前往制作 for 奇迹 suits (cycling with the arrow) and the 传说 suit."""
+        if self._open_craft_page():
+            first = None
+            for _ in range(60):
+                if self.rt.stopped:
+                    return
+                key, at_limit = self._read_craft_page()
+                if key is not None and key == first:
+                    break
+                if first is None:
+                    first = key
+                self._note_evo_copy(key, at_limit)
+                if not self.rt.action("Click", target=CRAFT_NEXT_SUIT) or not self.rt.pause(0.6):
+                    return
+            self.rt.key(27, 0)
+            self.rt.pause(0.6)
+        if self.rt.stopped or not self._click_tab("传说套装"):
+            return
+        if self._open_craft_page():
+            self._note_evo_copy(*self._read_craft_page())
+            self.rt.key(27, 0)
+            self.rt.pause(0.6)
 
     def _classify_suit_badge(self, frame: np.ndarray, col: int, name_y: int) -> str:
         bx0 = int(round(SUIT_BADGE_X0 + col * SUIT_COL_PITCH)) - 4
@@ -822,6 +896,7 @@ class SketchScanner:
             game_partial_suit_count=len(self.game_partial_suit_ids),
             game_evo_full_suit_count=len(self.game_evo_full_suit_ids),
             game_evo_partial_suit_count=len(self.game_evo_partial_suit_ids),
+            evo_crafted_suit_count=len(self.evo_crafted_suit_ids),
             extra_craftable_count=len(extra_list),
             scanned_count=len(self.scanned_labels),
             unmatched_count=len(self.unmatched_labels),
@@ -841,6 +916,9 @@ class SketchScanner:
                 return False
             self.rt.log("设计图扫描：正在读取奇迹套装…", live=True)
             self._scan_miracle_tab()
+            if not self.rt.stopped:
+                self.rt.log("设计图扫描：正在核对奇迹、传说套装的进化用第二份…", live=True)
+                self._check_evo_copies()
             with tall_window(self.rt) as is_tall:
                 self.summary["tall_mode"] = bool(is_tall)
                 if is_tall:
