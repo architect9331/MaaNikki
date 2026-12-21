@@ -355,7 +355,10 @@ class BlessingMaintainAction(CustomAction):
             )
             pursuit.prepare(f"manual_{mode}")
 
-            if pursuit.organization.get("decomposition_pending") or any(
+            # The manual clean-up always tries the 4★ auto-fill: drops since the last
+            # full read may be missing from the saved queue, and the auto-fill never
+            # takes locked copies, so an empty batch simply ends the step.
+            if mode == "decompose" or pursuit.organization.get("decomposition_pending") or any(
                 row["rarity"] <= 4 and row["level"] == 0 and not row["locked"] and row["mutable"]
                 for rows in pursuit.organization.get("slots", {}).values()
                 for row in rows
