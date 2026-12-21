@@ -15,12 +15,14 @@ GAME_TIMEZONE = timezone(timedelta(hours=8))
 PERIOD_TASKS = {
     "weekly_free_gifts": ("虹迹赠礼", "芳馨赠礼", "星实置业之礼"),
     "weekly_home_shop": ("能量结晶", "闪亮泡泡"),
+    "collector_letter": ("weekly_reward",),
     "monthly_crystal_exchange": ("启示水晶", "共鸣水晶"),
     "crown": ("challenge",),
 }
 OUTCOMES = {
     "weekly_free_gifts": {"claimed", "sold_out"},
     "weekly_home_shop": {"purchased", "sold_out"},
+    "collector_letter": {"claimed", "already_claimed", "not_purchased"},
     "monthly_crystal_exchange": {"exchanged", "already_exchanged", "sold_out"},
     "crown": {"completed"},
 }
@@ -44,7 +46,7 @@ def game_day(now=None):
 
 def period_key(task, now=None):
     day = game_day(now)
-    if task in ("weekly_free_gifts", "weekly_home_shop", "paint_coins"):
+    if task in ("weekly_free_gifts", "weekly_home_shop", "collector_letter", "paint_coins"):
         return (day - timedelta(days=day.weekday())).isoformat()
     if task == "crown":
         return f"{day:%Y-%m}-{'01' if day.day < 16 else '16'}"

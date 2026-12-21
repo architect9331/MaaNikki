@@ -69,12 +69,14 @@ def plan_mode(plan) -> str:
 
 
 def normalize_renewal_scope(scope) -> str:
-    if scope in ("five_star", "five_plus_four_suits", "four_plus", "all"):
+    if scope in ("complete_suits", "five_star", "five_plus_four_suits", "four_plus", "all"):
         return str(scope)
     return "all"
 
 
-def matches_renewal_scope(quality: int, in_suit: bool, scope: str) -> bool:
+def matches_renewal_scope(quality: int, in_suit: bool, scope: str, in_complete_suit: bool = False) -> bool:
+    if scope == "complete_suits":
+        return quality >= 4 and in_suit and in_complete_suit
     if scope == "five_star":
         return quality >= 5
     if scope == "five_plus_four_suits":
@@ -293,6 +295,14 @@ def renewal_groups(role: dict, scoring: dict) -> list[dict]:
             group["score_id"] = group["score_id"] or str(entry["score_id"])
             group["reward"] = group["reward"] or bool(entry.get("glow_reward"))
     suit_item_ids = {str(iid) for suit in (scoring.get("suits") or []) for iid in (suit.get("items") or [])}
+    # Same rule as the client's 已集齐套装: every wearable part (type < 200) of the suit is owned.
+    owned = owned_score_ids(role, scoring)
+    complete_suit_item_ids: set[str] = set()
+    for suit in scoring.get("suits") or []:
+        parts = [str(iid) for iid in (suit.get("items") or [])
+                 if str(iid) in items and int(items[str(iid)].get("type", 0)) < 200]
+        if parts and all(pid in owned for pid in parts):
+            complete_suit_item_ids.update(parts)
     material_names = scoring.get("material_names") or {}
     result = []
     for group in groups.values():
@@ -308,6 +318,7 @@ def renewal_groups(role: dict, scoring: dict) -> list[dict]:
             "score_id": group["score_id"],
             "quality": int(item.get("quality", 0)),
             "in_suit": group["score_id"] in suit_item_ids,
+            "suit_complete": group["score_id"] in complete_suit_item_ids,
             "curve": curve,
             "level": level,
             "renewable": renewable,
@@ -349,7 +360,7 @@ def compute_renewal_requirement_tiers(
         else:
             if (
                 not (mode == "power" and group["score_id"] in dominated)
-                and matches_renewal_scope(group["quality"], group["in_suit"], scope)
+                and matches_renewal_scope(group["quality"], group["in_suit"], scope, group["suit_complete"])
                 and (all_regions or group.get("region") in enabled_regions)
             ):
                 base_target = top

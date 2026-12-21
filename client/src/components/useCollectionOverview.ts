@@ -89,7 +89,7 @@ export function useCollectionOverview(): Record<'closet' | 'crafting' | 'renewal
         : groups.filter(
             (group) =>
               !(renewalMode === 'power' && dominated?.has(group.scoreId)) &&
-              matchesRenewalScope(group.quality, Boolean(group.suitName), renewalScope) &&
+              matchesRenewalScope(group.quality, Boolean(group.suitName), renewalScope, group.suitComplete) &&
               (allRegions || (group.region !== null && enabledRegions.has(group.region))),
           );
     return {

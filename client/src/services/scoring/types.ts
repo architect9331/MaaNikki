@@ -147,7 +147,7 @@ export interface GlowPlanState {
   updated_at?: string;
 }
 export type PlanMode = 'all' | 'power' | 'selected';
-export type RenewalScope = 'five_star' | 'five_plus_four_suits' | 'four_plus' | 'all';
+export type RenewalScope = 'complete_suits' | 'five_star' | 'five_plus_four_suits' | 'four_plus' | 'all';
 export interface CraftingPlanState {
   mode: PlanMode;
   sketch_ids: string[];

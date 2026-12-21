@@ -152,6 +152,7 @@ export interface AccountView {
 const requiredItems: Record<string, string[]> = {
   weekly_free_gifts: ['虹迹赠礼', '芳馨赠礼', '星实置业之礼'],
   weekly_home_shop: ['能量结晶', '闪亮泡泡'],
+  collector_letter: ['weekly_reward'],
   monthly_crystal_exchange: ['启示水晶', '共鸣水晶'],
   crown: ['challenge'],
 };
@@ -160,7 +161,7 @@ export function gameDay(now = Date.now()): Date {
 }
 export function periodKey(task: string, now = Date.now()): string {
   const day = gameDay(now);
-  if (task === 'weekly_free_gifts' || task === 'weekly_home_shop') {
+  if (task === 'weekly_free_gifts' || task === 'weekly_home_shop' || task === 'collector_letter') {
     day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
     return day.toISOString().slice(0, 10);
   }
@@ -210,6 +211,7 @@ export function periodCompleted(
   const outcomes: Record<string, string[]> = {
     weekly_free_gifts: ['claimed', 'sold_out'],
     weekly_home_shop: ['purchased', 'sold_out'],
+    collector_letter: ['claimed', 'already_claimed', 'not_purchased'],
     monthly_crystal_exchange: ['exchanged', 'already_exchanged', 'sold_out'],
   };
   return Boolean(required && record?.period === periodKey(task) && required.every((key) =>
@@ -220,7 +222,7 @@ export function periodTaskLabel(task: string, completed: boolean, selected: bool
   if (!requiredItems[task]) return null;
   const period = task === 'crown'
     ? '本期'
-    : (task === 'weekly_free_gifts' || task === 'weekly_home_shop')
+    : (task === 'weekly_free_gifts' || task === 'weekly_home_shop' || task === 'collector_letter')
       ? '本周'
       : '本月';
   return completed ? `${period}已完成` : selected ? `${period}将运行` : `${period}未勾选`;

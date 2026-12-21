@@ -84,6 +84,8 @@ TASK_KEY_ALIASES = {
     "MonthlyCrystalExchange": "MCE",
     "weekly_free_gifts": "WFG",
     "WeeklyFreeGifts": "WFG",
+    "collector_letter": "CLW",
+    "CollectorLetter": "CLW",
     "realm_challenge": "RC",
     "RealmChallenge": "RC",
     "subtask_test": "ST",

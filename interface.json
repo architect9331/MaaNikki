@@ -118,6 +118,7 @@
     "tasks/Divination.json",
     "tasks/RedeemCodes.json",
     "tasks/WeeklyFreeGifts.json",
+    "tasks/CollectorLetter.json",
     "tasks/MonthlyCrystalExchange.json",
     "tasks/Crown.json",
     "tasks/Exploration.json",

@@ -920,7 +920,7 @@ export function computeRenewalForecast(
         if (wanted !== undefined) baseTarget = Math.min(wanted, top);
       } else if (
         !(mode === 'power' && dominated?.has(group.scoreId)) &&
-        matchesRenewalScope(group.quality, Boolean(group.suitName), renewalScope) &&
+        matchesRenewalScope(group.quality, Boolean(group.suitName), renewalScope, group.suitComplete) &&
         (allRegionsOn || (group.region !== null && enabledRegions.has(group.region)))
       ) {
         baseTarget = top;

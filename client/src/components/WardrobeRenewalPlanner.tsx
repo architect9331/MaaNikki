@@ -106,7 +106,7 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
     }
     if (mode === 'power' && dominatedMap.has(group.scoreId)) return undefined;
     if (!allRegionsOn && (!group.region || !enabledRegions.has(group.region))) return undefined;
-    return matchesRenewalScope(group.quality, Boolean(group.suitName), scopeValue) ? top : undefined;
+    return matchesRenewalScope(group.quality, Boolean(group.suitName), scopeValue, group.suitComplete) ? top : undefined;
   };
   const prioTargetFor = (group: RenewalGroup): number | undefined => {
     const wanted = priorityTargets[group.id];
@@ -147,7 +147,7 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
       for (const group of groups) {
         if (group.region !== reg) continue;
         if (mode === 'power' && dominatedMap.has(group.scoreId)) continue;
-        if (!matchesRenewalScope(group.quality, Boolean(group.suitName), renewalScope)) continue;
+        if (!matchesRenewalScope(group.quality, Boolean(group.suitName), renewalScope, group.suitComplete)) continue;
         if (effective(group) < topLevel(group)) n++;
       }
       counts[reg] = n > 0 ? `${n} 件` : '已齐';
@@ -170,6 +170,7 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
     };
 
     const previews: Record<RenewalScope, { count: number; energy: number; days: number }> = {
+      complete_suits: { count: 0, energy: 0, days: 0 },
       five_star: { count: 0, energy: 0, days: 0 },
       five_plus_four_suits: { count: 0, energy: 0, days: 0 },
       four_plus: { count: 0, energy: 0, days: 0 },
@@ -183,7 +184,7 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
         for (const group of groups) {
           if (mode === 'power' && dominatedMap.has(group.scoreId)) continue;
           if (!allRegionsOn && (!group.region || !enabledRegions.has(group.region))) continue;
-          if (!matchesRenewalScope(group.quality, Boolean(group.suitName), opt.id)) continue;
+          if (!matchesRenewalScope(group.quality, Boolean(group.suitName), opt.id, group.suitComplete)) continue;
           const target = topLevel(group);
           if (effective(group) < target) {
             count++;
@@ -323,7 +324,7 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
   const q = search.trim();
   const effectiveStatus = mode !== 'power' && status === 'dominated' ? 'todo' : status;
   const outsidePriorityCount = priorityPending.filter(({ outsideBase }) => outsideBase).length;
-  const scopeMeta = RENEWAL_SCOPE_OPTIONS.find((item) => item.id === renewalScope) ?? RENEWAL_SCOPE_OPTIONS[3];
+  const scopeMeta = RENEWAL_SCOPE_OPTIONS.find((item) => item.id === renewalScope) ?? RENEWAL_SCOPE_OPTIONS[RENEWAL_SCOPE_OPTIONS.length - 1];
   const shown = groups
     .filter((group) => {
       const level = effective(group);
@@ -472,7 +473,7 @@ export function WardrobeRenewalPlanner({ refreshToken, onOpenCloset }: { refresh
             ? {
                 label: '阶段范围',
                 content: (
-                  <div className="grid w-full grid-cols-2 gap-1.5 sm:grid-cols-4" role="radiogroup" aria-label="焕新阶段范围">
+                  <div className="grid w-full grid-cols-2 gap-1.5 sm:grid-cols-5" role="radiogroup" aria-label="焕新阶段范围">
                     {RENEWAL_SCOPE_OPTIONS.map((opt) => {
                       const preview = stagePreviews[opt.id];
                       const active = renewalScope === opt.id;
