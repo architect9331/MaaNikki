@@ -1,7 +1,7 @@
 {
   "name": "maanikki-client",
   "private": true,
-  "version": "2.7.1-maanikki.71",
+  "version": "2.7.1-maanikki.72",
   "type": "module",
   "scripts": {
     "dev": "vite",
