@@ -62,7 +62,12 @@ def nearby_pose(locator, image, point, radius):
     except NavigationError:
         return None
     # Only movement needs a heading. A visible prompt can be used without it.
-    if (pose.position_reliable and pose.score >= .72
+    # Respect the map's calibrated position_score_floor (e.g. 0.68 in 地下·锈舌巷,
+    # 0.69 in 露珀之家) rather than clamping it up to 0.72.
+    spec = getattr(locator, "spec", None)
+    floor = getattr(spec, "position_score_floor", None)
+    min_score = .72 if floor is None else floor
+    if (pose.position_reliable and pose.score >= min_score
             and math.hypot(pose.x-point.x, pose.y-point.y) <= radius):
         return pose
     return None

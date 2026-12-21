@@ -127,7 +127,10 @@ def result(gray):
     leave = find(gray, "leave", (476, y-31, 207, 62), .66)
     retry = find(gray, "retry", (679, y-31, 135, 62), .66)
     # The text group is centered. Its origin changes with the number of digits.
-    label = find(gray, "remaining", (500, 529 if won else 382, 310, 49))
+    # Semi-transparent white text over bright scene props can dip slightly below
+    # the default 0.76 template score; the title, leave button, coin icon, and
+    # subsequent OCR still gate this screen tightly.
+    label = find(gray, "remaining", (500, 529 if won else 382, 310, 49), .68)
     if not label or not leave:
         return None
     x, y = label
@@ -142,14 +145,44 @@ def round_end(gray):
     return BudgetPrompt(button) if button else result(gray)
 
 
+def _tight_number_roi(image, roi):
+    """Trim trailing dark background right of short white numbers (e.g. '0').
+
+    With only_rec=True and 320px width padding, ~40px of patterned tablecloth to
+    the right of a single digit '0' can be decoded as spurious trailing letters.
+    """
+    x, y, w, h = roi
+    if image is None or w <= 14 or h <= 4:
+        return roi
+    crop = cv2.cvtColor(image[y:y+h, x:x+w], cv2.COLOR_BGR2GRAY)
+    band = crop[2:h-2, :]
+    xs = np.flatnonzero((band >= 175).any(axis=0))
+    if xs.size == 0:
+        return roi
+    end = int(xs[0])
+    for idx in xs[1:]:
+        if int(idx) - end >= 7:
+            break
+        end = int(idx)
+    left = max(0, int(xs[0]) - 2)
+    right = min(w, end + 4)
+    tight_w = max(12, right - left)
+    if tight_w >= w:
+        return roi
+    return (x + left, y, tight_w, h)
+
+
 def amount(rt, image, roi):
     # The crop starts after the coin. Use recognition only for short amounts
     # (especially zero), which the text detector can skip.
-    data = rt.recognize("MaaNikki_Daily_OCR", {
-        "roi": list(roi), "only_rec": True, "expected": "^[0-9,，]+$", "threshold": .85,
-    }, image=image)
-    if data and data.hit:
-        text = re.sub(r"[,，]", "", data.best_result.text.strip())
-        if re.fullmatch(r"0|[1-9][0-9]{0,4}", text) and int(text) <= WEEKLY_CAP:
-            return int(text)
+    tight = _tight_number_roi(image, roi)
+    candidates = (tight, roi) if tight != roi else (roi,)
+    for box in candidates:
+        data = rt.recognize("MaaNikki_Daily_OCR", {
+            "roi": list(box), "only_rec": True, "expected": "^[0-9,，]+$", "threshold": .85,
+        }, image=image)
+        if data and data.hit:
+            text = re.sub(r"[,，]", "", data.best_result.text.strip())
+            if re.fullmatch(r"0|[1-9][0-9]{0,4}", text) and int(text) <= WEEKLY_CAP:
+                return int(text)
     return None
