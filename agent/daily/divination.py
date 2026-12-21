@@ -46,8 +46,10 @@ MAX_ADJUSTMENTS = 3
 SKILL_LABELS = {"column": "垂星", "row": "月弦", "square": "秘阵"}
 DIALOGUE_CHOICE_ROI = [806, 300, 440, 260]
 SETTLEMENT_TEXT_ROI = [340, 180, 700, 380]
+REWARD_ROW_ROI = (690, 340, 410, 175)
 CAP_NOTICE_ROI = [200, 70, 880, 420]
 THREAD_CAP_RE = re.compile(r"丝线.*已达.*上限|今日丝线.*上限")
+THREAD_HOLDING_RE = re.compile(r"持有[:：]?(\d+)")
 EXHAUSTED_SETTLE_RE = re.compile(r"已获得全部线索|全部线索")
 NO_CLUE_SETTLE_RE = re.compile(r"好运未至|未获得好运")
 
@@ -155,6 +157,7 @@ class Divination:
         self.round_thread = 0
         self.round_thread_est = 0.0
         self.total_thread = 0
+        self.bag_thread_prev = None
         self.thread_capped = False
         self._already_done_at_npc = False
 
@@ -179,6 +182,42 @@ class Divination:
         notice = re.sub(r"\s+", "", self._ocr_text(CAP_NOTICE_ROI))
         if notice and THREAD_CAP_RE.search(notice):
             self.thread_capped = True
+
+    def _read_settlement_bag_thread(self):
+        """Hover the thread icon in the settlement reward row to read exact backpack count.
+
+        Rewards are sorted by (quality DESC, id ASC), and at most 1 purple + 2 blue
+        collectibles + 1 bling can precede Pure Thread, so it always sits in the first
+        5 visible slots without scrolling. Hovering (never clicking) opens the tooltip
+        immediately to the left of the icon; cursor is always parked back afterward.
+        """
+        if self.mode != "thread" or self.gray is None:
+            return None
+        icon = find(self.gray, "thread_reward", REWARD_ROW_ROI, .78)
+        if not icon:
+            return None
+        tx, ty = icon
+        tip_roi = [max(200, tx - 365), max(250, ty - 55), 355, 145]
+        self.fresh()
+        if not self.rt.action("TouchMove", target=[tx, ty], focus_generation=self.focus):
+            return None
+        try:
+            self.pause(.30)
+            for attempt in range(3):
+                self.capture()
+                text = re.sub(r"\s+", "", self._ocr_text(tip_roi))
+                if "丝线" in text:
+                    m = THREAD_HOLDING_RE.search(text)
+                    if m:
+                        return int(m.group(1))
+                if attempt < 2:
+                    self.pause(.22)
+            return None
+        finally:
+            self.fresh()
+            self.rt.action("TouchMove", target=list(PARK), focus_generation=self.focus)
+            self.pause(.22)
+            self.capture()
 
     def _settlement_outcome(self):
         outcome = result_action(self.gray)
@@ -635,14 +674,31 @@ class Divination:
                 again_pt = exit_pt = target
             self.stage = "核对结算结果"
             round_est = max(self.round_thread, int(self.round_thread_est))
-            self.total_thread += round_est
+            bag_now = self._read_settlement_bag_thread()
+            bag_delta = None
+            if bag_now is not None:
+                if self.bag_thread_prev is not None:
+                    delta = bag_now - self.bag_thread_prev
+                    if delta >= 0:
+                        bag_delta = delta
+                        if self.round_thread > 0 and delta < self.round_thread:
+                            self.thread_capped = True
+                self.bag_thread_prev = bag_now
+            round_gain = bag_delta if bag_delta is not None else round_est
+            self.total_thread += round_gain
             if count == 0:
                 self.clues_exhausted = True
             clue_note = "今日线索已全部取得" if count == 0 else f"今日还可获得 {count} 条线索"
             if self.mode == "thread":
+                if bag_delta is not None:
+                    gain_note = f"背包纯真丝线实增 {bag_delta}（当前持有 {bag_now}）"
+                elif bag_now is not None:
+                    gain_note = f"本局估算约 {round_est}（当前持有 {bag_now}）"
+                else:
+                    gain_note = f"本局估算约 {round_est}（直接 {self.round_thread}）"
                 self.log(
-                    f"第 {game} 局结算完成，{clue_note}；本局估算纯真丝线约 {round_est}"
-                    f"（直接 {self.round_thread}），今日累计约 {self.total_thread}/{self.target_thread}。"
+                    f"第 {game} 局结算完成，{clue_note}；{gain_note}，"
+                    f"今日累计约 {self.total_thread}/{self.target_thread}。"
                 )
             else:
                 self.log(
