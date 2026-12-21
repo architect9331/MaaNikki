@@ -60,6 +60,7 @@ const TASK_FALLBACK_LABELS: Record<string, string> = {
   mailbox: '邮箱领取',
   redeem_codes: '兑换码领取',
   weekly_free_gifts: '商城免费礼包',
+  collector_letter: '收藏家之函周奖励',
   monthly_crystal_exchange: '每月之约兑换',
   crown: '奇迹之冠巅峰赛',
   glow_material_prep: '焕新材料筹备',

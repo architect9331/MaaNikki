@@ -54,6 +54,9 @@ class GameplayAction(CustomAction):
             if kind == "weekly_shop":
                 from daily.shop import WeeklyShop
                 return WeeklyShop(runtime).run()
+            if kind == "collector_letter":
+                from daily.shop import CollectorLetter
+                return CollectorLetter(runtime).run()
             if kind == "weekly_home_shop":
                 from daily.home_shop import WeeklyHomeShop
                 return WeeklyHomeShop(runtime, options).run()
