@@ -6,7 +6,7 @@ import cv2
 from task_control import TaskStopped
 from .scanner import RescanSlot
 from .supply import CollectionSupply
-from .decompose import DuplicateDecomposer, LowRarityDecomposer
+from .decompose import DuplicateDecomposer, LowRarityDecomposer, SurplusDecomposer
 from .regions import REGION_LABELS, blessing_source_region, region_rank
 
 
@@ -51,7 +51,17 @@ class FiveStarPursuit:
         stock.process_inventory()
         if self.decompose_duplicates:
             try:
-                DuplicateDecomposer(stock).run()
+                # 4★-and-below drops go first: the auto-fill never takes locked copies.
+                LowRarityDecomposer(stock).run()
+                if stock.warehouse_full():
+                    if stock.queued_rolls():
+                        # Embryos still await upgrades: the five-star auto-fill would
+                        # take them too, so pick only copies of fully collected parts.
+                        if (stock.pending is None
+                                and not (stock.organization.get("recovery") or {}).get("slots")):
+                            SurplusDecomposer(stock).run()
+                    else:
+                        DuplicateDecomposer(stock).run()
             except TaskStopped:
                 raise
             except (RuntimeError, ValueError, KeyError, TypeError, RescanSlot, cv2.error) as error:
