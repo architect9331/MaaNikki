@@ -407,6 +407,8 @@ class BlessingMaintainAction(CustomAction):
                     report = pursuit.report.get("surplus_decomposition") or {}
                     if report.get("dry_run"):
                         msg = f"已完成四星及以下清理；只选不分解，已选中 {report.get('copies', 0)} 件多余五星闪光"
+                    elif not report.get("copies"):
+                        msg = "已完成四星及以下清理，没有需要逐件分解的多余五星闪光，待升级胚子已保留"
                     else:
                         msg = f"已完成四星及以下清理，并逐件分解 {report.get('copies', 0)} 件多余五星闪光，待升级胚子已保留"
                 else:

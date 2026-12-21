@@ -705,6 +705,8 @@ class SurplusDecomposer(LowRarityDecomposer):
                 o.confirm_change(operation, capacity_after=after["capacity"], particles_after=after["particles"],
                                  after=o.image(f"surplus_{summary['batches'] + 1:02d}.jpg", frame))
                 self._forget(picks)
+                limit = (o.organization.get("capacity") or [0, 1000])[1]
+                o.organization.update(capacity=[after["capacity"], limit], particles=after["particles"])
                 summary["batches"] += 1
                 summary["copies"] += chosen
                 summary["particles"] += selected["gain"]
