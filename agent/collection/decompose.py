@@ -609,7 +609,7 @@ class SurplusDecomposer(LowRarityDecomposer):
                     continue
                 if not self.rt.action("Click", target=list(box)):
                     raise RuntimeError("点选分解材料中断")
-                if not self.rt.action("TouchMove", target=[420, 32]) or not self.rt.pause(.25):
+                if not self._park_hover() or not self.rt.pause(.25):
                     raise RuntimeError("点选分解材料中断")
                 after = self._count()
                 if after["count"] == start["count"] + chosen:
@@ -669,7 +669,10 @@ class SurplusDecomposer(LowRarityDecomposer):
         o.report["phase"] = "decompose_surplus"
         self.rt.log(f"有待升级胚子，改为逐件挑选：共 {total} 件已收齐部位的多余五星闪光。")
         try:
+            submit_budget = FocusRetryBudget(self.rt, max_stalled=3)
             while any(wanted.values()):
+                submit_budget.begin()
+                before_pick = dict(wanted)
                 budget = FocusRetryBudget(self.rt, max_stalled=3)
                 while True:
                     budget.begin()
@@ -699,8 +702,28 @@ class SurplusDecomposer(LowRarityDecomposer):
                 submit_focus_gen = self._last_read_focus_gen
                 operation = o.begin_change("decompose", None, {"source": "surplus_pick", "picks": picks}, frame,
                                            rarity_max=5, **selected)
+                try:
+                    o.check_generation(self.generation)
+                    self.rt.check_focus()
+                    if submit_focus_gen is None or self.rt._focus_generation != submit_focus_gen:
+                        raise ForegroundChanged("提交分解前焦点变化，重新核对")
+                except (RescanSlot, ForegroundChanged):
+                    o.reconcile_change("cancelled_before_input")
+                    if not submit_budget.advance():
+                        raise
+                    self.rt.log("提交分解前游戏离开前台，已撤回本批，切回后重新挑选。")
+                    wanted = before_pick
+                    continue
                 o.submit_change(operation)
-                self.click("submit", focus_generation=submit_focus_gen, require_same_focus=False)  # Never retry a destructive submission.
+                try:
+                    self.click("submit", focus_generation=submit_focus_gen, require_same_focus=False)  # Never retry a destructive submission.
+                except (RescanSlot, ForegroundChanged):
+                    o.reconcile_change("cancelled_before_input")
+                    if not submit_budget.advance():
+                        raise
+                    self.rt.log("点击分解前游戏离开前台，已撤回本批，切回后重新挑选。")
+                    wanted = before_pick
+                    continue
                 after, frame = self.await_result(selected, five_star=True)
                 o.confirm_change(operation, capacity_after=after["capacity"], particles_after=after["particles"],
                                  after=o.image(f"surplus_{summary['batches'] + 1:02d}.jpg", frame))
@@ -710,6 +733,7 @@ class SurplusDecomposer(LowRarityDecomposer):
                 summary["batches"] += 1
                 summary["copies"] += chosen
                 summary["particles"] += selected["gain"]
+                submit_budget.stalled = 0
                 o.checkpoint()
                 self.rt.log(f"逐件分解第 {summary['batches']} 批：{chosen} 件，获得 {selected['gain']} 闪光粒子。")
             summary["complete"] = True
