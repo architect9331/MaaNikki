@@ -189,6 +189,11 @@ class SketchReadAction(CustomAction):
                     else ""
                 )
                 + (
+                    f"，进化用第二份已做完 {summary['evo_crafted_suit_count']} 套"
+                    if summary.get("evo_crafted_suit_count")
+                    else ""
+                )
+                + (
                     f"，其他可制（妆容/香氛/斗篷）{summary['extra_craftable_count']} 项"
                     if summary.get("extra_craftable_count")
                     else ""
