@@ -13,6 +13,11 @@ from adventure_report import try_record_adventure_entry
 
 SUMMIT_STAGE_LABEL_ROI = [220, 220, 960, 220]
 SUMMIT_FIRST_DOOR_ROI = [310, 390, 110, 120]
+# v3.0 奇想日历 right-aligns 巅峰赛 X/24 up to x≈1152 (inside the x≈1161–1168 card border).
+CALENDAR_PROGRESS_ROI = [1029, 315, 131, 33]
+# Padded search box around the stage-detail 开始挑战 button (nominal [938, 591, 149, 37])
+# so slight layout shifts or regional theme changes in v3.0 drawers still match.
+START_CHALLENGE_ROI = [900, 560, 230, 100]
 CONTINUE_PROMPT_ROI = [1020, 650, 260, 70]
 
 # Verified on 1280x720 晶石兑换 modal captures.
@@ -119,10 +124,12 @@ class Crown(Runtime):
             options.update(roi=[280, 0, 720, 70], threshold=.8, method=cv2.TM_CCOEFF_NORMED)
         elif name == "ButtonMiraCrownSkipAll":
             options.update(threshold=.8, color=([20, 20, 180], [30, 100, 255]))
-        elif name in ("ButtonMiraCrownShop", "ButtonMiraCrownAward"):
-            options.update(threshold=.82, method=cv2.TM_CCOEFF_NORMED)
+        elif name == "ButtonMiraCrownShop":
+            options.update(roi=[70, 450, 62, 62], threshold=.82, method=cv2.TM_CCOEFF_NORMED)
+        elif name == "ButtonMiraCrownAward":
+            options.update(roi=[70, 528, 62, 62], threshold=.82, method=cv2.TM_CCOEFF_NORMED)
         elif name == "ButtonMiraCrownStartChallenge":
-            options.update(threshold=.88, method=cv2.TM_CCOEFF_NORMED)
+            options.update(roi=START_CHALLENGE_ROI, threshold=.8, method=cv2.TM_CCOEFF_NORMED)
         options.update(overrides)
         return self.ui.asset(name, **options)
 
@@ -504,6 +511,16 @@ class Crown(Runtime):
             return self.area_click("AreaMiraCrownSecondDoor")
         return self.area_click("AreaMiraCrownThirdDoor")
 
+    def start_challenge_box(self):
+        """Locate the stage-detail 开始挑战 button via padded template match or OCR fallback."""
+        with self.observe():
+            box = self.asset("ButtonMiraCrownStartChallenge")
+            if box:
+                return box
+            result = self.recognize("MaaNikki_Daily_OCR", {
+                "roi": START_CHALLENGE_ROI, "expected": r"^开始挑战$"})
+            return list(result.box) if result and result.hit else None
+
     def challenge(self, current_stars=None):
         self.log("正在进入奇迹之冠巅峰赛。", detail=True)
         self.require(self.open_summit(), "未能进入巅峰赛")
@@ -515,7 +532,12 @@ class Crown(Runtime):
             self.reward_popup()
             self.ui.wait_page("MaaNikki_Crown_SummitReady", seconds=5)
         def start_visible():
-            return self.asset("ButtonMiraCrownStartChallenge")
+            return self.start_challenge_box()
+        def click_start_challenge():
+            if not self.ui.wait_page(start_visible, seconds=3):
+                return False
+            box = self.start_challenge_box()
+            return bool(box and self.action("Click", target=box))
         def choose_door():
             visible = self.visible_summit_doors()
             candidates = summit_door_order(
@@ -545,7 +567,7 @@ class Crown(Runtime):
             self.log("当前入口没有可开始的挑战，本次结束。")
             # Preserve the early-finish branch; do not enter the reward/shop flow.
             return "finished"
-        self.require(self.ui.enter_page(lambda: self.wait_asset("ButtonMiraCrownStartChallenge", click=True),
+        self.require(self.ui.enter_page(click_start_challenge,
             "MaaNikki_MainDetected", source=start_visible,
             recover=lambda: self.open_summit() and choose_door(), seconds=30), "未进入巅峰赛内部")
         self.start_challenge_dialogue()
@@ -833,7 +855,13 @@ class Crown(Runtime):
     def read_progress(self, account, *, source="calendar"):
         if source == "calendar":
             self.require(self.ui.calendar(), "未能打开奇想日历")
-            roi = self.ui.roi("AreaMiraCrownOverview")
+            base_roi = list(self.ui.roi("AreaMiraCrownOverview"))
+            roi = [
+                base_roi[0],
+                base_roi[1],
+                max(base_roi[2], CALENDAR_PROGRESS_ROI[2]),
+                max(base_roi[3], CALENDAR_PROGRESS_ROI[3]),
+            ]
         elif source == "awards":
             roi = [820, 175, 110, 45]
         else:
