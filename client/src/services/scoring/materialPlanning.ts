@@ -225,6 +225,8 @@ export interface RenewalGroup {
   /** Whether level 11 costs extra materials beyond full level. */
   renewable: boolean;
   suitName?: string;
+  /** Every wearable part of a suit containing this item is owned (same rule as the wardrobe's 已集齐套装). */
+  suitComplete: boolean;
   /** Game region inferred from the item's monster_glow bubble curve. */
   region: CollectionRegion | null;
 }
@@ -235,6 +237,12 @@ export function buildRenewalGroups(catalog: ScoringCatalog, profile: OwnedProfil
   for (const item of profile.items) if (item.group && !scoreIdByGroup.has(item.group)) scoreIdByGroup.set(item.group, item.id);
   const suitByItem = new Map<number, string>();
   for (const suit of catalog.suits) for (const id of suit.items) suitByItem.set(id, suit.name);
+  const owned = new Set(profile.items.map((item) => String(item.id)));
+  const completeSuitItems = new Set<number>();
+  for (const suit of catalog.suits) {
+    const parts = suit.items.filter((id) => catalog.items[id] && catalog.items[id].type < 200);
+    if (parts.length > 0 && parts.every((id) => owned.has(String(id)))) for (const id of parts) completeSuitItems.add(id);
+  }
   const rows: RenewalGroup[] = [];
   for (const group of profile.groups) {
     const scoreId = scoreIdByGroup.get(group.id);
@@ -245,7 +253,7 @@ export function buildRenewalGroups(catalog: ScoringCatalog, profile: OwnedProfil
       && Object.keys(upgradeCost(catalog, item, MAX_LEVEL, RENEWED_LEVEL)).length > 0;
     rows.push({ id: group.id, scoreId, name: group.name, part: (group.part ?? '').split(' / ').pop() ?? '',
       quality: item.quality, level: group.level, inferred: !!group.inferred, renewable,
-      suitName: suitByItem.get(Number(scoreId)),
+      suitName: suitByItem.get(Number(scoreId)), suitComplete: completeSuitItems.has(Number(scoreId)),
       region: curveRegion(catalog, item.curve) });
   }
   return rows.sort((a, b) => b.quality - a.quality || (a.suitName ?? '~').localeCompare(b.suitName ?? '~', 'zh-CN')

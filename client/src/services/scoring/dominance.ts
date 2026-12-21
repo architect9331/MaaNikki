@@ -7,6 +7,7 @@ export interface DominatedItemInfo {
 }
 
 export const RENEWAL_SCOPE_OPTIONS: readonly { id: RenewalScope; label: string; hint: string }[] = [
+  { id: 'complete_suits', label: '已集齐的 5★/4★ 套装', hint: '只养成已集齐套装里的四星、五星部件；散件和未集齐的套装不纳入' },
   { id: 'five_star', label: '五星及以上', hint: '先拉满星冕与五星，战力上限最高且全带焕新奖励' },
   { id: 'five_plus_four_suits', label: '5★+ 与 4★套装', hint: '补充四星套装拿共鸣奖励与巅峰赛替补' },
   { id: 'four_plus', label: '四星及以上', hint: '覆盖所有带焕新奖励的四星、五星与星冕部件' },
@@ -14,13 +15,14 @@ export const RENEWAL_SCOPE_OPTIONS: readonly { id: RenewalScope; label: string; 
 ];
 
 export function normalizeRenewalScope(scope?: string | null): RenewalScope {
-  if (scope === 'five_star' || scope === 'five_plus_four_suits' || scope === 'four_plus' || scope === 'all') {
+  if (scope === 'complete_suits' || scope === 'five_star' || scope === 'five_plus_four_suits' || scope === 'four_plus' || scope === 'all') {
     return scope;
   }
   return 'all';
 }
 
-export function matchesRenewalScope(quality: number, inSuit: boolean, scope: RenewalScope): boolean {
+export function matchesRenewalScope(quality: number, inSuit: boolean, scope: RenewalScope, inCompleteSuit = false): boolean {
+  if (scope === 'complete_suits') return quality >= 4 && inSuit && inCompleteSuit;
   if (scope === 'five_star') return quality >= 5;
   if (scope === 'five_plus_four_suits') return quality >= 5 || (quality === 4 && inSuit);
   if (scope === 'four_plus') return quality >= 4;
