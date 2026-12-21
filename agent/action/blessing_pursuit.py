@@ -14,7 +14,7 @@ from collection.pursuit import FiveStarPursuit
 from collection.decompose import DuplicateDecomposer, LowRarityDecomposer, SurplusDecomposer
 from collection.inventory_workflow import FiveStarInventory
 from collection.organize import organize_inventory
-from collection.scanner import RescanSlot
+from collection.scanner import IncompleteObservation, RescanSlot
 from collection.statistics import is_enabled as stats_enabled, upload
 from collection.storage import InventoryStore
 from collection.blessing import SLOTS
@@ -355,6 +355,14 @@ class BlessingMaintainAction(CustomAction):
             )
             pursuit.prepare(f"manual_{mode}")
 
+            # Read drops gained since the last pass before deciding from the saved queue.
+            # An upgrade with embryos already queued reads them in process_inventory.
+            if mode == "decompose" or (mode == "upgrade" and not pursuit.queued_rolls()):
+                if not pursuit.open():
+                    raise IncompleteObservation("未能打开祝福闪光列表")
+                pursuit.discover_prefixes()
+                pursuit.ensure_known_materials()
+
             # The manual clean-up always tries the 4★ auto-fill: drops since the last
             # full read may be missing from the saved queue, and the auto-fill never
             # takes locked copies, so an empty batch simply ends the step.
@@ -400,7 +408,7 @@ class BlessingMaintainAction(CustomAction):
                     msg = "已完成低星素材与多余五星闪光清理"
                 elif (
                     pursuit.pending is None
-                    and not pursuit.organization.get("recovery", {}).get("slots")
+                    and not (pursuit.organization.get("recovery") or {}).get("slots")
                 ):
                     # Embryos still await upgrades, so the auto-fill would take them too.
                     # Pick only copies of parts whose colours are all collected. An
