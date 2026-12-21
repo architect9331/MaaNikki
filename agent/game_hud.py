@@ -105,6 +105,7 @@ _GENERIC_HELPER_NODES = {
     "MaaNikki_RouteOverlay",
     "MaaNikki_TaskHud",
     "MaaNikki_AutoAdjustResolution",
+    "MaaNikki_TallWindowScan",
 }
 
 _TASK_ENTRY_LABELS: dict[str, str] | None = None

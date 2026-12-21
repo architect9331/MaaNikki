@@ -1,6 +1,7 @@
 {
   "global_option": [
     "AutoAdjustResolution",
+    "TallWindowScan",
     "NavigationSteeringMode",
     "FocusLostBehavior",
     "RouteOverlayMode",
@@ -12,6 +13,7 @@
       "label": "运行行为",
       "option": [
         "AutoAdjustResolution",
+        "TallWindowScan",
         "NavigationSteeringMode",
         "FocusLostBehavior",
         "RouteOverlayMode",
@@ -25,7 +27,7 @@
       "type": "switch",
       "label": "自动调整游戏分辨率",
       "default_case": "Yes",
-      "description": "运行任务期间，当游戏窗口不是标准 16:9 或超出屏幕边界时，自动临时切换为当前显示器上最相近的 16:9 无边框窗口（整理祝福闪光或读取图鉴时也会临时切换超长竖屏加速扫描），并在任务结束后恢复原窗口尺寸与位置。独占全屏模式下无法调整。",
+      "description": "运行任务期间，当游戏窗口不是标准 16:9 或超出屏幕边界时，自动临时切换为当前显示器上最相近的 16:9 无边框窗口，并在任务结束后恢复原窗口尺寸与位置。独占全屏模式下无法调整。",
       "cases": [
         {
           "name": "Yes",
@@ -43,6 +45,36 @@
           "label": "关闭",
           "pipeline_override": {
             "MaaNikki_AutoAdjustResolution": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "TallWindowScan": {
+      "type": "switch",
+      "label": "超长竖屏加速扫描",
+      "default_case": "Yes",
+      "description": "整理祝福闪光或读取衣柜、焕新、背包、设计图时，临时将游戏窗口拉长为超长竖屏以大幅减少翻页次数，结束后自动恢复原窗口。若部分电脑或显卡驱动在切换时出现画面异常、卡顿或黑屏重启，可单独关闭此项改用常规 16:9 窗口滚动读取，不影响日常 16:9 自动适配。",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaNikki_TallWindowScan": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaNikki_TallWindowScan": {
               "custom_action_param": {
                 "value": false
               }

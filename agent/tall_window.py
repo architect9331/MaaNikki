@@ -58,6 +58,7 @@ TALL_PHYSICAL_WIDTH = 1440
 TALL_PHYSICAL_HEIGHT = 5760
 TALL_CAPTURE_WIDTH = 1280
 TALL_CAPTURE_HEIGHT = 5120
+FRAME_POOL_SCREENCAP_BIT = 1 << 1  # MaaWin32ScreencapMethod_FramePool
 
 
 class POINT(ctypes.Structure):
@@ -170,37 +171,65 @@ def _per_monitor_dpi(u32):
                 pass
 
 
-def is_auto_adjust_resolution_enabled(context=None, options=None) -> bool:
-    """Return whether automatic window resolution adjustment is enabled in Settings."""
+def _read_runtime_switch(
+    node_name: str,
+    option_key: str,
+    *,
+    context=None,
+    options=None,
+    default: bool = True,
+) -> bool:
     if context is not None:
         try:
-            params = node_action_params(context, "MaaNikki_AutoAdjustResolution")
+            params = node_action_params(context, node_name)
             if "value" in params and params["value"] not in ("", None):
                 return bool(params["value"])
         except Exception:
             pass
-    if isinstance(options, dict) and "AutoAdjustResolution" in options:
-        opt = options.get("AutoAdjustResolution")
+    if isinstance(options, dict) and option_key in options:
+        opt = options.get(option_key)
         if isinstance(opt, bool):
             return opt
         if isinstance(opt, dict):
             if opt.get("type") == "switch" and opt.get("value") not in ("", None):
-                return bool(opt.get("value", True))
+                return bool(opt.get("value", default))
             case_name = opt.get("caseName")
             if case_name in ("Yes", "No"):
                 return case_name == "Yes"
     try:
         cfg = mxu_config(ROOT) or {}
-        opt = (cfg.get("globalOptionValues") or {}).get("AutoAdjustResolution")
+        opt = (cfg.get("globalOptionValues") or {}).get(option_key)
         if isinstance(opt, dict):
             if opt.get("type") == "switch" and opt.get("value") not in ("", None):
-                return bool(opt.get("value", True))
+                return bool(opt.get("value", default))
             case_name = opt.get("caseName")
             if case_name in ("Yes", "No"):
                 return case_name == "Yes"
     except Exception:
         pass
-    return True
+    return default
+
+
+def is_auto_adjust_resolution_enabled(context=None, options=None) -> bool:
+    """Return whether automatic 16:9 game window resolution adjustment is enabled in Settings."""
+    return _read_runtime_switch(
+        "MaaNikki_AutoAdjustResolution",
+        "AutoAdjustResolution",
+        context=context,
+        options=options,
+        default=True,
+    )
+
+
+def is_tall_window_scan_enabled(context=None, options=None) -> bool:
+    """Return whether temporary 1:4 tall-window scan acceleration is enabled in Settings."""
+    return _read_runtime_switch(
+        "MaaNikki_TallWindowScan",
+        "TallWindowScan",
+        context=context,
+        options=options,
+        default=True,
+    )
 
 
 def _resolve_hwnd(rt=None, controller=None) -> int | None:
@@ -437,14 +466,30 @@ def _poll_capture(controller, stopped_fn=None):
         return None
 
 
+def _uses_frame_pool(controller) -> bool:
+    """Return True when controller is a Win32 controller configured with FramePool capture."""
+    if controller is None:
+        return False
+    try:
+        info = controller.info
+    except Exception:
+        return False
+    if not isinstance(info, dict) or info.get("type") != "win32":
+        return False
+    method = info.get("screencap_method", 0)
+    return isinstance(method, int) and bool(method & FRAME_POOL_SCREENCAP_BIT)
+
+
 def _reconnect_controller(controller, target_short_side: int | None = None, stopped_fn=None) -> bool:
     """Reset the Win32 controller screencap instance after a resize.
 
     MaaFramework's FramePoolScreencap::uninit() clears the capture session and frame
-    pool on window size change without releasing dxgi_swap_chain_/d3d_device_, so
-    D3D11CreateDeviceAndSwapChain can fail with DXGI_ERROR_INVALID_CALL on Windows 11
-    and leave every subsequent screencap failing for the rest of the task. Reconnecting
-    destroys and recreates the screencap unit cleanly.
+    pool on window size change without releasing dxgi_swap_chain_/d3d_device_/d3d_context_,
+    so in-place re-init via check_and_handle_size_changed() calls
+    D3D11CreateDeviceAndSwapChain over live D3D/DXGI members, which can fail with
+    DXGI_ERROR_INVALID_CALL on Windows 11 or trigger NVIDIA driver TDR (nvlddmkm 153)
+    on drastic 1:4 resizes. Calling post_connection() destroys the old FramePoolScreencap
+    and releases all D3D/DXGI resources cleanly before creating a fresh one.
     """
     if controller is None or (stopped_fn is not None and stopped_fn()):
         return False
@@ -779,6 +824,9 @@ def heal_16_9_window(controller=None, *, hwnd: int | None = None, context=None):
             )
     if not resized or controller is None:
         return None
+    if (dw or dh) and _uses_frame_pool(controller):
+        time.sleep(0.15)
+        _reconnect_controller(controller, BASE_CAPTURE_HEIGHT)
     null_capture_streak = 0
     reconnected_capture = False
     for _ in range(8):
@@ -977,10 +1025,16 @@ def _apply_borderless_resolution(
     if controller is None:
         return True, None, window_modified
 
-    try:
-        controller.set_screenshot_target_short_side(int(target_short_side))
-    except Exception:
-        pass
+    if window_modified and _uses_frame_pool(controller):
+        # Proactively destroy and recreate FramePoolScreencap before the first
+        # post-resize screencap so MaaFramework does not hit check_and_handle_size_changed()'s
+        # in-place uninit() -> init() path with unreleased D3D11/DXGI resources.
+        _reconnect_controller(controller, int(target_short_side), stopped_fn)
+    else:
+        try:
+            controller.set_screenshot_target_short_side(int(target_short_side))
+        except Exception:
+            pass
 
     expected_w, expected_h = target_w, target_h
     nudged_capture = False
@@ -1105,6 +1159,8 @@ def _apply_borderless_resolution(
                         with _per_monitor_dpi(u32):
                             u32.SetWindowPos(hwnd, 0, win_x, win_y, req_w, req_h, SWP_RESIZE_FLAGS)
                         time.sleep(0.20)
+                        if _uses_frame_pool(controller):
+                            _reconnect_controller(controller, int(target_short_side), stopped_fn)
                 elif shape_now[0] == cap_h and 1 <= abs(shape_now[1] - cap_w) <= 2:
                     nudged_capture = True
                     dw = round((cap_w - shape_now[1]) * req_h / cap_h)
@@ -1114,6 +1170,8 @@ def _apply_borderless_resolution(
                         with _per_monitor_dpi(u32):
                             u32.SetWindowPos(hwnd, 0, win_x, win_y, req_w, req_h, SWP_RESIZE_FLAGS)
                         time.sleep(0.20)
+                        if _uses_frame_pool(controller):
+                            _reconnect_controller(controller, int(target_short_side), stopped_fn)
                 off_shape = None
                 off_streak = 0
                 null_capture_streak = 0
@@ -1455,7 +1513,7 @@ def ensure_16_9_window(
             _restore_snapshot(u32, current_snap, controller=controller)
             if controller is not None and (stopped_fn is None or not stopped_fn()):
                 time.sleep(0.2)
-                if _poll_capture(controller, stopped_fn) is None:
+                if _uses_frame_pool(controller) or _poll_capture(controller, stopped_fn) is None:
                     _reconnect_controller(controller, BASE_CAPTURE_HEIGHT, stopped_fn)
         if warn_blocked:
             _emit_resolution_notice(
@@ -1543,10 +1601,21 @@ def temporary_window_resize(
         if window_modified and not restored_frames_waited and not rt.stopped:
             restored_frames_waited = True
             time.sleep(0.25)
+            stopped_fn = lambda: bool(rt.stopped)
+            if snap.client_size is not None:
+                settle_deadline = time.monotonic() + 0.75
+                while time.monotonic() < settle_deadline and not rt.stopped:
+                    with _per_monitor_dpi(u32):
+                        if not u32.IsWindow(snap.hwnd) or u32.IsIconic(snap.hwnd):
+                            break
+                        if _client_size(u32, snap.hwnd) == snap.client_size:
+                            break
+                    time.sleep(0.04)
             rendered_streak = 0
             null_capture_streak = 0
             reconnected_capture = False
-            stopped_fn = lambda: bool(rt.stopped)
+            if _uses_frame_pool(rt.controller):
+                _reconnect_controller(rt.controller, BASE_CAPTURE_HEIGHT, stopped_fn)
             for _ in range(20):
                 if rt.stopped:
                     break
@@ -1621,7 +1690,7 @@ def temporary_window_resize(
 def tall_window(rt):
     """Temporarily resize the game window to 1440x5760 (1280x5120 capture) and restore on exit."""
     # Resizing beyond the screen relies on Win32; elsewhere callers read in the 16:9 window.
-    if sys.platform != "win32" or not is_auto_adjust_resolution_enabled(getattr(rt, "context", None)):
+    if sys.platform != "win32" or not is_tall_window_scan_enabled(getattr(rt, "context", None)):
         yield False
         return
     u32 = _user32()
