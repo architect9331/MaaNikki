@@ -1124,11 +1124,37 @@ async fn handle_get_screenshot(
     }
 }
 
+fn map_subscribe_http_response(
+    result: Result<(), crate::screenshot_service::SubscribeError>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    use crate::screenshot_service::SubscribeError;
+
+    match result {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
+        Err(SubscribeError::InstanceNotFound) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Instance not found" })),
+        ),
+        Err(SubscribeError::ControllerNotAvailable) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "Controller not available" })),
+        ),
+        Err(SubscribeError::LockPoisoned | SubscribeError::NoTokioRuntime) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to subscribe screenshot" })),
+        ),
+    }
+}
+
 /// POST /api/maa/instances/:id/screenshot/subscribe
 /// Body: `{ "subscriber_id": "...", "interval_ms": 200 }`
 ///
 /// 注册截图订阅者。后端统一截图循环将按所有订阅者中最快的间隔驱动截图，
 /// 确保同一实例的 post_screencap 全局只有一份在运行。
+///
+/// 调用前提与状态码说明：
+/// - 调用方应等待实例与控制器就绪后再订阅，并在控制器断连重连后重新订阅。
+/// - 实例不存在返回 `404 Not Found`；控制器不可用返回 `409 Conflict`；成功返回 `200 OK` (`{ "ok": true }`)。
 async fn handle_screenshot_subscribe(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
@@ -1149,21 +1175,19 @@ async fn handle_screenshot_subscribe(
         .and_then(|v| v.as_u64())
         .unwrap_or(1000);
 
-    let handle = tokio::runtime::Handle::current();
-    state.maa_state.screenshot_service.subscribe(
+    let result = crate::screenshot_service::screenshot_subscribe(
         state.maa_state.clone(),
         instance_id,
         subscriber_id,
         interval_ms,
-        handle,
     );
-    Json(serde_json::json!({ "ok": true })).into_response()
+    map_subscribe_http_response(result).into_response()
 }
 
 /// POST /api/maa/instances/:id/screenshot/unsubscribe
 /// Body: `{ "subscriber_id": "..." }`
 ///
-/// 取消截图订阅。若该实例无剩余订阅者，截图循环将自动停止。
+/// 取消截图订阅（幂等）。若该实例无剩余订阅者，截图流将被同步移除并中止 worker。
 async fn handle_screenshot_unsubscribe(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
@@ -1179,11 +1203,18 @@ async fn handle_screenshot_unsubscribe(
                 .into_response();
         }
     };
-    state
-        .maa_state
-        .screenshot_service
-        .unsubscribe(&instance_id, &subscriber_id);
-    Json(serde_json::json!({ "ok": true })).into_response()
+    match crate::screenshot_service::screenshot_unsubscribe(
+        &state.maa_state,
+        &instance_id,
+        &subscriber_id,
+    ) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to unsubscribe screenshot" })),
+        )
+            .into_response(),
+    }
 }
 
 /// GET /api/background-image
@@ -1420,5 +1451,46 @@ async fn handle_get_suit_thumb(
         Ok(Ok(None)) => (StatusCode::NOT_FOUND, "not found").into_response(),
         Ok(Err(err)) => (StatusCode::BAD_REQUEST, err).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod screenshot_http_tests {
+    use super::*;
+    use crate::screenshot_service::SubscribeError;
+
+    #[test]
+    fn subscribe_http_response_maps_success_and_error_statuses() {
+        let (status, Json(body)) = map_subscribe_http_response(Ok(()));
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!({ "ok": true }));
+
+        let (status, Json(body)) =
+            map_subscribe_http_response(Err(SubscribeError::InstanceNotFound));
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, serde_json::json!({ "error": "Instance not found" }));
+
+        let (status, Json(body)) =
+            map_subscribe_http_response(Err(SubscribeError::ControllerNotAvailable));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "Controller not available" })
+        );
+
+        let (status, Json(body)) = map_subscribe_http_response(Err(SubscribeError::LockPoisoned));
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "Failed to subscribe screenshot" })
+        );
+
+        let (status, Json(body)) =
+            map_subscribe_http_response(Err(SubscribeError::NoTokioRuntime));
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "Failed to subscribe screenshot" })
+        );
     }
 }

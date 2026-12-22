@@ -228,10 +228,15 @@ pub struct InstanceRuntime {
     pub stop_started_at: Option<Instant>,
     /// 任务运行状态（后端管理，单一真相来源）
     pub task_run_state: TaskRunState,
+    /// 该实例归属的截图订阅流（实例析构或控制器释放时同步失效并中止 worker）
+    pub screenshot_stream: Option<crate::screenshot_service::ScreenshotStream>,
 }
 
 impl Drop for InstanceRuntime {
     fn drop(&mut self) {
+        // 先使截图流失效并中止 worker，再释放代理与控制器等对象
+        drop(self.screenshot_stream.take());
+
         // 断开并销毁所有 agent
         for client in &self.agent_clients {
             let _ = client.disconnect();
@@ -339,8 +344,6 @@ pub struct MaaState {
     pub portal_restore_token: Mutex<Option<String>>,
     /// 运行日志缓冲区（前端推送，页面刷新后恢复）
     pub log_buffer: Mutex<LogBuffer>,
-    /// 后端统一截图服务（确保每实例只有一份 post_screencap 在运行）
-    pub screenshot_service: crate::screenshot_service::ScreenshotService,
 }
 
 impl MaaState {
