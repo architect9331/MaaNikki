@@ -19,7 +19,9 @@ import { useAppStore } from '@/stores/appStore';
 import { getPearpalLoginState, openPearpalLogin, refreshPearpalStatus, usePearpalStore } from '@/services/pearpalService';
 import { getBlessingProgress } from '@/utils/blessingProgress';
 import { getInterfaceLangKey } from '@/i18n';
+import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
+import { createListenerScope } from '@/utils/tauriListenerLifecycle';
 import { AdventureReportPanel } from './AdventureReportPanel';
 import { PearpalStatusPill } from './PearpalAccount';
 import { secondaryButton, Segmented } from './ui/FeaturePage';
@@ -170,13 +172,22 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     void loadStats();
     if (!isTauri()) return;
-    let dispose: (() => void) | undefined;
-    void listen('task-statistics-changed', () => {
-      void loadStats();
-    }).then((fn) => {
-      dispose = fn;
+    const scope = createListenerScope((err) => {
+      loggers.ui.warn('Failed to cleanup task-statistics-changed listener:', err);
     });
-    return () => dispose?.();
+    void listen('task-statistics-changed', () => {
+      if (scope.isDisposed()) return;
+      void loadStats();
+    })
+      .then((fn) => {
+        scope.add(fn);
+      })
+      .catch((err) => {
+        loggers.ui.warn('Failed to listen task-statistics-changed:', err);
+      });
+    return () => {
+      scope.dispose();
+    };
   }, [loadStats]);
 
   const resolveTaskLabel = useCallback(

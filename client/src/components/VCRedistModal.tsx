@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCacheDir, joinPath } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
+import { createListenerScope } from '@/utils/tauriListenerLifecycle';
 import { formatSize, formatSpeed } from './UpdateInfoCard';
 
 const log = loggers.app;
@@ -116,29 +117,36 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
   useEffect(() => {
     if (!show) return;
 
-    let unlisten: (() => void) | null = null;
+    const scope = createListenerScope((err) => {
+      log.warn('清理 VC++ 下载进度监听失败:', err);
+    });
 
     const setupListener = async () => {
-      unlisten = await listen<DownloadProgress>('download-progress', (event) => {
-        if (
-          currentSessionId.current !== null &&
-          event.payload.session_id !== currentSessionId.current
-        ) {
-          return;
-        }
-        if (currentSessionId.current === null && status === 'downloading') {
-          currentSessionId.current = event.payload.session_id;
-        }
-        setDownloadProgress(event.payload);
-      });
+      try {
+        const unlisten = await listen<DownloadProgress>('download-progress', (event) => {
+          if (scope.isDisposed()) return;
+          if (
+            currentSessionId.current !== null &&
+            event.payload.session_id !== currentSessionId.current
+          ) {
+            return;
+          }
+          if (currentSessionId.current === null && status === 'downloading') {
+            currentSessionId.current = event.payload.session_id;
+          }
+          setDownloadProgress(event.payload);
+        });
+        scope.add(unlisten);
+      } catch (err) {
+        scope.dispose();
+        log.warn('监听 VC++ 下载进度失败:', err);
+      }
     };
 
-    setupListener();
+    void setupListener();
 
     return () => {
-      if (unlisten) {
-        unlisten();
-      }
+      scope.dispose();
     };
   }, [show, status]);
 
