@@ -324,28 +324,35 @@ fn build_linux_controller_config(
     }
 }
 
-/// 更新实例的 Controller 并清理不再使用的旧 Pool 条目
+/// 更新实例的 Controller 并清理不再使用的旧 Pool 条目。
+///
+/// 若该实例当前存在有效截图订阅流，保持其继续有效：worker 每次截图都在 `instances` 锁内
+/// 读取当前 `instance.controller`，不会持有或操作已被替换的旧控制器句柄。
 fn update_instance_controller(
     state: &super::types::MaaState,
     instance_id: &str,
     controller: maa_framework::controller::Controller,
     new_config: super::types::ControllerConfig,
 ) -> Result<(), String> {
-    let cleanup_key = {
+    let (old_tasker, old_controller, cleanup_key) = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
 
         let old_config = instance.controller_config.clone();
         instance.start_generation = instance.start_generation.wrapping_add(1);
-        instance.controller = Some(controller);
+        let old_tasker = instance.tasker.take();
+        let old_controller = instance.controller.replace(controller);
         instance.controller_config = Some(new_config.clone());
         instance.controller_stopped = false;
-        instance.tasker = None;
 
-        old_config
+        let cleanup_key = old_config
             .filter(|old| *old != new_config)
-            .map(|old| (instance_id.to_string(), old))
+            .map(|old| (instance_id.to_string(), old));
+        (old_tasker, old_controller, cleanup_key)
     };
+
+    drop(old_tasker);
+    drop(old_controller);
 
     if let Some(old_key) = cleanup_key {
         if let Ok(mut pool) = state.controller_pool.lock() {
@@ -737,27 +744,28 @@ pub fn maa_create_instance(state: State<Arc<MaaState>>, instance_id: String) -> 
 pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
     info!("destroy_instance_impl called, instance_id: {}", instance_id);
 
-    let cleanup_key = {
+    let (removed_instance, cleanup_key) = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
-        let old_config = instances
-            .get(instance_id)
-            .and_then(|inst| inst.controller_config.clone());
-        let removed = instances.remove(instance_id).is_some();
-
-        if removed {
+        if let Some(mut removed) = instances.remove(instance_id) {
+            // 在锁内同步使截图流失效并请求中止 worker，防止同 ID 重建或释放期间旧 worker 继续活动
+            drop(removed.screenshot_stream.take());
+            let old_config = removed.controller_config.clone();
             info!(
                 "destroy_instance_impl success, instance_id: {}",
                 instance_id
             );
-            old_config.map(|cfg| (instance_id.to_string(), cfg))
+            (Some(removed), old_config.map(|cfg| (instance_id.to_string(), cfg)))
         } else {
             warn!(
                 "destroy_instance_impl: instance not found, instance_id: {}",
                 instance_id
             );
-            None
+            (None, None)
         }
     };
+
+    // 在锁外释放剩余实例句柄（Tasker / Controller / Resource / Agent）
+    drop(removed_instance);
 
     // ControllerPool: 清理该实例持有的控制器条目
     if let Some(key) = cleanup_key {
@@ -1556,8 +1564,42 @@ pub fn is_desktop_window_controller(config: &ControllerConfig) -> bool {
     )
 }
 
-fn try_release_controller_handles(
-    app: &tauri::AppHandle,
+/// 判定控制器释放前置条件。仅当返回 `Ok(None)` 时才允许实际释放控制器与截图流；
+/// 返回 `Ok(Some(outcome))` 或 `Err(_)` 时必须提前退出且不得误删已有有效截图流。
+fn check_controller_release_precondition(
+    start_generation: u64,
+    is_desktop: bool,
+    is_task_running: bool,
+    has_controller_or_tasker: bool,
+    only_if_desktop: bool,
+    expected_generation: Option<u64>,
+) -> Result<Option<DesktopReleaseOutcome>, String> {
+    if let Some(expected_gen) = expected_generation {
+        if start_generation != expected_gen {
+            return Ok(Some(DesktopReleaseOutcome::Aborted));
+        }
+    }
+
+    if only_if_desktop && !is_desktop {
+        return Ok(Some(DesktopReleaseOutcome::NothingToRelease));
+    }
+
+    if is_task_running {
+        return if expected_generation.is_some() {
+            Ok(Some(DesktopReleaseOutcome::StillRunning))
+        } else {
+            Err("Task is currently running".to_string())
+        };
+    }
+
+    if !has_controller_or_tasker {
+        return Ok(Some(DesktopReleaseOutcome::NothingToRelease));
+    }
+
+    Ok(None)
+}
+
+fn release_controller_handles_from_state(
     state: &Arc<MaaState>,
     instance_id: &str,
     only_if_desktop: bool,
@@ -1573,37 +1615,31 @@ fn try_release_controller_handles(
             };
         };
 
-        if let Some(expected_gen) = expected_generation {
-            if instance.start_generation != expected_gen {
-                return Ok(DesktopReleaseOutcome::Aborted);
-            }
-        }
+        let is_desktop = instance
+            .controller_config
+            .as_ref()
+            .is_some_and(is_desktop_window_controller);
+        let is_task_running = instance.tasker.as_ref().is_some_and(|t| t.running());
+        let has_handles = instance.controller.is_some() || instance.tasker.is_some();
 
-        if only_if_desktop
-            && !instance
-                .controller_config
-                .as_ref()
-                .is_some_and(is_desktop_window_controller)
-        {
-            return Ok(DesktopReleaseOutcome::NothingToRelease);
-        }
-
-        if instance.tasker.as_ref().is_some_and(|t| t.running()) {
-            return if expected_generation.is_some() {
-                Ok(DesktopReleaseOutcome::StillRunning)
-            } else {
-                Err("Task is currently running".to_string())
-            };
-        }
-
-        if instance.controller.is_none() && instance.tasker.is_none() {
-            return Ok(DesktopReleaseOutcome::NothingToRelease);
+        if let Some(early_outcome) = check_controller_release_precondition(
+            instance.start_generation,
+            is_desktop,
+            is_task_running,
+            has_handles,
+            only_if_desktop,
+            expected_generation,
+        )? {
+            return Ok(early_outcome);
         }
 
         if expected_generation.is_none() {
             // 手动断开时递增代数，中止仍在等待中的延迟释放任务
             instance.start_generation = instance.start_generation.wrapping_add(1);
         }
+
+        // 仅在实际释放控制器句柄的分支中同步使截图流失效；重连后由客户端重新订阅
+        drop(instance.screenshot_stream.take());
 
         let dropped_tasker = instance.tasker.take();
         let dropped_controller = instance.controller.take();
@@ -1652,9 +1688,27 @@ fn try_release_controller_handles(
         },
         instance_id
     );
-    super::utils::emit_state_changed(app, instance_id, "disconnected");
 
     Ok(DesktopReleaseOutcome::Released)
+}
+
+fn try_release_controller_handles(
+    app: &tauri::AppHandle,
+    state: &Arc<MaaState>,
+    instance_id: &str,
+    only_if_desktop: bool,
+    expected_generation: Option<u64>,
+) -> Result<DesktopReleaseOutcome, String> {
+    let outcome = release_controller_handles_from_state(
+        state,
+        instance_id,
+        only_if_desktop,
+        expected_generation,
+    )?;
+    if matches!(outcome, DesktopReleaseOutcome::Released) {
+        super::utils::emit_state_changed(app, instance_id, "disconnected");
+    }
+    Ok(outcome)
 }
 
 /// 异步释放空闲的桌面窗口控制器，保留已加载资源供下次启动自动重连
@@ -1933,6 +1987,11 @@ pub fn maa_get_cached_image(
 /// 多个客户端可同时订阅同一实例，后端按最快订阅者的帧率驱动唯一一份截图循环。
 /// 前端通过 `maa_get_cached_image` 获取最新缓存截图，无需自行调用 `maa_post_screencap`。
 ///
+/// 调用前提与行为变更说明：
+/// - 调用方应等待实例已创建且控制器就绪（`controller.is_some()`）后再订阅；
+///   实例不存在或控制器不可用时将返回错误，不再静默创建后台任务。
+/// - 控制器释放/断连后旧订阅会自动清除，不会在重连后自动恢复；调用方需在重连后重新订阅。
+///
 /// 必须为 async command：确保在 tokio 上下文中运行，以便获取 Handle 用于 spawn 截图循环。
 #[tauri::command]
 pub async fn maa_screenshot_subscribe(
@@ -1941,26 +2000,90 @@ pub async fn maa_screenshot_subscribe(
     subscriber_id: String,
     interval_ms: u64,
 ) -> Result<(), String> {
-    let handle = tokio::runtime::Handle::current();
-    state.screenshot_service.subscribe(
+    crate::screenshot_service::screenshot_subscribe(
         state.inner().clone(),
         instance_id,
         subscriber_id,
         interval_ms,
-        handle,
-    );
-    Ok(())
+    )
+    .map_err(|e| e.to_string())
 }
 
-/// 取消实例的实时截图订阅
+/// 取消实例的实时截图订阅（幂等，不存在的实例或订阅者不报错）
 #[tauri::command]
 pub async fn maa_screenshot_unsubscribe(
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
     subscriber_id: String,
 ) -> Result<(), String> {
-    state
-        .screenshot_service
-        .unsubscribe(&instance_id, &subscriber_id);
-    Ok(())
+    crate::screenshot_service::screenshot_unsubscribe(&state, &instance_id, &subscriber_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod screenshot_release_tests {
+    use super::*;
+    use crate::commands::types::InstanceRuntime;
+    use crate::screenshot_service::{ScreenshotStream, WorkerToken};
+    use tokio::sync::Notify;
+
+    fn build_rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn release_early_returns_preserve_existing_screenshot_stream() {
+        let rt = build_rt();
+        rt.block_on(async {
+            let state = Arc::new(MaaState::default());
+            let mut runtime = InstanceRuntime::default();
+            runtime.start_generation = 7;
+            let worker = tokio::spawn(std::future::pending::<()>());
+            let abort_handle = worker.abort_handle();
+            let stream = ScreenshotStream::new(WorkerToken::next(), Arc::new(Notify::new()), worker);
+            runtime.screenshot_stream = Some(stream);
+            state.instances.lock().unwrap().insert("inst-1".into(), runtime);
+
+            // 1. 代数不匹配提前返回：不得误删 stream
+            let outcome = release_controller_handles_from_state(&state, "inst-1", false, Some(6)).unwrap();
+            assert!(matches!(outcome, DesktopReleaseOutcome::Aborted));
+            assert!(state.instances.lock().unwrap()["inst-1"].screenshot_stream.is_some());
+            assert!(!abort_handle.is_finished());
+
+            // 2. 仅桌面释放但无桌面控制器配置：不得误删 stream
+            let outcome = release_controller_handles_from_state(&state, "inst-1", true, Some(7)).unwrap();
+            assert!(matches!(outcome, DesktopReleaseOutcome::NothingToRelease));
+            assert!(state.instances.lock().unwrap()["inst-1"].screenshot_stream.is_some());
+            assert!(!abort_handle.is_finished());
+
+            // 3. controller 与 tasker 均为空（NothingToRelease）：不得误删 stream
+            let outcome = release_controller_handles_from_state(&state, "inst-1", false, None).unwrap();
+            assert!(matches!(outcome, DesktopReleaseOutcome::NothingToRelease));
+            assert!(state.instances.lock().unwrap()["inst-1"].screenshot_stream.is_some());
+            assert!(!abort_handle.is_finished());
+
+            // 4. 销毁实例时同步使 stream 失效并中止 worker
+            destroy_instance_impl(&state, "inst-1").unwrap();
+            tokio::task::yield_now().await;
+            assert!(abort_handle.is_finished());
+        });
+    }
+
+    #[test]
+    fn release_precondition_blocks_still_running_and_preserves_stream_on_early_exit() {
+        // 延迟释放路径下任务仍在运行：返回 StillRunning，不得进入释放分支
+        let outcome = check_controller_release_precondition(3, true, true, true, true, Some(3)).unwrap();
+        assert!(matches!(outcome, Some(DesktopReleaseOutcome::StillRunning)));
+
+        // 手动断开路径下任务仍在运行：返回 Err，不得进入释放分支
+        let err = check_controller_release_precondition(3, true, true, true, false, None).unwrap_err();
+        assert_eq!(err, "Task is currently running");
+
+        // 条件全部满足（空闲且持有句柄）才允许进入实际释放分支（返回 Ok(None)）
+        let proceed = check_controller_release_precondition(3, true, false, true, true, Some(3)).unwrap();
+        assert!(proceed.is_none());
+    }
 }
