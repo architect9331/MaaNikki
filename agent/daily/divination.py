@@ -45,7 +45,10 @@ MAX_CUSTOM_ROUNDS = 50
 MAX_ADJUSTMENTS = 3
 SKILL_LABELS = {"column": "垂星", "row": "月弦", "square": "秘阵"}
 DIALOGUE_CHOICE_ROI = [806, 300, 440, 260]
-SETTLEMENT_TEXT_ROI = [340, 180, 700, 380]
+# Right-hand settlement summary panel (x=680..1120): covers '占卜结束',
+# '已获得全部线索' (right edge ~x=1058), '好运未至', and '今日还可获得线索'
+# without scanning the glowing crystal ball on the left.
+SETTLEMENT_TEXT_ROI = [680, 180, 440, 380]
 REWARD_ROW_ROI = (690, 340, 410, 175)
 CAP_NOTICE_ROI = [200, 70, 880, 420]
 THREAD_CAP_RE = re.compile(r"丝线.*已达.*上限|今日丝线.*上限")
@@ -198,7 +201,9 @@ class Divination:
         """
         if self.mode != "thread" or self.gray is None:
             return None
-        icon = find(self.gray, "thread_reward", REWARD_ROW_ROI, .78)
+        # Downscaled 720p captures soften the thin 1px yarn lines (~0.76 score
+        # vs <=0.32 for all other reward icons); tooltip OCR verifies '丝线' + '持有'.
+        icon = find(self.gray, "thread_reward", REWARD_ROW_ROI, .65)
         if not icon:
             return None
         tx, ty = icon
