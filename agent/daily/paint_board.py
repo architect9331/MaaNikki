@@ -174,9 +174,12 @@ def _tight_number_roi(image, roi):
 
 def amount(rt, image, roi):
     # The crop starts after the coin. Use recognition only for short amounts
-    # (especially zero), which the text detector can skip.
+    # (especially zero), which the text detector can skip. Try the full ROI
+    # first so multi-digit balances cannot be truncated by a wide digit gap;
+    # fall back to the trimmed crop only when trailing background causes OCR
+    # to fail (e.g. '0PS'/'0RS' on single digit '0').
     tight = _tight_number_roi(image, roi)
-    candidates = (tight, roi) if tight != roi else (roi,)
+    candidates = (roi, tight) if tight != roi else (roi,)
     for box in candidates:
         data = rt.recognize("MaaNikki_Daily_OCR", {
             "roi": list(box), "only_rec": True, "expected": "^[0-9,，]+$", "threshold": .85,
