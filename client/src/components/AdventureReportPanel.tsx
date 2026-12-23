@@ -14,7 +14,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { apiGet } from '@/utils/backendApi';
+import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
+import { createListenerScope } from '@/utils/tauriListenerLifecycle';
 import { Card, Segmented, Stat } from './ui/FeaturePage';
 
 export interface AdventureReportEntry {
@@ -214,18 +216,25 @@ export function AdventureReportPanel() {
       void loadReport(undefined, { silent: true });
     };
     window.addEventListener('focus', onFocus);
-    let dispose: (() => void) | undefined;
+    const scope = createListenerScope((err) => {
+      loggers.ui.warn('Failed to cleanup adventure-report-changed listener:', err);
+    });
     if (isTauri()) {
       void listen('adventure-report-changed', () => {
+        if (scope.isDisposed()) return;
         void loadReport(undefined, { silent: true });
-      }).then((fn) => {
-        dispose = fn;
-      });
+      })
+        .then((fn) => {
+          scope.add(fn);
+        })
+        .catch((err) => {
+          loggers.ui.warn('Failed to listen adventure-report-changed:', err);
+        });
     }
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
-      dispose?.();
+      scope.dispose();
     };
   }, [loadReport]);
 

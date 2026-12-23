@@ -6,6 +6,7 @@ import { getInterfaceLangKey } from '@/i18n';
 import { loadIconAsDataUrl } from '@/services/contentResolver';
 import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
+import { setupWindowMaximizedListener } from '@/utils/tauriListenerLifecycle';
 import { GiantMeteorTitleBadge } from './GiantMeteorEasterEgg';
 
 // 平台类型
@@ -44,30 +45,16 @@ export function TitleBar() {
   useEffect(() => {
     if (!isTauri() || platform !== 'windows') return;
 
-    let unlisten: (() => void) | null = null;
-
-    const setup = async () => {
-      try {
+    return setupWindowMaximizedListener({
+      loadWindow: async () => {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        const appWindow = getCurrentWindow();
-
-        // 获取初始状态
-        setIsMaximized(await appWindow.isMaximized());
-
-        // 监听窗口状态变化
-        unlisten = await appWindow.onResized(async () => {
-          setIsMaximized(await appWindow.isMaximized());
-        });
-      } catch (err) {
+        return getCurrentWindow();
+      },
+      onMaximizedChange: setIsMaximized,
+      onError: (err) => {
         loggers.ui.warn('Failed to setup window state listener:', err);
-      }
-    };
-
-    setup();
-
-    return () => {
-      if (unlisten) unlisten();
-    };
+      },
+    });
   }, [platform]);
 
   const handleMinimize = async () => {

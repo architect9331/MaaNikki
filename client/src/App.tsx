@@ -56,6 +56,11 @@ import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetrySe
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
+import {
+  createListenerScope,
+  setupTrayTaskListeners,
+  setupWindowGeometryListeners,
+} from '@/utils/tauriListenerLifecycle';
 // register/unregisterAll 在 useEffect 内动态导入，此处仅声明类型引用
 // （动态导入可避免浏览器环境加载失败）
 let _globalShortcutModule: typeof import('@tauri-apps/plugin-global-shortcut') | null = null;
@@ -1628,66 +1633,20 @@ function App() {
   useEffect(() => {
     if (!isTauri()) return;
 
-    let unlistenResize: (() => void) | null = null;
-    let unlistenMove: (() => void) | null = null;
-    let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
-    let moveTimeout: ReturnType<typeof setTimeout> | null = null;
-
-    const setupListener = async () => {
-      try {
+    return setupWindowGeometryListeners({
+      loadWindow: async () => {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        const currentWindow = getCurrentWindow();
-
-        unlistenResize = await currentWindow.onResized(async () => {
-          if (resizeTimeout) {
-            clearTimeout(resizeTimeout);
-          }
-          resizeTimeout = setTimeout(async () => {
-            // 最大化或最小化时不保存大小
-            if (await currentWindow.isMaximized() || await currentWindow.isMinimized()) return;
-
-            const size = await getWindowSize();
-            if (size && isValidWindowSize(size.width, size.height)) {
-              setWindowSizeStore(size);
-            }
-          }, 500);
-        });
-
-        unlistenMove = await currentWindow.onMoved(async () => {
-          if (moveTimeout) {
-            clearTimeout(moveTimeout);
-          }
-          moveTimeout = setTimeout(async () => {
-            // 最大化或最小化时不保存位置（Windows 最小化会产生 -32000 坐标）
-            if (await currentWindow.isMaximized() || await currentWindow.isMinimized()) return;
-
-            const position = await getWindowPosition();
-            if (position && position.x > -10000 && position.y > -10000) {
-              setWindowPositionStore(position);
-            }
-          }, 500);
-        });
-      } catch (err) {
+        return getCurrentWindow();
+      },
+      getWindowSize,
+      getWindowPosition,
+      isValidWindowSize,
+      onSaveSize: setWindowSizeStore,
+      onSavePosition: setWindowPositionStore,
+      onError: (err) => {
         log.warn('监听窗口大小/位置变化失败:', err);
-      }
-    };
-
-    setupListener();
-
-    return () => {
-      if (unlistenResize) {
-        unlistenResize();
-      }
-      if (unlistenMove) {
-        unlistenMove();
-      }
-      if (resizeTimeout) {
-        clearTimeout(resizeTimeout);
-      }
-      if (moveTimeout) {
-        clearTimeout(moveTimeout);
-      }
-    };
+      },
+    });
   }, [setWindowSizeStore, setWindowPositionStore]);
 
   // 禁用浏览器默认右键菜单（让自定义菜单生效）
@@ -1917,47 +1876,41 @@ function App() {
   useEffect(() => {
     if (!isTauri()) return;
 
-    let unlistenStart: (() => void) | null = null;
-    let unlistenStop: (() => void) | null = null;
-
-    const setupTrayListeners = async () => {
-      try {
+    return setupTrayTaskListeners({
+      loadListen: async () => {
         const { listen } = await import('@tauri-apps/api/event');
-
-        unlistenStart = await listen('tray-start-tasks', () => {
-          log.info('收到托盘开始任务事件');
-          document.dispatchEvent(
-            new CustomEvent('mxu-start-tasks', { detail: { source: 'tray' } }),
-          );
-        });
-
-        unlistenStop = await listen('tray-stop-tasks', () => {
-          log.info('收到托盘停止任务事件');
-          document.dispatchEvent(new CustomEvent('mxu-stop-tasks', { detail: { source: 'tray' } }));
-        });
-
+        return listen;
+      },
+      onStartTasks: () => {
+        log.info('收到托盘开始任务事件');
+        document.dispatchEvent(
+          new CustomEvent('mxu-start-tasks', { detail: { source: 'tray' } }),
+        );
+      },
+      onStopTasks: () => {
+        log.info('收到托盘停止任务事件');
+        document.dispatchEvent(new CustomEvent('mxu-stop-tasks', { detail: { source: 'tray' } }));
+      },
+      onRegistered: () => {
         log.info('托盘事件监听已注册');
-      } catch (err) {
+      },
+      onError: (err) => {
         log.warn('注册托盘事件监听失败:', err);
-      }
-    };
-
-    setupTrayListeners();
-
-    return () => {
-      if (unlistenStart) unlistenStart();
-      if (unlistenStop) unlistenStop();
-    };
+      },
+    });
   }, []);
 
   useEffect(() => {
     if (!isTauri()) return;
 
-    let unlisten: (() => void) | null = null;
+    const scope = createListenerScope((err) => {
+      log.warn('清理停止自身事件监听失败:', err);
+    });
 
     const setupSelfStopListener = async () => {
       try {
-        unlisten = await maaService.onSelfStopRequested(async ({ instanceId }) => {
+        const unlisten = await maaService.onSelfStopRequested(async ({ instanceId }) => {
+          if (scope.isDisposed()) return;
           log.info(`[self-stop#${instanceId}] 收到停止自身请求`);
           try {
             const stopped = await stopInstanceTasksAndExitApp(instanceId);
@@ -1968,7 +1921,9 @@ function App() {
             log.error(`[self-stop#${instanceId}] 停止自身流程失败:`, error);
           }
         });
+        scope.add(unlisten);
       } catch (error) {
+        scope.dispose();
         log.warn('注册停止自身事件监听失败:', error);
       }
     };
@@ -1976,7 +1931,7 @@ function App() {
     void setupSelfStopListener();
 
     return () => {
-      if (unlisten) unlisten();
+      scope.dispose();
     };
   }, []);
 
