@@ -2,7 +2,9 @@
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date
+from itertools import count
 from pathlib import Path
+import re
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -11,7 +13,9 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
-from daily.divination import ENTRY, Divination, WALK, approach_key, near, prompt, result_action
+from daily.divination import (
+    ENTRY, STREET, Divination, WALK, approach_key, detail, near, prompt, result_action,
+)
 from daily.divination_board import Board, CENTERS, GLYPHS, Move, PALETTE, SKILLS, digits, read_board, template
 from navigation.models import NavigationError
 from task_control import TaskStopped
@@ -51,6 +55,43 @@ def deal():
     return image
 
 
+def bgr(g):
+    return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+
+
+def panel():
+    """The 露珀之家 detail on the big map: name bottom-left, 传送 bottom-right."""
+    g = np.zeros((720, 1280), np.uint8)
+    put(g, "destination", 120, 520)
+    put(g, "teleport", 1050, 640)
+    return bgr(g)
+
+
+def spire_map():
+    """The big map with the spire near the 真真占卜 pin and no detail open."""
+    g = np.zeros((720, 1280), np.uint8)
+    put(g, "map", 150, 520)
+    put(g, "spire", 520, 430)
+    return bgr(g)
+
+
+def banner():
+    """A skill's target selection: its banner replaces the board header."""
+    g = cv2.cvtColor(deal(), cv2.COLOR_BGR2GRAY)
+    g[40:95, 500:780] = 0
+    put(g, "skill", 574, 58)
+    return bgr(g)
+
+
+def locator_at(**pose):
+    """A street locator; nearby_pose reads the atlas's score floor from its spec."""
+    locator = Mock()
+    locator.spec = STREET
+    if pose:
+        locator.locate.return_value = Mock(**pose)
+    return locator
+
+
 def runtime(im):
     rt = Mock(stopped=False, _focus_generation=0)
     rt.observation_generation.return_value = 0
@@ -60,6 +101,18 @@ def runtime(im):
     rt.finish.return_value = ("main", True)
     rt.pause.return_value = rt.action.return_value = True
     return rt
+
+
+def screens(rt, before, after, swallowed):
+    """The game ignores the first ``swallowed`` clicks, then shows ``after``."""
+    clicks = []
+    def action(name, **fields):
+        if name == "Click":
+            clicks.append(fields["target"])
+        return True
+    rt.action.side_effect = action
+    rt.capture.side_effect = lambda: after if len(clicks) > swallowed else before
+    return clicks
 
 
 class DivinationTests(unittest.TestCase):
@@ -72,8 +125,7 @@ class DivinationTests(unittest.TestCase):
             frames.append(cv2.cvtColor(g, cv2.COLOR_GRAY2BGR))
         rt = runtime(frames[0])
         rt.capture.side_effect = frames
-        locator = Mock()
-        locator.locate.return_value = Mock(x=180, y=110, score=.9, heading=None)
+        locator = locator_at(x=180, y=110, score=.9, heading=None)
         Divination(rt).approach(locator)
         rt.key.assert_called_once_with("interact", .45)
         rt.hold.assert_not_called()
@@ -81,7 +133,7 @@ class DivinationTests(unittest.TestCase):
 
     def test_recover_from_street_then_confirm_ocr(self):
         pose = Mock(x=180, y=110, score=.9, heading=43)
-        locator = Mock()
+        locator = locator_at()
         locator.locate.return_value = pose
         rt = runtime(np.zeros((720, 1280, 3), np.uint8))
         rt.text.side_effect = ["", "", "对话", "对话"]
@@ -96,9 +148,8 @@ class DivinationTests(unittest.TestCase):
     def test_approach_never_blindly_interacts_or_walks_indefinitely(self):
         for main, reliable, heading, steps in ((False, True, 43, 0), (True, False, 43, 0),
                                                 (True, True, None, 0), (True, True, 43, 3)):
-            locator = Mock()
-            locator.locate.return_value = Mock(x=180, y=110, score=.9, heading=heading,
-                                               position_reliable=reliable)
+            locator = locator_at(x=180, y=110, score=.9, heading=heading,
+                                 position_reliable=reliable)
             rt = runtime(np.zeros((720, 1280, 3), np.uint8))
             rt.hit.return_value = main
             rt.text.return_value = ""
@@ -236,7 +287,7 @@ class DivinationTests(unittest.TestCase):
         self.assertIsNone(result_action(g))
 
     def test_near_spire_checks_confidence_and_distance(self):
-        locator = Mock()
+        locator = locator_at()
         p = WALK.points[0]
         pose = locator.locate.return_value
         pose.position_reliable, pose.score = True, .88
@@ -267,8 +318,9 @@ class DivinationTests(unittest.TestCase):
         with patch.object(Board, "choose", return_value=Move(0, frozenset(range(0, 36, 6)), "column")), \
                 patch("daily.divination.time.monotonic", side_effect=range(100)):
             self.assertFalse(Divination(rt).run())
+        # The skill button is tried three times; no card is ever clicked.
         self.assertEqual([c.kwargs["target"] for c in rt.action.call_args_list
-                          if c.args[0] == "Click"], [[1042, 260]])
+                          if c.args[0] == "Click"], [[1042, 260]] * 3)
 
     def test_no_duplicate_click_when_deal_does_not_change(self):
         rt = runtime(deal())
@@ -334,6 +386,150 @@ class DivinationTests(unittest.TestCase):
             d.run()
         rt.action.assert_not_called()
 
+
+    def test_skill_button_clicked_again_only_while_the_plain_board_stays(self):
+        board, chosen = deal(), banner()
+        for swallowed in (0, 1, 2):
+            with self.subTest(swallowed=swallowed):
+                rt = runtime(board)
+                clicks = screens(rt, board, chosen, swallowed)
+                d = Divination(rt)
+                d.capture()
+                with patch("daily.divination.time.monotonic", side_effect=count()):
+                    d.select_skill("square")
+                self.assertEqual(clicks, [[1042, 527]] * (swallowed + 1))
+                self.assertEqual(rt.log.call_count, swallowed)
+
+    def test_skill_button_stops_after_three_clicks_or_when_the_board_leaves(self):
+        board = deal()
+        for after, swallowed, made in ((board, 3, 3), (np.zeros_like(board), 0, 1)):
+            with self.subTest(clicks=made):
+                rt = runtime(board)
+                clicks = screens(rt, board, after, swallowed)
+                d = Divination(rt)
+                d.capture()
+                with patch("daily.divination.time.monotonic", side_effect=count()), \
+                        self.assertRaisesRegex(NavigationError, "^超时，未能确认灵技目标选择$"):
+                    d.select_skill("square")
+                self.assertEqual(clicks, [[1042, 527]] * made)
+
+    def test_skill_target_clicked_again_only_while_the_banner_stays(self):
+        board, chosen = deal(), banner()
+        move = Move(14, frozenset({14}), "square")
+        for swallowed in (0, 1, 2, 3):
+            with self.subTest(swallowed=swallowed):
+                rt = runtime(chosen)
+                clicks = screens(rt, chosen, board, swallowed)
+                d = Divination(rt)
+                d.capture()
+                with patch("daily.divination.time.monotonic", side_effect=count()):
+                    if swallowed == 3:
+                        with self.assertRaisesRegex(NavigationError, "灵技目标点击未生效"):
+                            d.cast_skill_target(move)
+                    else:
+                        d.cast_skill_target(move)
+                self.assertEqual(clicks, [list(CENTERS[14])] * min(swallowed + 1, 3))
+
+    def test_spire_clicked_again_only_while_the_map_shows_it(self):
+        for swallowed in (0, 1, 2):
+            with self.subTest(swallowed=swallowed):
+                rt = runtime(spire_map())
+                rt.text.return_value = ""
+                clicks = screens(rt, spire_map(), panel(), swallowed)
+                d = Divination(rt)
+                d.capture()
+                with patch("daily.divination.time.monotonic", side_effect=count()):
+                    self.assertEqual(d.select_spire((530, 443)), ("detail", None))
+                self.assertEqual(clicks, [[530, 443]] * (swallowed + 1))
+
+    def test_locked_spire_is_reported_without_clicking_again(self):
+        rt = runtime(spire_map())
+        rt.text.return_value = "未解锁"
+        clicks = screens(rt, spire_map(), spire_map(), 3)
+        d = Divination(rt)
+        d.capture()
+        with patch("daily.divination.time.monotonic", side_effect=count()), \
+                self.assertRaisesRegex(NavigationError, "尚未解锁"):
+            d.select_spire((530, 443))
+        self.assertEqual(clicks, [[530, 443]])
+
+    def test_teleport_clicked_again_only_while_the_detail_stays(self):
+        shown, gone = panel(), np.zeros((720, 1280, 3), np.uint8)
+        for swallowed in (0, 1, 2, 3):
+            with self.subTest(swallowed=swallowed):
+                rt = runtime(shown)
+                clicks = screens(rt, shown, gone, swallowed)
+                d = Divination(rt)
+                d.capture()
+                with patch("daily.divination.time.monotonic", side_effect=count()):
+                    d.teleport(detail(d.gray))
+                # After the third click the landing wait decides; teleport never raises.
+                self.assertEqual(clicks, [[1085, 657]] * min(swallowed + 1, 3))
+                self.assertEqual(rt.log.call_count, min(swallowed, 2))
+
+    def test_teleport_judges_the_closed_detail_by_its_name_not_the_button(self):
+        shown, gone = panel(), np.zeros((720, 1280, 3), np.uint8)
+        g = np.zeros((720, 1280), np.uint8)
+        put(g, "destination", 120, 520)
+        name_only = bgr(g)
+        # count() gives each click three polled frames and one recheck frame.
+        for after_click, expected in (
+                ([name_only], 2),                       # a polled frame misses the button: keep waiting
+                ([shown, shown, shown, name_only], 1)):  # the recheck misses it: nowhere to click
+            with self.subTest(expected=expected):
+                rt = runtime(shown)
+                clicks = screens(rt, shown, gone, 1)
+                later, frames = rt.capture.side_effect, iter([shown] + after_click)
+                def capture():
+                    frame = next(frames, None)
+                    return later() if frame is None else frame
+                rt.capture.side_effect = capture
+                d = Divination(rt)
+                d.capture()
+                with patch("daily.divination.time.monotonic", side_effect=count()):
+                    d.teleport(detail(d.gray))
+                self.assertEqual(clicks, [[1085, 657]] * expected)
+
+    def test_stop_during_the_landing_explanation_stays_a_stop(self):
+        rt = runtime(np.zeros((720, 1280, 3), np.uint8))
+        rt.hit.return_value = True
+        locator = locator_at()
+        locator.locate.side_effect = TaskStopped("stop")
+        d = Divination(rt)
+        d.capture()
+        with self.assertRaises(TaskStopped):
+            d.landing_problem(locator)
+
+    def test_landing_timeout_names_what_the_last_frame_showed(self):
+        far = dict(x=150, y=150, score=.9, heading=None, position_reliable=True)
+        weak = dict(x=102, y=190, score=.5, heading=None, position_reliable=False)
+        black = np.zeros((720, 1280, 3), np.uint8)
+        for image, main, pose, expected in (
+                (panel(), False, far, "画面仍停留在露珀之家传送详情"),
+                (black, False, far, "未识别到游戏主界面"),
+                (black, True, far, "已在游戏主界面，小地图位置 (150, 150)，距落点 62，匹配度 0.90"),
+                (black, True, weak, "已在游戏主界面，但小地图匹配度 0.50 不足"),
+                (black, True, None, "已在游戏主界面，但小地图未能匹配露珀之家街区")):
+            with self.subTest(expected=expected):
+                rt = runtime(image)
+                rt.hit.return_value = main
+                locator = locator_at(**(pose or {}))
+                if pose is None:
+                    locator.locate.side_effect = NavigationError("no match")
+                with patch("daily.divination.time.monotonic", side_effect=count(0, 5)), \
+                        self.assertRaisesRegex(NavigationError,
+                                               "^" + re.escape(f"超时，未能确认露珀之家落点（{expected}）") + "$"):
+                    Divination(rt).land(locator)
+                rt.action.assert_not_called()
+
+    def test_landing_needs_two_frames_on_the_street(self):
+        rt = runtime(np.zeros((720, 1280, 3), np.uint8))
+        rt.hit.return_value = True
+        locator = locator_at(x=102, y=190, score=.9, heading=None, position_reliable=True)
+        with patch("daily.divination.time.monotonic", side_effect=count()):
+            Divination(rt).land(locator)
+        self.assertEqual(rt.capture.call_count, 2)
+        rt.action.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
