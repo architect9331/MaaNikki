@@ -304,7 +304,8 @@ class DivinationTests(unittest.TestCase):
         pages = [image]
         for count in (2, 1, 0):
             end = cv2.cvtColor(settlement(count), cv2.COLOR_GRAY2BGR)
-            pages.extend((image, image, image, end, end))
+            # The frame after the settlement click shows that its button has gone.
+            pages.extend((image, image, image, end, end, image if count else np.zeros_like(image)))
         rt.capture.side_effect = pages + [np.zeros_like(image)]
         with patch("daily.divination.AccountState.for_runtime") as bind:
             self.assertTrue(Divination(rt).run())
@@ -452,6 +453,37 @@ class DivinationTests(unittest.TestCase):
                 self.assertRaisesRegex(NavigationError, "尚未解锁"):
             d.select_spire((530, 443))
         self.assertEqual(clicks, [[530, 443]])
+
+    def test_settlement_button_clicked_again_only_while_the_page_stays(self):
+        page, gone = bgr(settlement(0)), np.zeros((720, 1280, 3), np.uint8)
+        for name, label, point in (("again", "再来一局", [967, 577]), ("exit", "退出", [813, 577])):
+            for swallowed in (0, 1, 2, 3):
+                with self.subTest(name=name, swallowed=swallowed):
+                    rt = runtime(page)
+                    clicks = screens(rt, page, gone, swallowed)
+                    d = Divination(rt)
+                    d.capture()
+                    with patch("daily.divination.time.monotonic", side_effect=count()):
+                        if swallowed < 3:
+                            d.leave_settlement(name, point)
+                        else:
+                            with self.assertRaisesRegex(NavigationError, f"^{label}按钮点击未生效，仍停留在结算页$"):
+                                d.leave_settlement(name, point)
+                    self.assertEqual(clicks, [point] * min(swallowed + 1, 3))
+                    self.assertEqual(rt.log.call_count, min(swallowed, 2))
+
+    def test_thread_rounds_leave_each_settlement_through_the_checked_click(self):
+        # 12-25: 再来一局 was swallowed after round 1 of a thread run and never repeated.
+        page, board = bgr(settlement(0)), deal()
+        rt = runtime(page)
+        clicks = screens(rt, page, board, 1)
+        d = Divination(rt, {"mode": "rounds", "max_rounds": 2})
+        d.capture()
+        with patch.object(Divination, "play", return_value=(0, (967, 577), (813, 577))), \
+                patch("daily.divination.time.monotonic", side_effect=count()):
+            d.play_rounds()
+        # Round 1: 再来一局 twice (the first is ignored); round 2 is the last: 退出 once.
+        self.assertEqual(clicks, [[967, 577], [967, 577], [813, 577]])
 
     def test_teleport_clicked_again_only_while_the_detail_stays(self):
         shown, gone = panel(), np.zeros((720, 1280, 3), np.uint8)

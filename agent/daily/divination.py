@@ -50,6 +50,7 @@ DIALOGUE_CHOICE_ROI = [806, 300, 440, 260]
 # without scanning the glowing crystal ball on the left.
 SETTLEMENT_TEXT_ROI = [680, 180, 440, 380]
 REWARD_ROW_ROI = (690, 340, 410, 175)
+RESULT_BUTTONS = {"again": ("再来一局", (877, 547, 196, 78)), "exit": ("退出", (747, 551, 132, 63))}
 CAP_NOTICE_ROI = [200, 70, 880, 420]
 THREAD_CAP_RE = re.compile(r"丝线.*已达.*上限|今日丝线.*上限")
 THREAD_HOLDING_RE = re.compile(r"持有[:：]?(\d+)")
@@ -700,6 +701,14 @@ class Divination:
 
         account.update(_update)
 
+    def leave_settlement(self, name, target):
+        """Click 再来一局 or 退出; a swallowed click leaves the settlement page up."""
+        label, roi = RESULT_BUTTONS[name]
+        self.stage = "离开结算页"
+        if not self.click_until(f"{label}按钮", target, lambda g: not find(g, name, roi),
+                                lambda g: find(g, name, roi), 3.5):
+            raise NavigationError(f"{label}按钮点击未生效，仍停留在结算页")
+
     def play_rounds(self, account=None, day=None):
         if self.mode == "clues":
             previous = MAX_ROUNDS
@@ -712,7 +721,7 @@ class Divination:
                     raise NavigationError("剩余线索没有减少，不再开局")
                 if count and game == MAX_ROUNDS:
                     raise NavigationError("达到三局上限，不再开局")
-                self.click(target)
+                self.leave_settlement("again" if count else "exit", target)
                 if count == 0:
                     self.wait("返回主界面", lambda _: self.rt.hit(MAIN, image=self.image), 16)
                     return
@@ -781,12 +790,12 @@ class Divination:
             self._record_progress(account, day, clues_done=(count == 0))
             if stop_reason:
                 self.log(f"{stop_reason}，退出占卜。")
-                self.click(exit_pt)
+                self.leave_settlement("exit", exit_pt)
                 self.wait("返回主界面", lambda _: self.rt.hit(MAIN, image=self.image), 16)
                 if thread_done:
                     self._record_progress(account, day, clues_done=(count == 0), thread_done=True)
                 return
-            self.click(again_pt)
+            self.leave_settlement("again", again_pt)
 
     def run(self):
         try:
