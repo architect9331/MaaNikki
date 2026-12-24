@@ -168,6 +168,7 @@ class Divination:
         self.bag_thread_prev = None
         self.thread_capped = False
         self._already_done_at_npc = False
+        self.network_dismissed = 0
 
     def _ocr_text(self, roi, image=None):
         raw = self.rt.text(roi, image=self.image if image is None else image)
@@ -295,10 +296,20 @@ class Divination:
             raise NavigationError("功能教程未能关闭")
         return result is True
 
-    def wait(self, label, detect, seconds=8, *, stable=1, allow_tutorial=False):
+    def _dismiss_network_notice(self):
+        """Close the 「网络状况不佳」 notice through the shared GameUI helper."""
+        result = self.rt.ui.dismiss_network_notice()
+        if result is False:
+            raise NavigationError("「网络状况不佳」提示未能关闭")
+        if result:
+            self.network_dismissed += 1
+        return result
+
+    def wait(self, label, detect, seconds=8, *, stable=1, allow_tutorial=False, network=False):
         self.stage = label
         deadline = time.monotonic() + seconds
         last, hits = None, 0
+        next_network_check = time.monotonic() + 2
         while time.monotonic() < deadline:
             self.capture()
             value = detect(self.gray)
@@ -306,6 +317,13 @@ class Divination:
                 deadline = time.monotonic() + seconds
                 last, hits = None, 0
                 continue
+            if network and not value and time.monotonic() >= next_network_check:
+                started = time.monotonic()
+                if self._dismiss_network_notice():
+                    deadline += time.monotonic() - started
+                    last, hits = None, 0
+                    continue
+                next_network_check = time.monotonic() + 2
             hits = hits + 1 if value and value == last else int(bool(value))
             if hits >= stable:
                 return value
@@ -359,8 +377,21 @@ class Divination:
                 )
 
     def travel(self, locator, inputs):
-        self.stage = "打开奇想日历"
         self.log("前往露珀之家。")
+        for attempt in range(3):
+            before = self.network_dismissed
+            try:
+                self.teleport_home(locator)
+                break
+            except NavigationError:
+                # Only a teleport interrupted by the notice is worth repeating.
+                if attempt == 2 or self.network_dismissed == before:
+                    raise
+                self.log(f"传送时遇到「网络状况不佳」，重新传送（第 {attempt + 2} 次）。")
+        self.after_landing(locator, inputs)
+
+    def teleport_home(self, locator):
+        self.stage = "打开奇想日历"
         if not self.rt.ui.calendar():
             raise NavigationError("未能进入奇想日历")
         self.wait("奇想日历", lambda _: self.rt.hit("MaaNikki_CalendarReady", image=self.image))
@@ -380,8 +411,10 @@ class Divination:
         target = self.wait("露珀之家传送按钮", detail, stable=2)
         self.click(target)
         self.wait("露珀之家落点", lambda _: self.rt.hit(MAIN, image=self.image)
-                  and near(locator, self.image, WALK.points[0], WALK.start_radius), 55, stable=2)
+                  and near(locator, self.image, WALK.points[0], WALK.start_radius), 55, stable=2,
+                  network=True)
 
+    def after_landing(self, locator, inputs):
         from navigation.session import create_navigator
         from navigation.teleport import Teleporter
         self.stage = "步行至希比娅"
