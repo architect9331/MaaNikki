@@ -15,7 +15,7 @@ def _text(rt, frame, roi, label, *, detect=False):
 
 
 def staff_selected(rt):
-    return bool(_text(rt, rt.capture(), [130, 340, 45, 21], "法杖"))
+    return bool(_text(rt, rt.frame(), [130, 340, 45, 21], "法杖"))
 
 
 def select_staff(rt):
@@ -98,16 +98,21 @@ def ensure_element(rt, inputs, binding):
         for _ in range(16):
             if not rt.pause(0.15):
                 return
+            generation = inputs.generation
             frame = rt.capture()
             if frame is None or not rt.hit("MaaNikki_MainDetected", image=frame):
                 previous = None
                 continue
             matched = element_score(frame) >= 0.60
-            if matched == previous:
+            if inputs.generation != generation:
+                previous = None
+                continue
+            observation = (generation, matched)
+            if observation == previous:
                 if matched:
                     return
                 break
-            previous = matched
+            previous = observation
         else:
             raise NavigationError("未能稳定识别大世界法杖属性图标。")
         if attempt == max_switches:

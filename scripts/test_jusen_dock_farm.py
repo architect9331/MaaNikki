@@ -190,7 +190,9 @@ class FarmingTests(unittest.TestCase):
              patch.object(farm.shadow_staff, "element_score", return_value=.92) as score:
             self.assertTrue(self.rt.run({"suit": "shadow", "rounds": 2, "batch_size": 1}))
         select.assert_called_once_with(self.rt)
-        self.rt.ui.click_asset.assert_called_once_with("ButtonAbilitySave")
+        self.rt.ui.asset.assert_called_once_with("ButtonAbilitySave", image=self.rt.capture.return_value)
+        self.rt.ui.click_box.assert_called_once_with(self.rt.ui.asset.return_value,
+                                                     focus_generation=self.rt._focus_generation)
         self.assertEqual(score.call_count, 6)
         self.assertEqual(self.rt._exit_jihua_to_camp.call_count, 2)
         self.assertEqual(actions.mock_calls, [
@@ -214,6 +216,33 @@ class FarmingTests(unittest.TestCase):
             call(inputs, parse_key("E"), .1), call(inputs, parse_key("F"), 1.0),
         ])
         inputs.hold.assert_called_once_with("attack", 2.851, restore=False)
+
+    def test_shadow_changed_plan_before_save_aborts(self):
+        with patch.object(farm, "Ability") as helper, patch.object(farm.shadow_staff, "select_staff"):
+            helper.return_value.plan_selected.side_effect = [True, False]
+            self.assertFalse(self.rt.run({"suit": "shadow", "ability_plan": 4, "rounds": 1}))
+        self.rt.ui.click_box.assert_not_called()
+        self.rt.ui.click_asset.assert_not_called()
+        self.rt._enter_jihua_realm.assert_not_called()
+
+    def test_shadow_current_plan_lost_staff_before_save_aborts(self):
+        with patch.object(farm.shadow_staff, "select_staff"), \
+             patch.object(farm.shadow_staff, "staff_selected", return_value=False):
+            self.assertFalse(self.rt.run({"suit": "shadow", "rounds": 1}))
+        self.rt.ui.click_box.assert_not_called()
+        self.rt.ui.click_asset.assert_not_called()
+
+    def test_shadow_element_requires_two_observations_after_focus_change(self):
+        inputs = Mock(generation=0)
+
+        def score(frame):
+            inputs.generation = int(self.rt.capture.call_count > 1)
+            return .9
+
+        with patch.object(farm.shadow_staff, "element_score", side_effect=score):
+            farm.shadow_staff.ensure_element(self.rt, inputs, parse_key("E"))
+        self.assertEqual(self.rt.capture.call_count, 4)
+        self.rt._hold_binding.assert_not_called()
 
     def test_shadow_missing_staff_never_saves(self):
         self.rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(

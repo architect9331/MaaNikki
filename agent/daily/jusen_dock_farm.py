@@ -1176,14 +1176,24 @@ class JusenDockFarmRun(Runtime):
             helper = Ability(actions, "刷怪", "", "", "farm", "farm")
             if not helper.change_plan(plan) or not helper.plan_selected():
                 raise NavigationError(f"未能切换到能力方案 {plan}。")
-        if shadow:
-            shadow_staff.select_staff(self)
 
         def selected():
             return (self.ui.ability_page_visible() and (not plan or helper.plan_selected())
                     and (not shadow or shadow_staff.staff_selected(self)))
 
-        if not self.ui.click_asset("ButtonAbilitySave") or not self.ui.wait_page(selected):
+        if shadow:
+            self.check_focus()
+            generation = self._focus_generation
+            shadow_staff.select_staff(self)
+            # Never retry a save on a different plan after a focus change.
+            with self.observe(fresh=True):
+                if not selected():
+                    raise NavigationError("保存前未能确认所选能力方案和法杖，取消保存。")
+                save_box = self.ui.asset("ButtonAbilitySave", image=self.frame())
+            saved = save_box and self.ui.click_box(save_box, focus_generation=generation) and self.pause(0.3)
+        else:
+            saved = self.ui.click_asset("ButtonAbilitySave")
+        if not saved or not self.ui.wait_page(selected):
             raise NavigationError("未能保存能力配置。")
         if not self.main():
             raise NavigationError("切换能力方案后未能返回大世界。")
