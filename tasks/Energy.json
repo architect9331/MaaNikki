@@ -276,6 +276,18 @@
             "description": "在素材激化界面用来兑换奖励的收集材料：可选数量最多或按首选与备选顺序；焕新备料、激化双倍、默认副本、闪光补噗灵与朝夕心愿激化共用此设置。",
             "cases": [
                 {
+                    "name": "Most",
+                    "label": "选择数量最多的材料",
+                    "pipeline_override": {
+                        "MaaNikki_Jihua_MaterialMostOpen": {
+                            "enabled": true
+                        },
+                        "MaaNikki_Jihua_Material": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
                     "name": "Priority",
                     "label": "按优先级选择",
                     "option": [
@@ -289,21 +301,9 @@
                             "enabled": true
                         }
                     }
-                },
-                {
-                    "name": "Most",
-                    "label": "选择数量最多的材料",
-                    "pipeline_override": {
-                        "MaaNikki_Jihua_MaterialMostOpen": {
-                            "enabled": true
-                        },
-                        "MaaNikki_Jihua_Material": {
-                            "enabled": false
-                        }
-                    }
                 }
             ],
-            "default_case": "Priority"
+            "default_case": "Most"
         },
         "JihuaMaterials": {
             "type": "input",

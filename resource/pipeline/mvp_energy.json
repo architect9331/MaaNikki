@@ -139,7 +139,7 @@
     "custom_action": "nikki.ui_click"
   },
   "MaaNikki_Jihua_MaterialMostOpen": {
-    "enabled": false,
+    "enabled": true,
     "recognition": "DirectHit",
     "action": "Custom",
     "post_delay": 250,
@@ -153,7 +153,7 @@
     }
   },
   "MaaNikki_Jihua_Material": {
-    "enabled": true,
+    "enabled": false,
     "recognition": "OCR",
     "roi": [
       35,
