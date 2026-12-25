@@ -3,6 +3,8 @@
 //! 基于 axum 提供 HTTP API，供浏览器客户端（本机/局域网/公网）访问。
 //! 与 Tauri invoke IPC 并列，实现同一套后端状态的双通道访问。
 
+mod control;
+
 #[cfg(not(debug_assertions))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -26,6 +28,7 @@ use rust_embed::RustEmbed;
 #[cfg(debug_assertions)]
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use crate::automation_contract::ControlSession;
 use crate::commands::{
     app_config::AppConfigState,
     maa_agent::{start_tasks_impl, stop_agent_impl},
@@ -766,11 +769,13 @@ struct WebState {
     maa_state: Arc<MaaState>,
     app_handle: tauri::AppHandle,
     ws_broadcast: Arc<WsBroadcast>,
+    control_session: Option<Arc<ControlSession>>,
 }
 
 /// 启动 Web 服务器（在独立的 tokio 任务中运行，不阻塞 Tauri 启动）
 ///
 /// `allow_lan_access` 为 true 时绑定 0.0.0.0（局域网可访问），否则绑定 127.0.0.1（仅本机）。
+/// 传入 `control_session` 时强制仅绑定 127.0.0.1，并在绑定端口后原子写入控制文件。
 pub async fn start_web_server(
     app_config: Arc<AppConfigState>,
     maa_state: Arc<MaaState>,
@@ -778,12 +783,15 @@ pub async fn start_web_server(
     ws_broadcast: Arc<WsBroadcast>,
     port: u16,
     allow_lan_access: bool,
+    control_session: Option<Arc<ControlSession>>,
 ) {
+    let allow_lan_access = allow_lan_access && control_session.is_none();
     let state = WebState {
         app_config,
         maa_state,
         app_handle,
         ws_broadcast,
+        control_session: control_session.clone(),
     };
 
     // 启动前即初始化会话令牌
@@ -902,8 +910,10 @@ pub async fn start_web_server(
         )
         // 本地文件代理（浏览器通过此端点访问 exe 目录下的公开资源文件）
         .route("/local-file", get(handle_serve_local_file))
-        .with_state(state)
-        .layer(middleware::from_fn(api_auth_middleware));
+        .layer(middleware::from_fn(api_auth_middleware))
+        // 仅此端点使用独立的回环地址和 X-Stop-Token 校验，仍受外层 Host 校验保护。
+        .route("/system/stop-and-quit", post(control::handle_stop_and_quit))
+        .with_state(state);
 
     // 主路由：API + 静态前端页面
     let mut app: Router = Router::new().nest("/api", api_routes);
@@ -1043,7 +1053,17 @@ pub async fn start_web_server(
                     actual_port
                 );
             }
-            if let Err(e) = axum::serve(listener, app).await {
+            if let Some(session) = control_session.as_deref() {
+                if let Err(err) = session.publish(actual_port) {
+                    log::error!("写入控制文件失败: {err}");
+                }
+            }
+            if let Err(e) = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            {
                 log::error!("Web server error: {}", e);
             }
         }

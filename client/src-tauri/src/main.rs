@@ -45,6 +45,12 @@ fn elevation_parameters(cli: &mxu_lib::commands::system::Cli) -> Option<String> 
             run_report.to_string_lossy()
         )));
     }
+    if let Some(control_file) = &cli.control_file {
+        arguments.push(quote_windows_argument(&format!(
+            "--control-file={}",
+            control_file.to_string_lossy()
+        )));
+    }
     (!arguments.is_empty()).then(|| arguments.join(" "))
 }
 
@@ -139,11 +145,12 @@ mod tests {
             quit_after_run: true,
             list_instances: false,
             run_report: Some(PathBuf::from(r"D:\自动 代理\报告\run.json")),
+            control_file: Some(PathBuf::from(r"D:\自动 代理\控制\control.json")),
         };
         let params = elevation_parameters(&cli).unwrap();
         assert_eq!(
             params,
-            r#"--autostart "--instance=全套 日常" --quit-after-run "--run-report=D:\自动 代理\报告\run.json""#
+            r#"--autostart "--instance=全套 日常" --quit-after-run "--run-report=D:\自动 代理\报告\run.json" "--control-file=D:\自动 代理\控制\control.json""#
         );
     }
 }

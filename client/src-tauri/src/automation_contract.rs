@@ -67,11 +67,223 @@ pub struct FinalizeRunRequest {
 }
 
 static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
+static EXTERNAL_STOP_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static RUN_REPORT_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 static CLI_INSTANCE_NAME: OnceLock<Option<String>> = OnceLock::new();
+static CONTROL_FILE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static PROCESS_STARTED_AT: OnceLock<String> = OnceLock::new();
 static REPORT_SNAPSHOT_PROVIDER: OnceLock<Arc<dyn Fn() -> ReportDataSnapshot + Send + Sync>> =
     OnceLock::new();
+
+/// 控制发现文件契约（`--control-file`，schema_version: 1）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlInfo {
+    pub schema_version: u32,
+    pub pid: u32,
+    pub webserver_port: u16,
+    pub stop_token: String,
+    pub instance_id: String,
+    pub instance_name: String,
+}
+
+/// 单次 `--control-file` 运行时控制会话（持有私有令牌与路径，避免字段泄漏）。
+#[derive(Debug, Clone)]
+pub struct ControlSession {
+    path: PathBuf,
+    stop_token: String,
+    instance_id: String,
+    instance_name: String,
+}
+
+impl ControlSession {
+    pub fn new(
+        path: PathBuf,
+        instance_id: String,
+        instance_name: String,
+    ) -> Result<Self, String> {
+        let stop_token = generate_stop_token_hex()?;
+        Ok(Self {
+            path,
+            stop_token,
+            instance_id,
+            instance_name,
+        })
+    }
+
+    pub fn from_token(
+        path: PathBuf,
+        stop_token: String,
+        instance_id: String,
+        instance_name: String,
+    ) -> Self {
+        Self {
+            path,
+            stop_token,
+            instance_id,
+            instance_name,
+        }
+    }
+
+    /// 确认端口和实例后才发布控制文件，写入失败时不接管原文件的清理。
+    pub fn publish(&self, port: u16) -> Result<(), String> {
+        if self.instance_id.is_empty() || self.instance_name.is_empty() {
+            return Err("未能确定自动执行实例".to_string());
+        }
+        write_control_info(&self.path, &self.build_info(port))?;
+        let _ = CONTROL_FILE_PATH.set(self.path.clone());
+        Ok(())
+    }
+
+    pub fn stop_token(&self) -> &str {
+        &self.stop_token
+    }
+
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    pub fn instance_name(&self) -> &str {
+        &self.instance_name
+    }
+
+    pub fn build_info(&self, webserver_port: u16) -> ControlInfo {
+        ControlInfo {
+            schema_version: 1,
+            pid: std::process::id(),
+            webserver_port,
+            stop_token: self.stop_token.clone(),
+            instance_id: self.instance_id.clone(),
+            instance_name: self.instance_name.clone(),
+        }
+    }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut encoded, "{byte:02x}");
+    }
+    encoded
+}
+
+fn fill_random_bytes(buf: &mut [u8]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        let len = u32::try_from(buf.len()).map_err(|_| "随机缓冲区长度溢出".to_string())?;
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                len,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(format!("BCryptGenRandom 失败: NTSTATUS=0x{status:08x}"));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        let mut file = std::fs::File::open("/dev/urandom")
+            .map_err(|err| format!("打开 /dev/urandom 失败: {err}"))?;
+        file.read_exact(buf)
+            .map_err(|err| format!("读取 /dev/urandom 失败: {err}"))
+    }
+}
+
+/// 生成 32 字节（64 位小写 hex）一次性随机停机令牌。
+pub fn generate_stop_token_hex() -> Result<String, String> {
+    let mut raw = [0u8; 32];
+    fill_random_bytes(&mut raw)?;
+    Ok(encode_hex(&raw))
+}
+
+/// 常量时间字符串比对（拒绝空字符串），避免停机令牌比对泄漏时序信息。
+pub fn constant_time_eq(expected: &str, actual: &str) -> bool {
+    let a = expected.as_bytes();
+    let b = actual.as_bytes();
+    let mut diff = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    for idx in 0..max_len {
+        let ab = *a.get(idx).unwrap_or(&0);
+        let bb = *b.get(idx).unwrap_or(&0);
+        diff |= usize::from(ab ^ bb);
+    }
+    diff == 0 && !a.is_empty()
+}
+
+/// 将 `ControlInfo v1` 原子写入指定控制文件。
+pub fn write_control_info(path: &Path, info: &ControlInfo) -> Result<(), String> {
+    write_json_atomic(path, info)
+}
+
+/// 删除已配置的控制文件（幂等；文件不存在时忽略）。
+pub fn cleanup_control_file() {
+    let Some(path) = CONTROL_FILE_PATH.get() else {
+        return;
+    };
+    if let Err(err) = std::fs::remove_file(path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            log::warn!("清理控制文件失败 ({}): {err}", path.display());
+        }
+    }
+}
+
+/// 从配置 JSON 与可选命令行 `--instance` 解析控制文件所需的 `(instance_id, instance_name)`。
+pub fn resolve_control_instance(config: &Value, cli_instance: Option<&str>) -> (String, String) {
+    let instances = config.get("instances").and_then(Value::as_array);
+    if let Some(target_name) = cli_instance {
+        if let Some(list) = instances {
+            let matches: Vec<&Value> = list
+                .iter()
+                .filter(|item| item.get("name").and_then(Value::as_str) == Some(target_name))
+                .collect();
+            if matches.len() == 1 {
+                let id = matches[0]
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                return (id, target_name.to_string());
+            }
+        }
+        return (String::new(), target_name.to_string());
+    }
+
+    if let Some(default_id) = config
+        .get("settings")
+        .and_then(|s| s.get("autoStartInstanceId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        let name = instances
+            .and_then(|list| {
+                list.iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(default_id))
+                    .and_then(|item| item.get("name").and_then(Value::as_str))
+            })
+            .unwrap_or("")
+            .to_string();
+        return (default_id.to_string(), name);
+    }
+
+    (String::new(), String::new())
+}
 
 /// 运行结果报告契约（`--run-report`，schema_version: 1）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +312,16 @@ pub struct ReportDataSnapshot {
 /// 单次退出闸门：保证并发或重复出口只执行一次收口与进程退出。
 pub fn try_begin_exit() -> bool {
     !EXIT_STARTED.swap(true, Ordering::SeqCst)
+}
+
+/// 标记外部 `POST /api/system/stop-and-quit` 停机接管（幂等单次，防止重复停机任务与前端收口竞态）。
+pub fn try_begin_external_stop() -> bool {
+    !EXTERNAL_STOP_IN_PROGRESS.swap(true, Ordering::SeqCst)
+}
+
+/// 查询当前是否已由外部 `stop-and-quit` 接管收尾。
+pub fn is_external_stop_in_progress() -> bool {
+    EXTERNAL_STOP_IN_PROGRESS.load(Ordering::SeqCst)
 }
 
 /// 配置 `--run-report` 输出路径。
@@ -531,6 +753,7 @@ pub fn finalize_with_report(
         Ok(None) => {}
         Err(err) => log::error!("failed to write run report: {err}"),
     }
+    cleanup_control_file();
 
     log::info!(
         "finalize_autostart_run: outcome={} exit_code={} instance={:?} failed_tasks={} message={}",
@@ -550,6 +773,13 @@ pub fn finalize_autostart_run(
     app: tauri::AppHandle,
     request: FinalizeRunRequest,
 ) -> Result<i32, String> {
+    if is_external_stop_in_progress() {
+        log::info!(
+            "finalize_autostart_run deferred to external stop-and-quit (ignored frontend outcome={})",
+            request.outcome.as_str()
+        );
+        return Ok(RunOutcome::Cancelled.exit_code());
+    }
     finalize_with_report(&app, request)
 }
 
@@ -783,5 +1013,115 @@ mod tests {
         assert_eq!(report.instance_name, "unknown");
         assert_eq!(report.started_at, "2026-12-26T09:00:05+08:00");
         assert_eq!(report.finished_at, "2026-12-26T09:00:05+08:00");
+    }
+
+    #[test]
+    fn generate_stop_token_hex_produces_unique_64_lowercase_hex_chars() {
+        let token_a = generate_stop_token_hex().unwrap();
+        let token_b = generate_stop_token_hex().unwrap();
+        assert_eq!(token_a.len(), 64);
+        assert_eq!(token_b.len(), 64);
+        assert!(token_a
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_ne!(token_a, token_b);
+    }
+
+    #[test]
+    fn constant_time_eq_checks_exact_value_and_rejects_empty() {
+        assert!(constant_time_eq("abcdef0123", "abcdef0123"));
+        assert!(!constant_time_eq("abcdef0123", "abcdef0124"));
+        assert!(!constant_time_eq("abcdef0123", "abcdef012"));
+        assert!(!constant_time_eq("", ""));
+    }
+
+    #[test]
+    fn resolve_control_instance_handles_unique_ambiguous_missing_and_default() {
+        let config = json!({
+            "instances": [
+                { "id": "id-1", "name": "全套日常" },
+                { "id": "id-2", "name": "重名" },
+                { "id": "id-3", "name": "重名" }
+            ],
+            "settings": { "autoStartInstanceId": "id-1" }
+        });
+        assert_eq!(
+            resolve_control_instance(&config, Some("全套日常")),
+            ("id-1".to_string(), "全套日常".to_string())
+        );
+        assert_eq!(
+            resolve_control_instance(&config, Some("重名")),
+            (String::new(), "重名".to_string())
+        );
+        assert_eq!(
+            resolve_control_instance(&config, Some("不存在")),
+            (String::new(), "不存在".to_string())
+        );
+        assert_eq!(
+            resolve_control_instance(&config, None),
+            ("id-1".to_string(), "全套日常".to_string())
+        );
+    }
+
+    #[test]
+    fn cleanup_only_removes_a_published_control_file() {
+        let dir = std::env::temp_dir().join(format!("maanikki-publish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("control.json");
+        std::fs::write(&path, "existing").unwrap();
+        let unresolved = ControlSession::new(path.clone(), String::new(), "unknown".into()).unwrap();
+        assert!(unresolved.publish(12701).is_err());
+        cleanup_control_file();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "existing");
+
+        let session = ControlSession::new(path.clone(), "id-1".into(), "日常".into()).unwrap();
+        let blocked = dir.join("control.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(session.publish(12701).is_err());
+        cleanup_control_file();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "existing");
+        std::fs::remove_dir(blocked).unwrap();
+
+        session.publish(12701).unwrap();
+        assert!(path.is_file());
+        cleanup_control_file();
+        assert!(!path.exists());
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn write_control_info_writes_schema_v1_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "maanikki-control-info-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("ctrl").join("control.json");
+        let session = ControlSession::from_token(
+            path.clone(),
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+            "r4zjq9d".to_string(),
+            "全套日常".to_string(),
+        );
+        let info = session.build_info(12701);
+        write_control_info(&path, &info).unwrap();
+
+        let read_back: ControlInfo =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(read_back.schema_version, 1);
+        assert_eq!(read_back.webserver_port, 12701);
+        assert_eq!(read_back.instance_id, "r4zjq9d");
+        assert_eq!(read_back.instance_name, "全套日常");
+        assert!(!path.with_file_name("control.json.tmp").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_stop_gate_is_single_shot() {
+        assert!(!is_external_stop_in_progress());
+        assert!(try_begin_external_stop());
+        assert!(is_external_stop_in_progress());
+        assert!(!try_begin_external_stop());
     }
 }

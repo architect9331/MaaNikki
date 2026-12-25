@@ -460,6 +460,9 @@ macOS 上依次改用 `9`、`0`、`-`、`=`、`[`：Mac 键盘的 F 键要按住
 | `-i, --instance <实例名>` | 精确指定自动执行实例（仅 `--autostart` 生效；未找到或重名时跳过并按失败退出） |
 | `-q, --quit-after-run` | 在任务结束、主动停止、启动失败、实例无效或检测到待安装更新时按标准退出码自动退出 |
 | `--run-report <路径>` | 在 `--quit-after-run` / 自动执行结束退出前，向指定路径原子写入 `RunReport v1` UTF-8 JSON（自动创建父目录） |
+| `--control-file <路径>` | 强制仅在 `127.0.0.1` 启动本地控制服务（忽略 `webServerEnabled=false` 与 `allowLanAccess`），绑定端口后原子写入 `ControlInfo v1`（含 `pid`、`webserver_port`、`stop_token`、`instance_id`、`instance_name`），退出时自动清理 |
+
+启用 `--control-file` 后开放优雅停机端点 `POST http://127.0.0.1:<webserver_port>/api/system/stop-and-quit`（请求头必带 `X-Stop-Token: <stop_token>`）：未启用返回 `404`，非回环来源或令牌不匹配返回 `403`，通过校验返回 `202` `{"ok": true}` 并触发停止当前实例、断开控制器与释放前台键鼠守护、落盘 `cancelled` 报告后以退出码 `130` 退出。
 
 `--run-report` 按本轮 `started_at` 过滤当日 `adventure_reports` 新增条目生成 `summary_lines`（无新增条目时回退当日汇总并标注 `（当日汇总）`），并在当日已确认发现巨陨星时于 `highlights` 中写入 `"giant_meteor_found"`。
 

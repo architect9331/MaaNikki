@@ -49,6 +49,8 @@ pub struct Cli {
     pub list_instances: bool,
     #[arg(long = "run-report")]
     pub run_report: Option<std::path::PathBuf>,
+    #[arg(long = "control-file")]
+    pub control_file: Option<std::path::PathBuf>,
 }
 
 #[cfg(windows)]
@@ -171,6 +173,11 @@ MXU 命令行参数
       在 --autostart 结束退出前，向指定路径原子写入 RunReport v1 UTF-8 JSON
       父目录不存在时自动创建
 
+  --control-file <路径>
+      强制在 127.0.0.1 启动本地控制服务（忽略 webServerEnabled=false 与 allowLanAccess），
+      端口绑定后原子写入 ControlInfo v1（含 pid、webserver_port、stop_token），退出时自动删除；
+      并启用受 X-Stop-Token 与回环地址保护的 POST /api/system/stop-and-quit 优雅停机端点
+
 退出码:
   0    全部任务成功完成 (succeeded)
   2    主流程跑完，但含至少一个未完成子任务 (partial)
@@ -181,7 +188,7 @@ MXU 命令行参数
 示例:
   {exe_name} --list-instances
   {exe_name} --autostart --instance \"日常任务\"
-  {exe_name} --autostart -i \"日常任务\" --quit-after-run --run-report \"report.json\"
+  {exe_name} --autostart -i \"日常任务\" --quit-after-run --run-report \"report.json\" --control-file \"control.json\"
 "
     )
 }
@@ -1362,6 +1369,9 @@ pub fn get_webview2_dir() -> WebView2DirInfo {
 /// 运行结束后推送结果。地址通常含用户的推送密钥，不写入日志和错误信息。
 #[tauri::command]
 pub async fn send_run_webhook(url: String) -> Result<(), String> {
+    if crate::automation_contract::is_external_stop_in_progress() {
+        return Ok(());
+    }
     let validated_url = super::utils::is_safe_webhook_url(&url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -1505,6 +1515,8 @@ mod cli_tests {
             "--instance",
             "全套日常",
             "--quit-after-run",
+            "--control-file",
+            r"D:\tmp\control.json",
             "--run-report",
             r"D:\tmp\report.json",
         ])
@@ -1512,6 +1524,10 @@ mod cli_tests {
         assert!(spaced.autostart);
         assert_eq!(spaced.instance.as_deref(), Some("全套日常"));
         assert!(spaced.quit_after_run);
+        assert_eq!(
+            spaced.control_file.as_deref(),
+            Some(std::path::Path::new(r"D:\tmp\control.json"))
+        );
         assert_eq!(
             spaced.run_report.as_deref(),
             Some(std::path::Path::new(r"D:\tmp\report.json"))
@@ -1522,12 +1538,17 @@ mod cli_tests {
             "--autostart",
             "--instance=全套 日常",
             "-q",
+            r"--control-file=D:\自动 代理\control.json",
             r"--run-report=D:\自动 代理\report.json",
         ])
         .unwrap();
         assert!(equals.autostart);
         assert_eq!(equals.instance.as_deref(), Some("全套 日常"));
         assert!(equals.quit_after_run);
+        assert_eq!(
+            equals.control_file.as_deref(),
+            Some(std::path::Path::new(r"D:\自动 代理\control.json"))
+        );
         assert_eq!(
             equals.run_report.as_deref(),
             Some(std::path::Path::new(r"D:\自动 代理\report.json"))

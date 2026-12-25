@@ -204,11 +204,35 @@ pub fn run() {
                     .filter(|&p| p > 0)
                     .unwrap_or(web_server::DEFAULT_PORT);
 
-                web_server::set_web_server_enabled(web_server_enabled);
+                let cli = commands::system::init_cli();
+                let control_session = if let Some(control_path) = cli.control_file.clone() {
+                    let (instance_id, instance_name) =
+                        automation_contract::resolve_control_instance(
+                            &settings,
+                            cli.instance.as_deref(),
+                        );
+                    match automation_contract::ControlSession::new(
+                        control_path,
+                        instance_id,
+                        instance_name,
+                    ) {
+                        Ok(session) => Some(Arc::new(session)),
+                        Err(err) => {
+                            log::error!("初始化控制文件会话失败: {err}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let should_start_web_server = web_server_enabled || control_session.is_some();
+
+                web_server::set_web_server_enabled(should_start_web_server);
 
                 drop(settings);
 
-                if web_server_enabled {
+                if should_start_web_server {
                     tauri::async_runtime::spawn(async move {
                         web_server::start_web_server(
                             cfg_clone,
@@ -217,6 +241,7 @@ pub fn run() {
                             ws_clone,
                             web_port,
                             allow_lan_access,
+                            control_session,
                         )
                         .await;
                     });
@@ -470,6 +495,7 @@ pub fn run() {
                     drop(instances);
                     drop(pool);
                 }
+                automation_contract::cleanup_control_file();
                 commands::telemetry::on_app_exit();
             }
         });
