@@ -1,0 +1,361 @@
+"""Offline farming regressions. Run with python -B scripts/test_jusen_dock_farm.py."""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch, call
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+
+from daily import dragonbone as db
+from daily import jusen_dock_farm as farm
+from game_keys import parse_key
+from navigation.models import NavigationError
+
+
+class FarmingTests(unittest.TestCase):
+    def setUp(self):
+        context = Mock()
+        context.tasker.stopping = False
+        self.rt = rt = farm.JusenDockFarmRun(context)
+        for name in ("ui", "log", "pause", "main", "game_keys", "_sync_bling_balance",
+                     "_flush_adventure_report", "_wait_and_poll_toasts", "_run_batch_reset",
+                     "_run_approach_route", "_execute_combat_burst", "_hold_binding",
+                     "_enter_jihua_realm", "_exit_jihua_to_camp", "_recover_camp_position"):
+            setattr(rt, name, Mock())
+        rt.background_mode = lambda: False
+        rt.recognize = Mock(return_value=SimpleNamespace(hit=True))
+        rt._inspect_drops_and_caps = Mock()
+        self.pose = SimpleNamespace(x=3768.12, y=9573.38, heading=359, heading_confidence=0.9)
+        rt._locate_camp = Mock(return_value=self.pose)
+        rt.capture = Mock(return_value=object())
+        rt.hit = Mock(return_value=True)
+        self.enterContext(patch.object(farm, "reference_frame", side_effect=lambda frame: frame))
+        locator = Mock()
+        rt._miraland_locator = Mock(return_value=locator)
+        locator.camera_heading.side_effect = lambda *args: (self.pose.heading, self.pose.heading_confidence)
+        for name in ("ForegroundInput", "focus_game", "inputs_allowed", "logs_dir", "write_json"):
+            self.enterContext(patch.object(farm, name))
+
+    def test_dragon_restores_heading_and_skips_goddess_actions(self):
+        def refresh(rt):
+            self.pose.heading = 69
+
+        def rotate(controller, dx, dy):
+            self.assertEqual((dx, dy), (-875, 0))
+            self.pose.heading = 1
+            return True
+
+        with patch.object(farm, "refresh_monsters", refresh), patch.object(farm, "relative_camera", rotate):
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 2, "batch_size": 1}))
+        self.assertEqual(self.rt._hold_binding.call_args_list,
+                         [call(farm.ForegroundInput.return_value, parse_key(key), 0.12) for key in ("Ctrl", "R")] * 2)
+        for method in (self.rt._run_approach_route, self.rt._run_batch_reset,
+                       self.rt._enter_jihua_realm, self.rt._execute_combat_burst):
+            method.assert_not_called()
+
+    def test_delayed_loading_interrupts_transient_world_hud(self):
+        rt = self.rt
+        rt._locate_camp.side_effect = [self.pose, self.pose] + [None] * 12 + [self.pose] * 3
+        rt._wait_dragon_return()
+        self.assertEqual(rt.pause.call_args_list[0], call(3.0))
+        self.assertEqual(rt.capture.call_count, 17)
+        rt._hold_binding.assert_not_called()
+
+    def test_loading_timeout_never_casts(self):
+        rt = self.rt
+        rt.hit.return_value = False
+        rt._locate_camp.return_value = None
+        with patch.object(farm, "time") as clock, patch.object(farm, "refresh_monsters"), \
+             patch.object(rt, "_align_dragon") as align:
+            clock.monotonic.side_effect = [0, 3, 10, 61]
+            with self.assertRaisesRegex(NavigationError, "读图"):
+                rt._dragon_round(Mock(), {"initial_heading": 58})
+        align.assert_called_once()
+        rt._hold_binding.assert_not_called()
+
+    def test_stop_during_loading_does_not_move_or_cast(self):
+        rt = self.rt
+        rt.pause.side_effect = lambda seconds: setattr(rt, "navigation_halted", True)
+        with patch.object(farm, "refresh_monsters"), patch.object(rt, "_align_dragon") as align:
+            rt._dragon_round(Mock(), {"initial_heading": 58})
+        align.assert_called_once()
+        rt.capture.assert_not_called()
+        rt._hold_binding.assert_not_called()
+
+    def test_far_from_dragon_point_routes_before_heading_and_combat(self):
+        self.rt._locate_camp.side_effect = [None] + [self.pose] * 10
+        with patch.object(farm, "refresh_monsters"):
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 1}))
+        self.rt._run_approach_route.assert_called_once_with("jusen_dock_dragonbone")
+        self.assertEqual(self.rt._hold_binding.call_count, 2)
+
+    def test_failed_route_never_enters_contest(self):
+        self.rt._locate_camp.return_value = None
+        self.rt._run_approach_route.return_value = False
+        with patch.object(farm, "refresh_monsters") as refresh:
+            self.assertFalse(self.rt.run({"suit": "dragonbone", "rounds": 1}))
+        refresh.assert_not_called()
+        self.rt._hold_binding.assert_not_called()
+
+    def test_drift_requires_exact_radius_before_cast(self):
+        self.rt._nudge_to_point = Mock(return_value=True)
+
+        def drift(rt):
+            self.pose.x += 2.7
+            rt._locate_camp.side_effect = lambda *a, **k: None if k.get("max_radius_px") == 1.2 else self.pose
+
+        with patch.object(farm, "refresh_monsters", drift):
+            self.assertFalse(self.rt.run({"suit": "dragonbone", "rounds": 1}))
+        self.rt._nudge_to_point.assert_called_once_with(farm.ForegroundInput.return_value,
+                                                       3768.12, 9573.38, arrive_radius_px=1.2)
+        self.rt._hold_binding.assert_not_called()
+
+    def test_camera_failure_aborts_cast(self):
+        with patch.object(farm, "refresh_monsters", lambda rt: setattr(self.pose, "heading", 90)), \
+             patch.object(farm, "relative_camera", return_value=False):
+            self.assertFalse(self.rt.run({"suit": "dragonbone", "rounds": 1}))
+        self.rt._hold_binding.assert_not_called()
+
+    def test_cap_before_r_does_not_require_banner(self):
+        def cap(inputs, duration, stats, **kwargs):
+            stats["bling_capped"] = True
+
+        self.rt._wait_and_poll_toasts.side_effect = cap
+        with patch.object(farm, "refresh_monsters") as refresh, \
+             patch.object(farm, "spirit_visible", return_value=False) as banner:
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 3}))
+        refresh.assert_called_once()
+        banner.assert_not_called()
+        self.assertEqual([c.args[1].code for c in self.rt._hold_binding.call_args_list], [17, 82])
+        result = farm.write_json.call_args.args[1]
+        self.assertEqual((result["stop_reason"], result["completed_rounds"]), ("daily_cap_reached", 1))
+
+    def test_both_cap_keeps_waiting_when_only_bling_is_capped(self):
+        def cap(inputs, duration, stats, **kwargs):
+            stats["bling_capped"] = True
+
+        self.rt._wait_and_poll_toasts.side_effect = cap
+        with patch.object(farm, "refresh_monsters") as refresh, \
+             patch.object(farm, "spirit_visible", return_value=True) as banner:
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 2, "stop_mode": "both_cap"}))
+        self.assertEqual(refresh.call_count, 2)
+        self.assertEqual(banner.call_count, 2)
+
+    def test_cap_during_banner_wait_counts_round_without_timeout(self):
+        def inspect(frame, stats, **kwargs):
+            stats["bling_capped"] = True
+            if self.rt._inspect_drops_and_caps.call_count == 2:
+                stats["thread_capped"] = True
+
+        self.rt._inspect_drops_and_caps.side_effect = inspect
+        with patch.object(farm, "refresh_monsters") as refresh, patch.object(farm, "time") as clock, \
+             patch.object(self.rt, "_wait_dragon_return"), patch.object(farm, "spirit_visible", return_value=False):
+            clock.monotonic.side_effect = range(100)
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 3, "stop_mode": "both_cap"}))
+        self.assertEqual(self.rt._inspect_drops_and_caps.call_count, 2)
+        refresh.assert_called_once()
+        result = farm.write_json.call_args.args[1]
+        self.assertEqual((result["stop_reason"], result["completed_rounds"]), ("daily_cap_reached", 1))
+
+    def test_rounds_only_still_requires_banner_despite_cap(self):
+        def cap(inputs, duration, stats, **kwargs):
+            stats["generic_capped"] = True
+
+        self.rt._wait_and_poll_toasts.side_effect = cap
+        with patch.object(farm, "refresh_monsters") as refresh, patch.object(farm, "time") as clock, \
+             patch.object(self.rt, "_wait_dragon_return"), patch.object(farm, "spirit_visible", return_value=False):
+            clock.monotonic.side_effect = range(100)
+            self.assertFalse(self.rt.run({"suit": "dragonbone", "rounds": 3, "stop_mode": "rounds_only"}))
+        refresh.assert_called_once()
+        self.assertIn("心向万灵", farm.write_json.call_args.args[1]["stop_reason"])
+
+    def test_unreliable_start_does_not_change_plan_or_open_calendar(self):
+        self.pose.heading_confidence = 0.1
+        self.assertFalse(self.rt.run({"suit": "dragonbone", "ability_plan": 1, "rounds": 1}))
+        self.rt.ui.ability_page.assert_not_called()
+        self.rt.ui.calendar.assert_not_called()
+        self.rt._hold_binding.assert_not_called()
+
+    def test_default_goddess(self):
+        self.rt._nudge_to_point = Mock()
+        self.rt._enter_jihua_realm.return_value = "entered"
+        self.assertTrue(self.rt.run({"rounds": 1}))
+        self.rt._execute_combat_burst.assert_called_once()
+        self.rt.ui.ability_page.assert_not_called()
+
+    def test_save_selected_plan_once(self):
+        with patch.object(farm, "Ability") as helper, patch.object(farm, "refresh_monsters"):
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "ability_plan": 2, "rounds": 2}))
+        helper.return_value.change_plan.assert_called_once_with(2)
+        self.rt.ui.click_asset.assert_called_once_with("ButtonAbilitySave")
+
+    def test_wrong_dialog_is_never_confirmed(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(
+            hit=fields["roi"] == db.CONFIRM[1])
+        with patch.object(db, "time") as clock:
+            clock.monotonic.side_effect = [0, 1, 15]
+            with self.assertRaises(NavigationError):
+                db._click(rt, db.CONFIRM, guard=db.SETTLE)
+        rt.ui.click_box.assert_not_called()
+
+    def test_recorded_spot_accepts_observed_menu_jitter(self):
+        self.pose.x, self.pose.y = 3767.97, 9574.08
+        self.pose.heading = 37.94
+        self.rt._nudge_to_point = Mock()
+        with patch.object(farm, "refresh_monsters"), patch.object(farm, "relative_camera") as rotate:
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "dragon_spot": "recorded", "rounds": 1}))
+        rotate.assert_not_called()
+        self.rt._nudge_to_point.assert_not_called()
+        self.assertEqual(self.rt._hold_binding.call_count, 2)
+
+    def test_optional_goddess_route_and_bearing(self):
+        from daily.route_test import test_document
+        spot = farm.DRAGON_SPOTS["camp"]
+        model, _ = test_document(farm.RESOURCE, {"route": spot.route, "mode": "full"})
+        last = model.points[-1]
+        self.assertEqual((last.x, last.y), spot.point)
+        self.assertEqual(spot.bearing, farm.MONSTER_BEARING_DEG)
+        self.assertEqual(spot.verify_radius, farm.ANCHOR_ARRIVE_RADIUS_PX)
+        self.pose.x, self.pose.y = spot.point
+        self.pose.heading = 145.0
+        with patch.object(farm, "refresh_monsters"), patch.object(self.rt, "_align_dragon") as align:
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "dragon_spot": "camp", "rounds": 1}))
+        align.assert_called_with(farm.ForegroundInput.return_value, farm.MONSTER_BEARING_DEG)
+
+    def test_recorded_route_matches_combat_anchor(self):
+        from daily.route_test import test_document
+        model, _ = test_document(farm.RESOURCE, {"route": farm.DRAGON_SPOTS["recorded"].route, "mode": "full"})
+        self.assertEqual(model.document["teleport"]["name"], "巨森码头")
+        self.assertEqual(len(model.points), 10)
+        last = model.points[-1]
+        self.assertEqual((last.x, last.y, last.radius), (*farm.DRAGON_SPOTS["recorded"].point, 0.6))
+
+    def test_focus_change_during_click_requires_new_dialog_check(self):
+        rt = Mock(stopped=False, _focus_generation=4)
+        rt.capture.side_effect = [[db.CONFIRM, db.SETTLE], [db.CONFIRM, db.START], [db.CONFIRM, db.SETTLE]]
+
+        def guarded_click(target, *, focus_generation):
+            if focus_generation == 4:
+                rt._focus_generation = 5
+                raise db.ForegroundChanged()
+            self.assertEqual(rt.capture.call_count, 3)
+            return True
+
+        rt.ui.click_box.side_effect = guarded_click
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: label in frame):
+            db._click(rt, db.CONFIRM, guard=db.SETTLE)
+        self.assertEqual(rt.ui.click_box.call_args_list, [
+            call(db.CONFIRM[1], focus_generation=4), call(db.CONFIRM[1], focus_generation=5)])
+        rt.invalidate_frame.assert_called_once()
+
+    def test_focus_change_during_ocr_discards_old_panel(self):
+        rt = Mock(stopped=False, _focus_generation=1)
+        rt.capture.side_effect = [db.CONTEST, db.CROWN, db.CONTEST, db.CONTEST_PAGE]
+
+        def visible(rt, frame, label):
+            if rt.capture.call_count == 1:
+                rt._focus_generation = 2
+            return frame == label
+
+        with patch.object(db, "_visible", side_effect=visible):
+            db._open_panel(rt, db.CONTEST, db.CONTEST_PAGE, db.CONTEST_TARGET)
+        rt.ui.click_box.assert_called_once_with(db.CONTEST_TARGET, focus_generation=2)
+        self.assertEqual(rt.capture.call_count, 4)
+
+    def test_retry_only_while_still_on_mode_selection(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.side_effect = [db.CONTEST, db.CONTEST, db.CONTEST, db.CONTEST_PAGE]
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: frame == label), \
+             patch.object(db, "time") as clock:
+            clock.monotonic.side_effect = range(20)
+            db._open_panel(rt, db.CONTEST, db.CONTEST_PAGE, db.CONTEST_TARGET)
+        self.assertEqual(rt.ui.click_box.call_args_list, [call([946, 385], focus_generation=0)] * 2)
+
+    def test_calendar_retry_when_crown_click_did_not_switch_pages(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.side_effect = [db.CROWN, db.CROWN, db.CROWN, db.CONTEST, db.CONTEST, db.CONTEST_PAGE]
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: frame == label), \
+             patch.object(db, "time") as clock:
+            clock.monotonic.side_effect = range(30)
+            db._open_contest(rt)
+        self.assertEqual(rt.ui.click_box.call_args_list,
+                         [call(db.CROWN[1], focus_generation=0)] * 2 +
+                         [call(db.CONTEST_TARGET, focus_generation=0)])
+
+    def test_no_calendar_until_spirit_banner_after_r(self):
+        events = []
+        self.rt._hold_binding.side_effect = lambda inputs, key, seconds: events.append(key.code)
+        def banner(rt, frame):
+            events.append("scan")
+            return events.count("scan") >= 2
+        with patch.object(farm, "refresh_monsters", lambda rt: events.append("calendar")), \
+             patch.object(farm, "spirit_visible", banner):
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 2}))
+        self.assertEqual(events, ["calendar", 17, 82, "scan", "scan", "calendar", 17, 82, "scan"])
+
+    def test_missing_banner_stops_without_repeating_r_or_calendar(self):
+        rt = self.rt
+        with patch.object(farm, "refresh_monsters") as refresh, patch.object(farm, "time") as clock, \
+             patch.object(rt, "_wait_dragon_return"), patch.object(farm, "spirit_visible", return_value=False):
+            clock.monotonic.side_effect = range(0, 500, 3)
+            self.assertFalse(rt.run({"suit": "dragonbone", "rounds": 3}))
+        refresh.assert_called_once()
+        self.assertEqual([c.args[1].code for c in rt._hold_binding.call_args_list], [17, 82])
+
+    def test_pause_retries_only_after_stable_arena(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.side_effect = [db.INTRO, None, db.ARENA, db.ARENA,
+                                  db.ARENA, db.ARENA, db.ABANDON]
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: frame == label):
+            db._open_pause_menu(rt)
+        self.assertEqual(rt.key.call_args_list, [call("menu", 1.5), call("menu", 2.0), call("menu", 2.0)])
+
+    def test_pause_already_visible_is_not_toggled(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.side_effect = [db.INTRO, db.CONTINUE]
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: frame == label):
+            db._open_pause_menu(rt)
+        rt.key.assert_called_once_with("menu", 1.5)
+
+    def test_pause_unknown_frame_does_not_trigger_esc(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        with patch.object(db, "_wait"), patch.object(db, "_visible", return_value=False), \
+             patch.object(db, "time") as clock:
+            clock.monotonic.side_effect = [0, 1, 2, 16]
+            with self.assertRaises(NavigationError):
+                db._open_pause_menu(rt)
+        rt.key.assert_called_once_with("menu", 1.5)
+
+    def test_settlement_waits_for_selector_before_final_escape(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.side_effect = [None, [db.SETTLE], [db.SOLO, db.CONTEST_PAGE]]
+        with patch.object(db, "_click"), patch.object(db, "_open_contest"), \
+             patch.object(db, "_open_pause_menu"), \
+             patch.object(db, "_visible", side_effect=lambda rt, frame, label: label in frame):
+            db.refresh_monsters(rt)
+        self.assertEqual(rt.capture.call_count, 3)
+        rt.key.assert_called_once_with("menu", 0.5)
+        self.assertNotIn(call.capture(), rt.mock_calls[rt.mock_calls.index(call.key("menu", 0.5)):])
+
+    def test_single_player_sequence_and_exit_after_settlement(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: (
+            label not in (db.CONTINUE, db.ABANDON, db.INTRO) or
+            (label == db.INTRO and not rt.key.called) or
+            (label != db.INTRO and rt.key.call_count == 2)
+        )):
+            db.refresh_monsters(rt)
+        targets = [db.CROWN[1], [946, 385], db.ENTER[1], db.SOLO[1],
+                   db.CONFIRM[1], db.ABANDON[1], db.CONFIRM[1]]
+        self.assertEqual(rt.ui.click_box.call_args_list,
+                         [call(target, focus_generation=0) for target in targets])
+        self.assertEqual([c.args[0] for c in rt.key.call_args_list], ["menu", "menu", "menu"])
+        self.assertEqual(rt.key.call_args_list[-1], call("menu", 0.5))
+        rt.ui.wait_page.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
