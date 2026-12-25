@@ -1646,10 +1646,14 @@ registerSyncInstancesRunningHandler((backendRunningByInstanceId, { skipRunning, 
     return instance;
   });
 
-  if (instancesChanged) {
-    useConfigStore.setState({ instances: mappedInstances });
-  }
-  return preservedActiveRunningIds;
+  return {
+    preservedActiveRunningIds,
+    commit: () => {
+      if (instancesChanged) {
+        useConfigStore.setState({ instances: mappedInstances });
+      }
+    },
+  };
 });
 
 const _isWebUI = !isTauri();

@@ -14,10 +14,14 @@ export const SLOW_DOWNLOAD_DURATION_MS = 5000;
 // 依赖反转回调注册点，避免 runtimeStore 反向依赖 maaService 或 configStore
 type SaveDrawHandler = (enabled: boolean) => Promise<unknown>;
 type HideAddTaskPanelHandler = () => void;
+type SyncInstancesRunningPlan = {
+  preservedActiveRunningIds: Set<string>;
+  commit: () => void;
+};
 type SyncInstancesRunningHandler = (
   backendRunningByInstanceId: Record<string, boolean>,
   options: { skipRunning: boolean; preserveRunningIds: Set<string> },
-) => Set<string>;
+) => Set<string> | SyncInstancesRunningPlan;
 
 let saveDrawHandler: SaveDrawHandler | null = null;
 let hideAddTaskPanelHandler: HideAddTaskPanelHandler | null = null;
@@ -234,11 +238,15 @@ export const useRuntimeStore = create<RuntimeState>()(
         backendRunningByInstanceId[instanceId] = state.isRunning;
       }
 
+      const syncResult = syncInstancesRunningHandler?.(backendRunningByInstanceId, {
+        skipRunning,
+        preserveRunningIds,
+      });
       const preservedActiveRunningIds =
-        syncInstancesRunningHandler?.(backendRunningByInstanceId, {
-          skipRunning,
-          preserveRunningIds,
-        }) ?? new Set<string>();
+        syncResult instanceof Set
+          ? syncResult
+          : (syncResult?.preservedActiveRunningIds ?? new Set<string>());
+      const commitInstancesRunning = syncResult instanceof Set ? undefined : syncResult?.commit;
 
       set((currentState) => {
         const connectionStatus: Record<string, ConnectionStatus> = {};
@@ -300,6 +308,10 @@ export const useRuntimeStore = create<RuntimeState>()(
           cachedGamescopeInstances: states.cachedGamescopeInstances,
         };
       });
+
+      // 先落盘 runtimeStore（含 instanceTaskStatus），再提交 configStore.instances[].isRunning，
+      // 避免同步订阅 isRunning 的监听方读到旧的 instanceTaskStatus。
+      commitInstancesRunning?.();
     },
 
     // 更新检查状态
