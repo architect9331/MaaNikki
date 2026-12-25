@@ -30,6 +30,14 @@ _RE_UPDATE_BODY = re.compile(
     r"资源文件.*更新|資源文件.*更新|是否更新资源|是否更新資源|"
     r"是否下载资源|是否下載資源|本次更新.*下载|本次更新.*下載"
 )
+_RE_LAUNCHER_REQUIRED = re.compile(
+    r"请前往.*启动器|請前往.*啟動器|请通过.*启动器|請通過.*啟動器|请从.*启动器|請從.*啟動器|"
+    r"请在.*启动器|請在.*啟動器|请使用.*启动器|請使用.*啟動器|客户端版本过低|客戶端版本過低|"
+    r"前往官网下载|前往官網下載|下载最新客户端|下載最新客戶端|"
+    r"go\s+to\s+(?:the\s+)?launcher|update\s+(?:via|from|in)\s+(?:the\s+)?launcher|"
+    r"(?:launch|start)\s+.*from\s+(?:the\s+)?launcher|client\s+version\s+is\s+too\s+low",
+    re.IGNORECASE,
+)
 _RE_RESTART_TEXT = re.compile(r"更新完成.*请重启|更新完成.*請重啟")
 _RE_CONFIRM_BTN = re.compile(r"^确认$|^確認$")
 _RE_ENTER = re.compile(r"点击.*进入游戏|点击.*开始游戏|[Tt]ap.*[Ee]nter|[Cc]lick.*[Ee]nter")
@@ -57,6 +65,7 @@ def _inspect_startup_screen(runtime, frame) -> dict:
         "main": False,
         "reward": False,
         "restart_box": None,
+        "launcher_required": None,
         "update_dialog": False,
         "update_confirm_box": None,
         "notice_confirm_box": None,
@@ -119,6 +128,8 @@ def _inspect_startup_screen(runtime, frame) -> dict:
                 update_btn = [bx, by, bw, bh]
             if 525 <= cx <= 755 and restart_btn is None:
                 restart_btn = [bx, by, bw, bh]
+        if 130 <= cy <= 640 and state["launcher_required"] is None and _RE_LAUNCHER_REQUIRED.search(clean):
+            state["launcher_required"] = clean
         if 315 <= cy <= 405 and 455 <= cx <= 825 and _RE_RESTART_TEXT.search(clean):
             has_restart_text = True
         if 345 <= cy <= 710 and state["enter_box"] is None and _RE_ENTER.search(clean):
@@ -142,11 +153,11 @@ def _inspect_startup_screen(runtime, frame) -> dict:
             state["intro"] = True
     if has_restart_text and restart_btn is not None:
         state["restart_box"] = restart_btn
-    if has_update_title:
+    if has_update_title and state["launcher_required"] is None:
         state["update_dialog"] = True
         if has_update_body and update_btn is not None:
             state["update_confirm_box"] = update_btn
-    if state["restart_box"] is None and not state["update_dialog"]:
+    if state["restart_box"] is None and state["launcher_required"] is None and not state["update_dialog"]:
         state["notice_confirm_box"] = find_expired_notice_confirm_box(rows)
         if state["notice_confirm_box"] is None:
             # 「网关链接断开」 / 「网络状况不佳」 can open over the entry page at any time.
@@ -255,6 +266,7 @@ class StartGameAction(CustomAction):
         self.window_closed = False
         self.elapsed_seconds = 0.0
         self.stop_reason = None
+        self.launcher_fallback_reason = None
         wall_started_at = wall_time.monotonic()
         try:
             return self._run_startup(context, argv, wall_started_at)
@@ -282,6 +294,7 @@ class StartGameAction(CustomAction):
         )
         bootstrap = options.get("bootstrap") is True
         already_running = options.get("already_running") is True
+        allow_launcher_fallback = options.get("allow_launcher_fallback") is True
         min_timeout = 1 if bootstrap else 30
         if not min_timeout <= timeout <= 900:
             self.stop_reason = "启动等待上限应在30至900秒之间。"
@@ -743,6 +756,7 @@ class StartGameAction(CustomAction):
         if not already_running and bootstrap:
             transition_grace_until = min(deadline, started_at + 18.0)
 
+        launcher_required_hits = 0
         next_frame = initial_frame
         while not runtime.stopped and time.monotonic() < deadline:
             cur_frame = next_frame if next_frame is not None else runtime.capture()
@@ -752,44 +766,48 @@ class StartGameAction(CustomAction):
             st = _inspect_startup_screen(runtime, cur_frame)
             restart_box = st["restart_box"]
             restart = restart_box is not None
-            update = not restart and st["update_dialog"]
+            launcher_required_text = None if restart else st["launcher_required"]
+            launcher_required = launcher_required_text is not None
+            update = not restart and not launcher_required and st["update_dialog"]
             update_confirm_box = st["update_confirm_box"] if update else None
-            notice_confirm_box = None if (restart or update) else st["notice_confirm_box"]
+            notice_confirm_box = None if (restart or launcher_required or update) else st["notice_confirm_box"]
             notice = notice_confirm_box is not None
-            reward = not restart and not update and not notice and st["reward"]
-            main = not restart and not update and not notice and not reward and st["main"]
-            enter_box = None if (restart or update or notice or reward or main) else st["enter_box"]
+            reward = not restart and not launcher_required and not update and not notice and st["reward"]
+            main = not restart and not launcher_required and not update and not notice and not reward and st["main"]
+            enter_box = None if (restart or launcher_required or update or notice or reward or main) else st["enter_box"]
             enter = enter_box is not None
-            login_box = None if (restart or update or notice or reward or main or enter) else st["login_box"]
+            login_box = None if (restart or launcher_required or update or notice or reward or main or enter) else st["login_box"]
             login = login_box is not None
             account_prompt = (
-                not restart and not update and not notice and not reward and not main
+                not restart and not launcher_required and not update and not notice and not reward and not main
                 and not enter and not login and st["account_prompt"]
             )
             account_modal = account_prompt and st["account_modal"]
             welcome_banner = account_prompt and not account_modal and st["welcome_banner"]
             updating = (
-                not restart and not update and not notice and not reward and not main
+                not restart and not launcher_required and not update and not notice and not reward and not main
                 and not enter and not login and not account_prompt and st["updating"]
             )
             intro = (
-                not restart and not update and not notice and not reward and not main
+                not restart and not launcher_required and not update and not notice and not reward and not main
                 and not enter and not login and not account_prompt and not updating and st["intro"]
             )
             loading = (
-                not restart and not update and not notice and not reward and not main
+                not restart and not launcher_required and not update and not notice and not reward and not main
                 and not enter and not login and not account_prompt and not updating
                 and not intro and st["loading"]
             )
             version_check = (
-                not restart and not update and not notice and not reward and not main
+                not restart and not launcher_required and not update and not notice and not reward and not main
                 and not enter and not login
                 and (not account_prompt or not account_modal)
                 and not updating and not intro and not loading and st["version_check"]
             )
-            if (restart or update or notice or reward or main or enter or login
+            if (restart or launcher_required or update or notice or reward or main or enter or login
                     or account_prompt or updating or intro or loading or version_check):
                 unknown_since = None
+            if not launcher_required:
+                launcher_required_hits = 0
             if loading or updating or version_check:
                 transition_grace_until = min(deadline, max(transition_grace_until, time.monotonic() + 20.0))
             if not account_prompt or welcome_banner or version_check:
@@ -821,6 +839,18 @@ class StartGameAction(CustomAction):
                 runtime.action("Click", ui_click=False, target=[
                     rbox[0]+rbox[2]//2, rbox[1]+rbox[3]//2])
                 return True
+            elif launcher_required:
+                launcher_required_hits += 1
+                if launcher_required_hits >= 2:
+                    if bootstrap and allow_launcher_fallback:
+                        reason = f"游戏提示需要通过官方启动器处理（{launcher_required_text}）"
+                        runtime.log(f"{reason}，正在自动回退至官方启动器。")
+                        self.elapsed_seconds = time.monotonic() - started_at
+                        self.launcher_fallback_reason = reason
+                        return False
+                    return incomplete(
+                        f"游戏提示需要通过官方启动器更新或启动（{launcher_required_text}），请切换为官方启动器模式或先手动打开官方启动器"
+                    )
             elif update:
                 if not update_waiting:
                     runtime.log("检测到客户端资源更新，正在确认并等待下载完成。")
