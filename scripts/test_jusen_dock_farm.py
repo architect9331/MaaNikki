@@ -178,6 +178,75 @@ class FarmingTests(unittest.TestCase):
         self.rt.ui.calendar.assert_not_called()
         self.rt._hold_binding.assert_not_called()
 
+    def test_shadow_charges_once_per_realm_and_rechecks_element(self):
+        self.rt._nudge_to_point = Mock()
+        self.rt._face_monsters = Mock(return_value=True)
+        self.rt._enter_jihua_realm.return_value = "entered"
+        with patch.object(farm.shadow_staff, "select_staff") as select, \
+             patch.object(farm.shadow_staff, "element_score", return_value=.92) as score:
+            self.assertTrue(self.rt.run({"suit": "shadow", "rounds": 2, "batch_size": 1}))
+        select.assert_called_once_with(self.rt)
+        self.rt.ui.click_asset.assert_called_once_with("ButtonAbilitySave")
+        self.assertEqual(score.call_count, 6)
+        self.assertEqual(self.rt._exit_jihua_to_camp.call_count, 2)
+        self.assertEqual(farm.ForegroundInput.return_value.hold.call_args_list,
+                         [call("attack", 2.88, restore=False)] * 2)
+        self.rt._execute_combat_burst.assert_not_called()
+        self.rt._hold_binding.assert_not_called()
+        self.rt._run_batch_reset.assert_called_once()
+
+    def test_shadow_custom_charge_and_plan(self):
+        self.rt._nudge_to_point = Mock()
+        self.rt._face_monsters = Mock(return_value=True)
+        self.rt._enter_jihua_realm.return_value = "entered"
+        with patch.object(farm, "Ability") as helper, patch.object(farm.shadow_staff, "select_staff"), \
+             patch.object(farm.shadow_staff, "element_score", side_effect=[.2, .2, .9, .9, .9, .9]):
+            self.assertTrue(self.rt.run({"suit": "shadow", "ability_plan": 4, "charge_ms": 2851, "rounds": 1}))
+        helper.return_value.change_plan.assert_called_once_with(4)
+        inputs = farm.ForegroundInput.return_value
+        self.rt._hold_binding.assert_called_once_with(inputs, parse_key("E"), .1)
+        inputs.hold.assert_called_once_with("attack", 2.851, restore=False)
+
+    def test_shadow_missing_staff_never_saves(self):
+        self.rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(
+            hit=fields["expected"] == "^漂浮$")
+        self.assertFalse(self.rt.run({"suit": "shadow", "rounds": 1}))
+        self.rt.ui.click_box.assert_called_once_with([152, 304], focus_generation=self.rt._focus_generation)
+        self.rt.ui.click_asset.assert_not_called()
+        self.rt._enter_jihua_realm.assert_not_called()
+
+    def test_shadow_staff_click_follows_right_label(self):
+        self.rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(
+            hit=fields["expected"] != "^已配置$", box=[980, 193, 34, 20])
+        self.rt.ui.wait_page.side_effect = lambda check: check()
+        farm.shadow_staff.select_staff(self.rt)
+        self.assertEqual([c.args[0] for c in self.rt.ui.click_box.call_args_list], [[152, 304], [997, 155]])
+
+    def test_shadow_missing_world_never_presses_e(self):
+        self.rt.hit.return_value = False
+        with self.assertRaises(NavigationError):
+            farm.shadow_staff.ensure_element(self.rt, Mock(), parse_key("E"))
+        self.rt._hold_binding.assert_not_called()
+
+    def test_shadow_wrong_heading_prevents_charge(self):
+        self.rt._face_monsters = Mock(return_value=False)
+        inputs = Mock()
+        with patch.object(farm.shadow_staff, "element_score", return_value=.9), self.assertRaises(NavigationError):
+            self.rt._execute_shadow_charge(inputs, parse_key("E"), 2880, {})
+        inputs.hold.assert_not_called()
+
+    def test_shadow_element_mismatch_is_bounded(self):
+        with patch.object(farm.shadow_staff, "select_staff"), \
+             patch.object(farm.shadow_staff, "element_score", return_value=.2):
+            self.assertFalse(self.rt.run({"suit": "shadow", "rounds": 1}))
+        self.assertEqual(self.rt._hold_binding.call_count, 6)
+        self.rt._enter_jihua_realm.assert_not_called()
+
+    def test_shadow_invalid_duration_stops_before_input(self):
+        for value in (99, 8001, 2.88, "2880", True):
+            self.assertFalse(self.rt.run({"suit": "shadow", "charge_ms": value}))
+        self.rt.ui.ability_page.assert_not_called()
+
     def test_default_goddess(self):
         self.rt._nudge_to_point = Mock()
         self.rt._enter_jihua_realm.return_value = "entered"
