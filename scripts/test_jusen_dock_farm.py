@@ -182,6 +182,10 @@ class FarmingTests(unittest.TestCase):
         self.rt._nudge_to_point = Mock()
         self.rt._face_monsters = Mock(return_value=True)
         self.rt._enter_jihua_realm.return_value = "entered"
+        self.rt.game_keys.get.return_value = parse_key("Q")
+        actions = Mock()
+        actions.attach_mock(self.rt._hold_binding, "key")
+        actions.attach_mock(farm.ForegroundInput.return_value.hold, "hold")
         with patch.object(farm.shadow_staff, "select_staff") as select, \
              patch.object(farm.shadow_staff, "element_score", return_value=.92) as score:
             self.assertTrue(self.rt.run({"suit": "shadow", "rounds": 2, "batch_size": 1}))
@@ -189,10 +193,12 @@ class FarmingTests(unittest.TestCase):
         self.rt.ui.click_asset.assert_called_once_with("ButtonAbilitySave")
         self.assertEqual(score.call_count, 6)
         self.assertEqual(self.rt._exit_jihua_to_camp.call_count, 2)
-        self.assertEqual(farm.ForegroundInput.return_value.hold.call_args_list,
-                         [call("attack", 2.88, restore=False)] * 2)
+        self.assertEqual(actions.mock_calls, [
+            call.key(farm.ForegroundInput.return_value, parse_key("Q"), 1.0),
+            call.hold("attack", 2.5, restore=False),
+            call.hold("attack", 2.5, restore=False),
+        ])
         self.rt._execute_combat_burst.assert_not_called()
-        self.rt._hold_binding.assert_not_called()
         self.rt._run_batch_reset.assert_called_once()
 
     def test_shadow_custom_charge_and_plan(self):
@@ -201,10 +207,12 @@ class FarmingTests(unittest.TestCase):
         self.rt._enter_jihua_realm.return_value = "entered"
         with patch.object(farm, "Ability") as helper, patch.object(farm.shadow_staff, "select_staff"), \
              patch.object(farm.shadow_staff, "element_score", side_effect=[.2, .2, .9, .9, .9, .9]):
-            self.assertTrue(self.rt.run({"suit": "shadow", "ability_plan": 4, "charge_ms": 2851, "rounds": 1}))
+            self.assertTrue(self.rt.run({"suit": "shadow", "ability_plan": 4, "charge_ms": 2851, "q_key": "F", "rounds": 1}))
         helper.return_value.change_plan.assert_called_once_with(4)
         inputs = farm.ForegroundInput.return_value
-        self.rt._hold_binding.assert_called_once_with(inputs, parse_key("E"), .1)
+        self.assertEqual(self.rt._hold_binding.call_args_list, [
+            call(inputs, parse_key("E"), .1), call(inputs, parse_key("F"), 1.0),
+        ])
         inputs.hold.assert_called_once_with("attack", 2.851, restore=False)
 
     def test_shadow_missing_staff_never_saves(self):
@@ -232,7 +240,17 @@ class FarmingTests(unittest.TestCase):
         self.rt._face_monsters = Mock(return_value=False)
         inputs = Mock()
         with patch.object(farm.shadow_staff, "element_score", return_value=.9), self.assertRaises(NavigationError):
-            self.rt._execute_shadow_charge(inputs, parse_key("E"), 2880, {})
+            self.rt._execute_shadow_charge(inputs, parse_key("E"), parse_key("Q"), 2500, {"completed_rounds": 0})
+        self.rt._hold_binding.assert_not_called()
+        inputs.hold.assert_not_called()
+
+    def test_shadow_interrupted_first_q_prevents_charge(self):
+        self.rt._face_monsters = Mock(return_value=True)
+        inputs = Mock(generation=0)
+        self.rt._hold_binding.side_effect = lambda *_: setattr(inputs, "generation", 1)
+        with patch.object(farm.shadow_staff, "element_score", return_value=.9), self.assertRaises(NavigationError):
+            self.rt._execute_shadow_charge(inputs, parse_key("E"), parse_key("Q"), 2500, {"completed_rounds": 0})
+        self.rt._hold_binding.assert_called_once_with(inputs, parse_key("Q"), 1.0)
         inputs.hold.assert_not_called()
 
     def test_shadow_element_mismatch_is_bounded(self):

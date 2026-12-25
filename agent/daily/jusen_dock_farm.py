@@ -1142,7 +1142,7 @@ class JusenDockFarmRun(Runtime):
             inputs.wait(0.18, restore=False)
         return False
 
-    def _execute_shadow_charge(self, inputs, skill_binding, charge_ms, stats):
+    def _execute_shadow_charge(self, inputs, skill_binding, q_binding, charge_ms, stats):
         self._toast_tracker.reset()
         inputs.wait(0.45, restore=False)
         shadow_staff.ensure_element(self, inputs, skill_binding)
@@ -1151,6 +1151,13 @@ class JusenDockFarmRun(Runtime):
         if not self._face_monsters(inputs):
             raise NavigationError("未能对准营地怪物，取消影套蓄力。")
         generation = inputs.generation
+        if stats["completed_rounds"] == 0:
+            self.log("影套首次攻击前长按 Q 1 秒，避免蓄力被打断。", detail=True)
+            self._hold_binding(inputs, q_binding, 1.0)
+            if self.stopped:
+                return
+            if inputs.generation != generation:
+                raise NavigationError("影套首次攻击准备期间前台输入中断，已停止。")
         start = time.monotonic()
         inputs.hold("attack", charge_ms / 1000, restore=False)
         elapsed = (time.monotonic() - start) * 1000
@@ -1413,7 +1420,7 @@ class JusenDockFarmRun(Runtime):
             self.log("刷怪套装或能力方案设置无效。")
             return False
         shadow = suit == "shadow"
-        charge_ms = settings.get("charge_ms", 2880)
+        charge_ms = settings.get("charge_ms", 2500)
         if shadow and (type(charge_ms) is not int or not 100 <= charge_ms <= 8000):
             self.log("影套蓄力时长应为 100 至 8000 之间的整数毫秒。")
             return False
@@ -1661,7 +1668,7 @@ class JusenDockFarmRun(Runtime):
 
                         consecutive_realm_failures = 0
                         if shadow:
-                            self._execute_shadow_charge(fg_inputs, skill_binding, charge_ms, stats)
+                            self._execute_shadow_charge(fg_inputs, skill_binding, q_binding, charge_ms, stats)
                         else:
                             self._execute_combat_burst(
                                 fg_inputs,
