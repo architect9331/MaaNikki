@@ -62,6 +62,7 @@ import {
 } from './taskStartService';
 import { stopInstanceTasks } from './taskStopService';
 import { buildTaskOptionSummary } from './telemetryService';
+import { autostartQuitController } from '@/utils/autostartQuit';
 import { isUpdateInstalledPendingRestart } from './updateService';
 import { wardrobeBusy } from './wardrobeService';
 
@@ -1240,11 +1241,13 @@ export async function stopTasksForInstance(targetInstanceId: string): Promise<bo
   try {
     if (preActionControlledInstanceId === targetInstanceId) {
       preActionStopRequested = true;
+      autostartQuitController.markStopRequested(targetInstanceId);
       try {
         await maaService.setPreActionStop(targetInstanceId, true);
         keepStoppingForPreAction = true;
       } catch (err) {
         preActionStopRequested = false;
+        autostartQuitController.clearStopRequested(targetInstanceId);
         log.error('发送前置程序停止请求失败:', err);
         throw err;
       }
