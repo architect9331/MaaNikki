@@ -6,6 +6,7 @@ Endpoint/coordinate conventions and raw Snappy decoding adapted from Whimbox
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 import ctypes
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
@@ -318,7 +319,8 @@ class PearPal:
         self.stop = threading.Event()
         self.tutorial_wake = threading.Event()
         self.points = {}
-        self.tutorials = {}
+        self.tutorials: OrderedDict[str, Tutorial] = OrderedDict()
+        self._tutorial_cache_limit = 48
         self.tutorial_queue = []
         self.client_id = 1106
         self.ready = False
@@ -332,6 +334,19 @@ class PearPal:
     def close(self):
         self.stop.set()
         self.tutorial_wake.set()
+        for t in (self.thread, self.tutorial_thread):
+            if t is not None and t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=0.5)
+        with self.lock:
+            self.tutorials.clear()
+            self.points.clear()
+            self.tutorial_queue.clear()
+
+    def _put_tutorial_locked(self, point_id: str, item: Tutorial) -> None:
+        self.tutorials[point_id] = item
+        self.tutorials.move_to_end(point_id)
+        while len(self.tutorials) > self._tutorial_cache_limit:
+            self.tutorials.popitem(last=False)
 
     def has_credentials(self):
         return self.login.is_file()
@@ -355,11 +370,12 @@ class PearPal:
         with self.lock:
             cached = self.tutorials.get(point.id)
             if cached is not None and (not cached.error or cached.loading):
+                self.tutorials.move_to_end(point.id)
                 return cached
             kind_name = point.catalog_name or KIND_NAMES.get(point.kind, "收集点")
             title = point.title or point.parent_title or f"点位 #{point.id}"
             placeholder = Tutorial(point.id, point.kind, kind_name, title, loading=True)
-            self.tutorials[point.id] = placeholder
+            self._put_tutorial_locked(point.id, placeholder)
             if all(p.id != point.id for p in self.tutorial_queue):
                 self.tutorial_queue.append(point)
         self.tutorial_wake.set()
@@ -376,7 +392,8 @@ class PearPal:
                     break
                 result = self._fetch_tutorial(point)
                 with self.lock:
-                    self.tutorials[point.id] = result
+                    if not self.stop.is_set():
+                        self._put_tutorial_locked(point.id, result)
 
     def _fetch_tutorial(self, point: Point) -> Tutorial:
         kind_name = point.catalog_name or KIND_NAMES.get(point.kind, "收集点")

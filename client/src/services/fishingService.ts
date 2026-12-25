@@ -98,7 +98,7 @@ async function run(signal: AbortSignal) {
     const ids = await maaService.startTasks(INSTANCE_ID, [{ entry: 'MaaNikki_Fishing', task_name: 'current_fishing', selected_task_id: INSTANCE_ID,
       pipeline_override: generateTaskPipelineOverride(task, definition, controller.name, resource.name, state.globalOptionValues) }],
     normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-    ids.forEach((value) => state.registerTaskIdName(value, '当前位置钓鱼'));
+    ids.forEach((value) => state.registerTaskIdName(value, '当前位置钓鱼', INSTANCE_ID));
     if (ids.length !== 1) throw new Error('钓鱼任务提交失败。');
     useFishingStore.setState({ status: 'fishing' });
     const outcome = await waitForTaskResult(ids[0], { signal });

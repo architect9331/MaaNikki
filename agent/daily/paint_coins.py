@@ -190,9 +190,9 @@ class PaintCoins:
         original = inputs.ready
         try:
             inputs.ready = lambda: self.rt.hit(MAIN)
-            nav = create_navigator(self.rt, Teleporter(self.rt, locator, inputs=inputs), event=report)
-            nav.relocalize = None
-            nav.follow(WALK)
+            with create_navigator(self.rt, Teleporter(self.rt, locator, inputs=inputs), event=report) as nav:
+                nav.relocalize = None
+                nav.follow(WALK)
         finally:
             inputs.ready = original
 

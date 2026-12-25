@@ -772,17 +772,14 @@ pub async fn start_tasks_impl(
             // 添加回调 Sink，用于接收任务状态通知并更新后端 TaskRunState
             debug!("[start_tasks] Adding tasker sink...");
             let app_handle = app.clone();
-            let maa_state_for_sink = Arc::clone(maa_state);
+            let weak_state = Arc::downgrade(maa_state);
             let inst_id_for_sink = instance_id.clone();
             t.add_sink(move |msg, detail| {
+                let Some(state) = weak_state.upgrade() else {
+                    return;
+                };
                 // 先更新后端 TaskRunState（单一真相来源）
-                handle_task_callback(
-                    &maa_state_for_sink,
-                    &app_handle,
-                    &inst_id_for_sink,
-                    msg,
-                    detail,
-                );
+                handle_task_callback(&state, &app_handle, &inst_id_for_sink, msg, detail);
                 // 再转发原始回调到前端
                 emit_callback_event(&app_handle, msg, detail);
             })
@@ -809,6 +806,12 @@ pub async fn start_tasks_impl(
             debug!("[start_tasks] Tasker created and stored");
         } else {
             debug!("[start_tasks] Using existing initialized tasker");
+            // 追加任务可能与前一批共用队列，运行中不能清理。
+            if let Some(tasker) = &instance.tasker {
+                if !tasker.running() && (reset_state || instance.task_ids.is_empty()) {
+                    super::maa_core::clear_tasker_cache(tasker);
+                }
+            }
         }
 
         let t = instance.tasker.as_ref().unwrap().clone();

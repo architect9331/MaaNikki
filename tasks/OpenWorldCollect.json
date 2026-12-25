@@ -109,6 +109,28 @@
               }
             }
           }
+        },
+        {
+          "name": "Plan4",
+          "label": "自定义方案四",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "aoe_ability_plan": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "自定义方案五（需开通半载心约）",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "aoe_ability_plan": 5
+              }
+            }
+          }
         }
       ]
     },
@@ -249,6 +271,28 @@
             "MaaNikki_OpenWorldCollect": {
               "custom_action_param": {
                 "gingerbread_ability_plan": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan4",
+          "label": "自定义方案四",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "gingerbread_ability_plan": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "自定义方案五（需开通半载心约）",
+          "pipeline_override": {
+            "MaaNikki_OpenWorldCollect": {
+              "custom_action_param": {
+                "gingerbread_ability_plan": 5
               }
             }
           }

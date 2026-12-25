@@ -1187,24 +1187,24 @@ class Runtime:
             while True:
                 # Each attempt gets fresh calibration, stuck/recovery state and
                 # its own route time budget.
-                navigator = create_navigator(self, teleporter, actions=actions, event=events.append)
-                if crystal_retries:
-                    events.append({"type": "crystal_route_attempt", "attempt": crystal_attempts+1,
-                                   "max_attempts": crystal_retries+1})
-                if not logged_start:
-                    logged_start = True
-                    self.log(
-                        "正在后台沿路线自动寻路（WASD 控向）；最小化窗口后暂停，恢复后自动继续。"
-                        if bg else (
-                            "正在沿路线前往任务位置（WASD 全向寻路）；切出游戏会暂停，切回后自动继续。"
-                            if navigator.wasd_mode
-                            else "正在沿路线前往任务位置（鼠标转视角寻路）；切出游戏会暂停，切回后自动继续。"
-                        ),
-                        detail=True,
-                    )
-                stage = "route_execution"
                 try:
-                    navigator.follow(model)
+                    with create_navigator(self, teleporter, actions=actions, event=events.append) as navigator:
+                        if crystal_retries:
+                            events.append({"type": "crystal_route_attempt", "attempt": crystal_attempts+1,
+                                           "max_attempts": crystal_retries+1})
+                        if not logged_start:
+                            logged_start = True
+                            self.log(
+                                "正在后台沿路线自动寻路（WASD 控向）；最小化窗口后暂停，恢复后自动继续。"
+                                if bg else (
+                                    "正在沿路线前往任务位置（WASD 全向寻路）；切出游戏会暂停，切回后自动继续。"
+                                    if navigator.wasd_mode
+                                    else "正在沿路线前往任务位置（鼠标转视角寻路）；切出游戏会暂停，切回后自动继续。"
+                                ),
+                                detail=True,
+                            )
+                        stage = "route_execution"
+                        navigator.follow(model)
                     break
                 except NavigationMapMismatchError as error:
                     if self.stopped or not map_mismatch_retries:

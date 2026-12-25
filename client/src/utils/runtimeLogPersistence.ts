@@ -5,7 +5,13 @@ const RUNTIME_LOG_STORAGE_KEY = 'mxu.runtime-logs.v1';
 const STORAGE_VERSION = 1;
 const STORAGE_WRITE_DEBOUNCE_MS = 250;
 
-let pendingPersistedLogsPayload: string | null = null;
+type LogSnapshot = {
+  instanceLogs: Record<string, readonly LogEntry[]>;
+  maxLogsPerInstance: number;
+};
+type ReadLogs = () => LogSnapshot;
+
+let pendingRead: ReadLogs | null = null;
 let pendingPersistedLogsTimeout: number | null = null;
 let pendingPersistedLogsIdleCallback: number | null = null;
 
@@ -44,39 +50,51 @@ function clearPendingPersistedLogsWrite(): void {
 }
 
 function flushPersistedLogsWrite(): void {
-  if (!canUseLocalStorage() || pendingPersistedLogsPayload === null) return;
-
-  const payload = pendingPersistedLogsPayload;
-  pendingPersistedLogsPayload = null;
+  const read = pendingRead;
+  pendingRead = null;
   pendingPersistedLogsTimeout = null;
   pendingPersistedLogsIdleCallback = null;
+  if (!read || !canUseLocalStorage()) return;
 
   try {
-    window.localStorage.setItem(RUNTIME_LOG_STORAGE_KEY, payload);
-  } catch {
-    try {
-      window.localStorage.removeItem(RUNTIME_LOG_STORAGE_KEY);
-    } catch {
-      // Ignore storage cleanup failures. Persistence is best-effort only.
+    const { instanceLogs, maxLogsPerInstance } = read();
+    const logs = sanitizeRuntimeLogs(instanceLogs, maxLogsPerInstance);
+    if (!Object.keys(logs).length) {
+      clearPersistedRuntimeLogs();
+      return;
     }
+    // 仅处理持久化副本，实时日志和后端缓存仍可展示原图。Date 会自动序列化为 ISO。
+    for (const entries of Object.values(logs)) {
+      for (const entry of entries) {
+        if (/data:image\//i.test(entry.message)) {
+          entry.message = entry.message.replace(/data:image\/[^\s"'<>)]*/gi, '[图片]');
+        }
+        if (entry.html && /data:image\//i.test(entry.html)) delete entry.html;
+      }
+    }
+    window.localStorage.setItem(RUNTIME_LOG_STORAGE_KEY, JSON.stringify({
+      version: STORAGE_VERSION,
+      savedAt: new Date().toISOString(),
+      logs,
+    }));
+  } catch {
+    clearPersistedRuntimeLogs();
   }
 }
 
-function schedulePersistedLogsWrite(payload: PersistedRuntimeLogs): void {
-  pendingPersistedLogsPayload = JSON.stringify(payload);
+export function scheduleRuntimeLogPersistence(read: ReadLogs): void {
+  if (!canUseLocalStorage()) return;
+  pendingRead = read;
   clearPendingPersistedLogsWrite();
-
   pendingPersistedLogsTimeout = window.setTimeout(() => {
     pendingPersistedLogsTimeout = null;
-
-    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-      pendingPersistedLogsIdleCallback = window.requestIdleCallback(() => {
-        flushPersistedLogsWrite();
+    if ('requestIdleCallback' in window) {
+      pendingPersistedLogsIdleCallback = window.requestIdleCallback(flushPersistedLogsWrite, {
+        timeout: STORAGE_WRITE_DEBOUNCE_MS,
       });
-      return;
+    } else {
+      flushPersistedLogsWrite();
     }
-
-    flushPersistedLogsWrite();
   }, STORAGE_WRITE_DEBOUNCE_MS);
 }
 
@@ -94,6 +112,12 @@ function sanitizeLogEntries(
   for (const entry of entries) {
     const timestamp = entry.timestamp instanceof Date ? entry.timestamp : new Date(entry.timestamp);
     if (Number.isNaN(timestamp.getTime())) continue;
+
+    // 合并时不要让持久化的图片占位文本覆盖仍在内存中的原始日志。
+    const previous = deduped.get(entry.id);
+    if (previous && (/data:image\//i.test(previous.message) || /data:image\//i.test(previous.html ?? ''))) {
+      continue;
+    }
 
     deduped.set(entry.id, {
       id: entry.id,
@@ -151,32 +175,7 @@ export function persistRuntimeLogs(
   logs: Record<string, readonly LogEntry[]>,
   maxLogsPerInstance: number,
 ): void {
-  if (!canUseLocalStorage()) return;
-
-  const sanitized = sanitizeRuntimeLogs(logs, maxLogsPerInstance);
-  if (Object.keys(sanitized).length === 0) {
-    clearPersistedRuntimeLogs();
-    return;
-  }
-
-  const payload: PersistedRuntimeLogs = {
-    version: STORAGE_VERSION,
-    savedAt: new Date().toISOString(),
-    logs: Object.fromEntries(
-      Object.entries(sanitized).map(([instanceId, entries]) => [
-        instanceId,
-        entries.map((entry) => ({
-          id: entry.id,
-          timestamp: entry.timestamp.toISOString(),
-          type: entry.type,
-          message: entry.message,
-          html: entry.html,
-        })),
-      ]),
-    ),
-  };
-
-  schedulePersistedLogsWrite(payload);
+  scheduleRuntimeLogPersistence(() => ({ instanceLogs: logs, maxLogsPerInstance }));
 }
 
 export function clearPersistedRuntimeLogs(
@@ -187,7 +186,7 @@ export function clearPersistedRuntimeLogs(
 
   if (!instanceId) {
     clearPendingPersistedLogsWrite();
-    pendingPersistedLogsPayload = null;
+    pendingRead = null;
     try {
       window.localStorage.removeItem(RUNTIME_LOG_STORAGE_KEY);
     } catch {
@@ -197,17 +196,12 @@ export function clearPersistedRuntimeLogs(
     return;
   }
 
-  const existing = loadPersistedRuntimeLogs(maxLogsPerInstance);
+  const existing = pendingRead?.().instanceLogs ?? loadPersistedRuntimeLogs(maxLogsPerInstance);
   if (!(instanceId in existing)) return;
 
   const { [instanceId]: _, ...rest } = existing;
   if (Object.keys(rest).length === 0) {
-    try {
-      window.localStorage.removeItem(RUNTIME_LOG_STORAGE_KEY);
-    } catch {
-      // Best-effort cleanup; ignore storage removal failures for consistency.
-      return;
-    }
+    clearPersistedRuntimeLogs();
     return;
   }
 

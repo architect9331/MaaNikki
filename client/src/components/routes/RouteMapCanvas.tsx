@@ -103,7 +103,7 @@ export const RouteMapCanvas = forwardRef<MapCanvasHandle, {
     const sx = (x: number) => ox+x*scale;
     const sy = (y: number) => oy+y*scale;
     const dark = document.documentElement.classList.contains('dark');
-    if (map && image) {
+    if (map && image?.width && image.height) {
       const isColor = Boolean((image as HTMLCanvasElement & { __isColorMap?: boolean }).__isColorMap);
       if (!isColor) {
         context.filter = dark ? 'invert(0.86) hue-rotate(180deg) brightness(0.9)' : 'sepia(0.28) brightness(1.04)';
@@ -426,7 +426,10 @@ export const RouteMapCanvas = forwardRef<MapCanvasHandle, {
     },
   }), [fit, zoomAt, schedule]);
 
-  useEffect(schedule, [schedule]);
+  useEffect(() => {
+    schedule();
+    return () => cancelAnimationFrame(frame.current);
+  }, [schedule]);
   const fitKey = `${map?.id}:${image ? 1 : 0}`;
   useEffect(() => { fit(); }, [fitKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {

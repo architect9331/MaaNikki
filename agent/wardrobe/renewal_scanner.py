@@ -123,30 +123,30 @@ class RejuvenateModel:
         self.non_skip_majors: list[str] = [m["id"] for m in self.majors if not m.get("skip") and m["id"] != "acc"]
         self.expected_categories: list[str] = [*self.non_skip_majors, *self.minor_ids]
 
-        npz = np.load(directory / "icons.npz")
         major_id_set = set(self.major_ids)
         minor_id_set = set(self.minor_ids)
         self.major_templates: list[tuple[str, np.ndarray]] = []
         self.minor_templates: list[tuple[str, np.ndarray]] = []
         self.templates: list[tuple[str, np.ndarray]] = []
-        for key in npz.files:
-            cid = key[4:].removesuffix("_s") if key.startswith("cat_") else key
-            alpha = npz[key][:, :, 3].astype(np.float32) / 255.0
-            norm_t = alpha - float(alpha.mean())
-            denom = float(np.sqrt((norm_t ** 2).sum()))
-            if denom > 1e-6:
-                tmpl = norm_t / denom
-                self.templates.append((cid, tmpl))
-                if cid in major_id_set:
-                    self.major_templates.append((cid, tmpl))
-            if cid in minor_id_set:
-                # Accessory minor sub-slots live inside ScaleBox_1 (UserSpecifiedScale=0.8),
-                # rendering at ~39x39px at 720p rather than the 48x48px major icon size.
-                alpha_minor = cv2.resize(alpha, (RAIL_MINOR_SIZE, RAIL_MINOR_SIZE), interpolation=cv2.INTER_AREA)
-                norm_m = alpha_minor - float(alpha_minor.mean())
-                denom_m = float(np.sqrt((norm_m ** 2).sum()))
-                if denom_m > 1e-6:
-                    self.minor_templates.append((cid, norm_m / denom_m))
+        with np.load(directory / "icons.npz") as npz:
+            for key in npz.files:
+                cid = key[4:].removesuffix("_s") if key.startswith("cat_") else key
+                alpha = npz[key][:, :, 3].astype(np.float32) / 255.0
+                norm_t = alpha - float(alpha.mean())
+                denom = float(np.sqrt((norm_t ** 2).sum()))
+                if denom > 1e-6:
+                    tmpl = norm_t / denom
+                    self.templates.append((cid, tmpl))
+                    if cid in major_id_set:
+                        self.major_templates.append((cid, tmpl))
+                if cid in minor_id_set:
+                    # Accessory minor sub-slots live inside ScaleBox_1 (UserSpecifiedScale=0.8),
+                    # rendering at ~39x39px at 720p rather than the 48x48px major icon size.
+                    alpha_minor = cv2.resize(alpha, (RAIL_MINOR_SIZE, RAIL_MINOR_SIZE), interpolation=cv2.INTER_AREA)
+                    norm_m = alpha_minor - float(alpha_minor.mean())
+                    denom_m = float(np.sqrt((norm_m ** 2).sum()))
+                    if denom_m > 1e-6:
+                        self.minor_templates.append((cid, norm_m / denom_m))
 
         # Build clean_name -> ordered unique group IDs per part and combined for accessories,
         # plus canonical metadata per group for merging newly seen pieces into wardrobe.inventory.

@@ -50,7 +50,7 @@ import numpy as np
 
 from daily.settings import ROOT
 from file_io import write_json
-from .ability import Ability
+from .ability import Ability, VALID_ABILITY_PLANS
 from .models import NavigationError
 
 LABEL = "幸福雪未融"
@@ -208,8 +208,8 @@ def ensure_companion(runtime, inputs, event, plan, actions=None):
 
     Presses 能力衍生功能1 only after the "not out" layout is confirmed; never presses
     it while the companion is out, because the same key then switches it instead."""
-    if type(plan) is not int or plan not in (1, 2, 3):
-        raise NavigationError("小姜饼人能力方案设置无效，请选择方案一、二或三。")
+    if type(plan) is not int or plan not in VALID_ABILITY_PLANS:
+        raise NavigationError("小姜饼人能力方案设置无效，请选择方案一至五。")
     if actions is None:
         from .ability import ability_matches
         actions = SimpleNamespace(rt=runtime, inputs=inputs, event=event,

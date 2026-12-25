@@ -1018,6 +1018,24 @@
         37
       ]
     },
+    "AreaAbilityPlan4Button": {
+      "template": null,
+      "roi": [
+        21,
+        224,
+        220,
+        37
+      ]
+    },
+    "AreaAbilityPlan5Button": {
+      "template": null,
+      "roi": [
+        21,
+        261,
+        220,
+        37
+      ]
+    },
     "AreaAbilityPlanChangeButton": {
       "template": "game/ui/areaabilityplanchangebutton.png",
       "roi": [

@@ -746,15 +746,28 @@ class RouteTest(Runtime):
                             self.log(hint, ui_text=hint)
                     elif picked_now > 0:
                         consecutive_empty_routes = 0
+                compact_details = dict(details)
+                if isinstance(compact_details.get("telemetry"), dict):
+                    compact_details["telemetry"] = {
+                        k: v for k, v in compact_details["telemetry"].items() if k != "waypoints"
+                    }
+                if isinstance(compact_details.get("gingerbread"), dict):
+                    compact_details["gingerbread"] = {
+                        k: v for k, v in compact_details["gingerbread"].items() if k != "waypoints"
+                    }
                 summary["routes"].append({"index": index, "route": model.id, "title": title,
                                           "directory": child.name,
                                           "active_seconds": round(time.monotonic()-started, 3),
-                                          **details})
+                                          **compact_details})
                 write_json(directory / "result.json", summary)
                 if not ok and any(token in err_text for token in (
                     "未能识别幸福雪未融图标",
                     "小姜饼人能力方案设置无效",
                     "幸福雪未融能力方案设置无效",
+                    "常驻能力方案设置无效",
+                    "能力方案名称重复或无法读取",
+                    "未能读取第 5 个能力方案",
+                    "未能切换到第 5 个能力方案",
                 )):
                     summary["stopped_reason"] = err_text
                     write_json(directory / "result.json", summary)
@@ -974,9 +987,9 @@ class RouteTest(Runtime):
             map_mismatch_retries = 2 if model.document.get("teleport") else 0
             mismatch_attempts = 0
             while True:
-                navigator = create_navigator(self, teleporter, actions=actions, event=self.event)
                 try:
-                    pose = navigator.follow(model)
+                    with create_navigator(self, teleporter, actions=actions, event=self.event) as navigator:
+                        pose = navigator.follow(model)
                     break
                 except NavigationMapMismatchError as error:
                     if self.stopped or not map_mismatch_retries:

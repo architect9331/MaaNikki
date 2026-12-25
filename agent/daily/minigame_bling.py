@@ -279,6 +279,18 @@ REPLAY_SEQUENCE: tuple[tuple[str, float] | float, ...] = (
 class MinigameBlingRun(Runtime):
     """Executes the Shuttle Adventure laser-gate mini-game loop until target rounds or daily cap."""
 
+    def _get_miraland_locator(self) -> Locator | None:
+        locator = getattr(self, "_miraland_locator", None)
+        if locator is None:
+            spec = maps(RESOURCE).get("miraland")
+            if spec is not None:
+                locator = Locator(spec)
+                self._miraland_locator = locator
+        return locator
+
+    def _release_miraland_locator(self) -> None:
+        self._miraland_locator = None
+
     def _locate_near_npc(
         self,
         max_radius_px: float = NEAR_NPC_RADIUS_PX,
@@ -289,9 +301,6 @@ class MinigameBlingRun(Runtime):
     ):
         self._last_npc_pose = None
         try:
-            spec = maps(RESOURCE).get("miraland")
-            if spec is None:
-                return None
             if frame is None:
                 if not self.hit("MaaNikki_MainDetected"):
                     return None
@@ -300,7 +309,9 @@ class MinigameBlingRun(Runtime):
                     return None
             elif not self.hit("MaaNikki_MainDetected", image=frame):
                 return None
-            locator = Locator(spec)
+            locator = self._get_miraland_locator()
+            if locator is None:
+                return None
             pose = locator.locate(frame, hint=(NPC_X, NPC_Y), search_radius=45.0, commit=False)
             self._last_npc_pose = pose
             if pose and pose.position_reliable and pose.score >= min_score:
@@ -1916,6 +1927,7 @@ class MinigameBlingRun(Runtime):
             if session is not None:
                 session.started = False
         self.log("正在传送至「心愿花街」并前往「穿梭大冒险」小游戏 NPC…")
+        self._release_miraland_locator()
         nav = RouteTest(self.context)
         nav.dev_only = False
         nav.label = "前往穿梭大冒险"
@@ -1980,6 +1992,7 @@ class MinigameBlingRun(Runtime):
         stats: dict,
         started_at: float,
     ) -> bool:
+        self._release_miraland_locator()
         consecutive_failures = 0
         consecutive_overworld_returns = 0
         assist_label = "已开启视角水平辅助" if camera_assist else "已关闭视角水平辅助"
@@ -2391,6 +2404,7 @@ class MinigameBlingRun(Runtime):
                 self.log(f"小游戏刷噗灵停止：{error}")
             return False
         finally:
+            self._release_miraland_locator()
             for item in active_inputs:
                 try:
                     item.release()

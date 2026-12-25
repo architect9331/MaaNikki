@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import ctypes
 from ctypes import wintypes as w
 import json
@@ -79,22 +80,24 @@ class _TerrainSampler:
     _cache: dict[str, "_TerrainSampler"] = {}
     _pillars_by_map: dict[str, list[tuple[float, float, float]]] | None = None
     _lock = threading.Lock()
+    _MESH_CACHE_MAX = 512
+    _INST_CACHE_MAX = 1536
 
     def __init__(self, map_id: str):
         self.map_id = map_id
         self.px_scale = 0.5
         self.z_offset = -300.0
         self.z_scale = 64.0
-        self.z_grid: np.ndarray | None = None
-        self.valid_grid: np.ndarray | None = None
+        # Store quantized uint16 height (0 = invalid) instead of float32 + bool valid_grid (halves grid RAM).
+        self.hu16_grid: np.ndarray | None = None
         self.obs_grid: np.ndarray | None = None
         self.h = 0
         self.w = 0
         self._raw_meshes: list = []
-        self._mesh_cache: dict[int, tuple[np.ndarray, np.ndarray] | None] = {}
+        self._mesh_cache: OrderedDict[int, tuple[np.ndarray, np.ndarray] | None] = OrderedDict()
         self._instances: list = []
         self._buckets: dict[tuple[int, int], list[int]] = {}
-        self._inst_cache: dict[int, tuple | None] = {}
+        self._inst_cache: OrderedDict[int, tuple | None] = OrderedDict()
         self._layer_cache: dict[tuple[int, int], tuple[float, ...]] = {}
         self._query_lock = threading.Lock()
         self.pillars: list[tuple[float, float, float]] = self._load_pillars(map_id)
@@ -110,18 +113,14 @@ class _TerrainSampler:
                     img = read_image(NAV_ROOT / info["image"], cv2.IMREAD_COLOR)
                     if img is not None and img.ndim == 3:
                         self.h, self.w = img.shape[:2]
-                        b = img[:, :, 0].astype(np.uint16)
+                        b = img[:, :, 0]
                         g = img[:, :, 1].astype(np.uint16)
                         r = img[:, :, 2].astype(np.uint16)
                         hu16 = (r << 8) | g
                         valid = ((b & 1) != 0) & (hu16 > 0)
-                        self.valid_grid = valid
                         self.obs_grid = ((b >> 1) & 1) != 0
-                        self.z_grid = np.where(
-                            valid,
-                            hu16.astype(np.float32) / self.z_scale + self.z_offset,
-                            np.nan,
-                        )
+                        self.hu16_grid = np.where(valid, hu16, np.uint16(0))
+                        del img, b, g, r, hu16, valid
                 if info and info.get("structures"):
                     struct_path = NAV_ROOT / info["structures"]
                     if struct_path.is_file():
@@ -139,8 +138,7 @@ class _TerrainSampler:
                                     buckets.setdefault((bx, by), []).append(idx)
                         self._buckets = buckets
         except Exception:
-            self.z_grid = None
-            self.valid_grid = None
+            self.hu16_grid = None
             self.obs_grid = None
 
     @classmethod
@@ -163,12 +161,25 @@ class _TerrainSampler:
         with cls._lock:
             sampler = cls._cache.get(map_id)
             if sampler is None:
+                # Keep only the active map in RAM; evict previous maps immediately on map switch.
+                cls._cache.clear()
                 sampler = cls(map_id)
                 cls._cache[map_id] = sampler
             return sampler
 
+    @classmethod
+    def clear_cache(cls) -> None:
+        with cls._lock:
+            cls._cache.clear()
+
+    def _decode_z(self, iy: int, ix: int) -> float:
+        raw = int(self.hu16_grid[iy, ix])
+        if raw == 0:
+            return math.nan
+        return raw / self.z_scale + self.z_offset
+
     def sample_z(self, wx: float, wy: float, fallback: float = 0.0) -> float:
-        if self.z_grid is None:
+        if self.hu16_grid is None:
             return fallback
         gx = wx * self.px_scale
         gy = wy * self.px_scale
@@ -177,14 +188,14 @@ class _TerrainSampler:
         if x0 < 0 or x0 >= self.w - 1 or y0 < 0 or y0 >= self.h - 1:
             ix = min(self.w - 1, max(0, int(round(gx))))
             iy = min(self.h - 1, max(0, int(round(gy))))
-            v = float(self.z_grid[iy, ix])
+            v = self._decode_z(iy, ix)
             return fallback if math.isnan(v) else v
         fx = gx - x0
         fy = gy - y0
-        z00 = float(self.z_grid[y0, x0])
-        z10 = float(self.z_grid[y0, x0 + 1])
-        z01 = float(self.z_grid[y0 + 1, x0])
-        z11 = float(self.z_grid[y0 + 1, x0 + 1])
+        z00 = self._decode_z(y0, x0)
+        z10 = self._decode_z(y0, x0 + 1)
+        z01 = self._decode_z(y0 + 1, x0)
+        z11 = self._decode_z(y0 + 1, x0 + 1)
         if not (math.isnan(z00) or math.isnan(z10) or math.isnan(z01) or math.isnan(z11)):
             return (
                 z00 * (1.0 - fx) * (1.0 - fy)
@@ -214,9 +225,9 @@ class _TerrainSampler:
 
     def _get_mesh(self, mesh_idx: int) -> tuple[np.ndarray, np.ndarray] | None:
         if mesh_idx in self._mesh_cache:
+            self._mesh_cache.move_to_end(mesh_idx)
             return self._mesh_cache[mesh_idx]
         if mesh_idx < 0 or mesh_idx >= len(self._raw_meshes):
-            self._mesh_cache[mesh_idx] = None
             return None
         try:
             m = self._raw_meshes[mesh_idx]
@@ -225,31 +236,36 @@ class _TerrainSampler:
             vb = np.frombuffer(base64.b64decode(m[6]), dtype=np.uint8).reshape(-1, 3).astype(np.float32)
             tb = base64.b64decode(m[7]) if len(m) > 7 and m[7] else b""
             if len(vb) < 3 or len(tb) < 3:
-                self._mesh_cache[mesh_idx] = None
-                return None
-            tris = np.frombuffer(tb, dtype=np.uint8).reshape(-1, 3)
-            if int(tris.max()) >= len(vb):
-                self._mesh_cache[mesh_idx] = None
-                return None
-            verts = np.column_stack((
-                bx0 + vb[:, 0] * (dx / 255.0),
-                by0 + vb[:, 1] * (dy / 255.0),
-                bz0 + vb[:, 2] * (dz / 255.0),
-            ))
-            res = (verts, tris)
+                res = None
+            else:
+                tris = np.frombuffer(tb, dtype=np.uint8).reshape(-1, 3)
+                if int(tris.max()) >= len(vb):
+                    res = None
+                else:
+                    verts = np.column_stack((
+                        bx0 + vb[:, 0] * (dx / 255.0),
+                        by0 + vb[:, 1] * (dy / 255.0),
+                        bz0 + vb[:, 2] * (dz / 255.0),
+                    ))
+                    res = (verts, tris)
         except Exception:
             res = None
         self._mesh_cache[mesh_idx] = res
+        while len(self._mesh_cache) > self._MESH_CACHE_MAX:
+            self._mesh_cache.popitem(last=False)
         return res
 
     def _get_inst_tris(self, idx: int) -> tuple | None:
         if idx in self._inst_cache:
+            self._inst_cache.move_to_end(idx)
             return self._inst_cache[idx]
         row = self._instances[idx]
         mesh_idx = int(row[8]) if len(row) > 8 else max(0, min(5, int(row[6]) - 1))
         mesh = self._get_mesh(mesh_idx)
         if mesh is None:
             self._inst_cache[idx] = None
+            while len(self._inst_cache) > self._INST_CACHE_MAX:
+                self._inst_cache.popitem(last=False)
             return None
         verts, tris = mesh
         tx = float(row[9]) if len(row) > 9 else (float(row[0]) + float(row[2])) * 0.5
@@ -286,6 +302,8 @@ class _TerrainSampler:
         keep = (np.abs(denom) > 1e-6) & ((nzu >= 0.36) | (nzu <= -0.30))
         if not np.any(keep):
             self._inst_cache[idx] = None
+            while len(self._inst_cache) > self._INST_CACHE_MAX:
+                self._inst_cache.popitem(last=False)
             return None
         x0, y0, z0 = x0[keep], y0[keep], z0[keep]
         x1, y1, z1 = x1[keep], y1[keep], z1[keep]
@@ -309,6 +327,8 @@ class _TerrainSampler:
         vc = -vx_c * x2 - vy_c * y2
         res = (tx0, tx1, ty0, ty1, ux, uy, uc, vx_c, vy_c, vc, z0, z1, z2, e0_pad, e1_pad, e2_pad, nzu)
         self._inst_cache[idx] = res
+        while len(self._inst_cache) > self._INST_CACHE_MAX:
+            self._inst_cache.popitem(last=False)
         return res
 
     def query_layers(self, wx: float, wy: float, fallback: float = 0.0) -> list[float]:
@@ -1574,6 +1594,9 @@ _CAPTURE_INCOMPATIBLE = False
 class RouteMinimapOverlay:
     """Capture-excluded Win32 overlay showing active 3D AR route guidance and minimap trajectory."""
 
+    _active_lock = threading.Lock()
+    _active_count = 0
+
     def __init__(
         self,
         game_hwnd: int,
@@ -1603,6 +1626,9 @@ class RouteMinimapOverlay:
         self.velocity: float = 0.0
         self.jump_start: float = 0.0
         self._window_shown: bool = False
+        self._closed: bool = False
+        with RouteMinimapOverlay._active_lock:
+            RouteMinimapOverlay._active_count += 1
         self.wake = Win32WakeEvent()
         self.stop = threading.Event()
         self.ready = threading.Event()
@@ -1834,6 +1860,14 @@ class RouteMinimapOverlay:
                 self.wake.close()
         else:
             self.wake.close()
+        should_clear = False
+        with RouteMinimapOverlay._active_lock:
+            if not self._closed:
+                self._closed = True
+                RouteMinimapOverlay._active_count = max(0, RouteMinimapOverlay._active_count - 1)
+                should_clear = RouteMinimapOverlay._active_count == 0
+        if should_clear:
+            _TerrainSampler.clear_cache()
 
     def _thread_main(self):
         try:

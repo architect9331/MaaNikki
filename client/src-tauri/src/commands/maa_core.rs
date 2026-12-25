@@ -333,33 +333,31 @@ fn update_instance_controller(
     instance_id: &str,
     controller: maa_framework::controller::Controller,
     new_config: super::types::ControllerConfig,
+    cache_controller: bool,
 ) -> Result<(), String> {
-    let (old_tasker, old_controller, cleanup_key) = {
+    // 与销毁共用 instances -> controller_pool 锁顺序，实例不存在时绝不发布新句柄。
+    let (old_tasker, old_controller, evicted) = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
-
-        let old_config = instance.controller_config.clone();
+        let mut pool = state.controller_pool.lock().map_err(|e| e.to_string())?;
+        let evicted: Vec<_> = pool.extract_if(|(id, _), _| id == instance_id).collect();
+        if cache_controller {
+            pool.insert(
+                (instance_id.to_string(), new_config.clone()),
+                controller.clone(),
+            );
+        }
         instance.start_generation = instance.start_generation.wrapping_add(1);
         let old_tasker = instance.tasker.take();
         let old_controller = instance.controller.replace(controller);
-        instance.controller_config = Some(new_config.clone());
+        instance.controller_config = Some(new_config);
         instance.controller_stopped = false;
-
-        let cleanup_key = old_config
-            .filter(|old| *old != new_config)
-            .map(|old| (instance_id.to_string(), old));
-        (old_tasker, old_controller, cleanup_key)
+        (old_tasker, old_controller, evicted)
     };
 
     drop(old_tasker);
     drop(old_controller);
-
-    if let Some(old_key) = cleanup_key {
-        if let Ok(mut pool) = state.controller_pool.lock() {
-            pool.remove(&old_key);
-            info!("ControllerPool: removed unused entry for old config");
-        }
-    }
+    drop(evicted);
 
     Ok(())
 }
@@ -389,6 +387,11 @@ pub fn maa_init(state: State<Arc<MaaState>>, lib_dir: Option<String>) -> Result<
 
     if let Err(e) = Toolkit::init_option(&user_path_str, "{}") {
         warn!("Failed to init toolkit option: {}", e);
+    }
+
+    // 客户端仅消费回调详情，不读取识别结果中的原图或标注图。
+    if let Err(e) = maa_framework::set_reco_image_cache_limit(0) {
+        warn!("Failed to disable recognition image cache: {e}");
     }
 
     info!("maa_init success, version: {}", version);
@@ -744,36 +747,22 @@ pub fn maa_create_instance(state: State<Arc<MaaState>>, instance_id: String) -> 
 pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
     info!("destroy_instance_impl called, instance_id: {}", instance_id);
 
-    let (removed_instance, cleanup_key) = {
+    let (removed_instance, evicted) = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
-        if let Some(mut removed) = instances.remove(instance_id) {
-            // 在锁内同步使截图流失效并请求中止 worker，防止同 ID 重建或释放期间旧 worker 继续活动
-            drop(removed.screenshot_stream.take());
-            let old_config = removed.controller_config.clone();
-            info!(
-                "destroy_instance_impl success, instance_id: {}",
-                instance_id
-            );
-            (Some(removed), old_config.map(|cfg| (instance_id.to_string(), cfg)))
-        } else {
-            warn!(
-                "destroy_instance_impl: instance not found, instance_id: {}",
-                instance_id
-            );
-            (None, None)
+        let mut pool = state.controller_pool.lock().map_err(|e| e.to_string())?;
+        let mut removed = instances.remove(instance_id);
+        if let Some(instance) = removed.as_mut() {
+            // 同 ID 重建前同步使旧截图流失效。
+            drop(instance.screenshot_stream.take());
         }
+        let evicted: Vec<_> = pool.extract_if(|(id, _), _| id == instance_id).collect();
+        super::task_stats::clear_instance(instance_id);
+        (removed, evicted)
     };
 
     // 在锁外释放剩余实例句柄（Tasker / Controller / Resource / Agent）
     drop(removed_instance);
-
-    // ControllerPool: 清理该实例持有的控制器条目
-    if let Some(key) = cleanup_key {
-        if let Ok(mut pool) = state.controller_pool.lock() {
-            pool.remove(&key);
-            info!("ControllerPool: cleaned up entry after instance destroy");
-        }
-    }
+    drop(evicted);
 
     // 确保临时辅助实例在销毁时收尾遥测运行状态，避免残留导致后续任务被判定为并发实例
     super::telemetry::on_run_cancelled(instance_id);
@@ -897,17 +886,13 @@ fn connect_win32_ordered(
     controller
         .add_sink(move |message, detail| sink(message, detail))
         .map_err(|e| e.to_string())?;
-    if selected_method.is_some() {
-        state
-            .controller_pool
-            .lock()
-            .map_err(|e| e.to_string())?
-            .insert(
-                (instance_id.to_string(), config.clone()),
-                controller.clone(),
-            );
-    }
-    update_instance_controller(state, instance_id, controller, config)?;
+    update_instance_controller(
+        state,
+        instance_id,
+        controller,
+        config,
+        selected_method.is_some(),
+    )?;
     on_event(
         if selected_method.is_some() {
             "Controller.Action.Succeeded"
@@ -932,11 +917,18 @@ pub async fn connect_controller_impl(
         let pool_key = (instance_id.clone(), config.clone());
         // ControllerPool: 检查该实例是否有可复用的已连接控制器
         let pooled = {
-            let pool = state_arc
+            let mut pool = state_arc
                 .controller_pool
                 .lock()
                 .map_err(|e| e.to_string())?;
-            pool.get(&pool_key).filter(|c| c.connected()).cloned()
+            if pool.get(&pool_key).is_some_and(|c| !c.connected()) {
+                let stale = pool.remove(&pool_key);
+                drop(pool);
+                drop(stale);
+                None
+            } else {
+                pool.get(&pool_key).cloned()
+            }
         };
 
         if let Some(pooled_ctrl) = pooled {
@@ -947,7 +939,7 @@ pub async fn connect_controller_impl(
 
             let conn_id = next_synthetic_conn_id();
 
-            update_instance_controller(&state_arc, &instance_id, pooled_ctrl, config)?;
+            update_instance_controller(&state_arc, &instance_id, pooled_ctrl, config, true)?;
 
             // 发送合成回调事件，前端无感知
             let details = format!(r#"{{"ctrl_id":{},"action":"Connect"}}"#, conn_id);
@@ -955,15 +947,6 @@ pub async fn connect_controller_impl(
             on_event("Controller.Action.Succeeded", &details);
 
             return Ok(conn_id);
-        }
-
-        // Pool 中无可用控制器（不存在或已断连），移除过期条目
-        {
-            let mut pool = state_arc
-                .controller_pool
-                .lock()
-                .map_err(|e| e.to_string())?;
-            pool.remove(&pool_key);
         }
 
         info!(
@@ -1187,18 +1170,7 @@ pub async fn connect_controller_impl(
         // 发起连接
         let conn_id = controller.post_connection().map_err(|e| e.to_string())?;
 
-        // 存入 ControllerPool
-        {
-            let mut pool = state_arc
-                .controller_pool
-                .lock()
-                .map_err(|e| e.to_string())?;
-            pool.insert((instance_id.clone(), config.clone()), controller.clone());
-        }
-
-        // 更新实例状态
-        debug!("Updating instance state...");
-        update_instance_controller(&state_arc, &instance_id, controller, config)?;
+        update_instance_controller(&state_arc, &instance_id, controller, config, true)?;
 
         Ok(conn_id)
     })
@@ -1428,17 +1400,14 @@ pub fn run_task_impl(
         let tasker = Tasker::new().map_err(|e| e.to_string())?;
 
         let app_for_sink = app.clone();
-        let maa_state_for_sink = Arc::clone(state);
+        let weak_state = Arc::downgrade(state);
         let instance_id_for_sink = instance_id.to_string();
         tasker
             .add_sink(move |msg, detail| {
-                handle_task_callback(
-                    &maa_state_for_sink,
-                    &app_for_sink,
-                    &instance_id_for_sink,
-                    msg,
-                    detail,
-                );
+                let Some(state) = weak_state.upgrade() else {
+                    return;
+                };
+                handle_task_callback(&state, &app_for_sink, &instance_id_for_sink, msg, detail);
                 emit_callback_event(&app_for_sink, msg, detail);
             })
             .map_err(|e| e.to_string())?;
@@ -1464,6 +1433,10 @@ pub fn run_task_impl(
 
     if !tasker.inited() {
         return Err("Tasker not initialized even after rebuild".to_string());
+    }
+
+    if !needs_new_tasker && !tasker.running() && instance.task_ids.is_empty() {
+        clear_tasker_cache(tasker);
     }
 
     let job = tasker
@@ -1529,6 +1502,30 @@ pub fn maa_get_task_status(
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
     let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
+
+    if let Some((_, succeeded)) = instance
+        .recent_results
+        .iter()
+        .rev()
+        .find(|(id, _)| *id == task_id)
+    {
+        return Ok(if *succeeded {
+            TaskStatus::Succeeded
+        } else {
+            TaskStatus::Failed
+        });
+    }
+    let run = &instance.task_run_state;
+    match run
+        .mappings
+        .get(&task_id)
+        .and_then(|id| run.statuses.get(id))
+        .map(String::as_str)
+    {
+        Some("succeeded") => return Ok(TaskStatus::Succeeded),
+        Some("failed") => return Ok(TaskStatus::Failed),
+        _ => {}
+    }
 
     let status = tasker
         .get_task_detail(task_id)
@@ -1599,13 +1596,19 @@ fn check_controller_release_precondition(
     Ok(None)
 }
 
+pub(super) fn clear_tasker_cache(tasker: &Tasker) {
+    if let Err(e) = tasker.clear_cache() {
+        warn!("Failed to clear tasker cache: {e}");
+    }
+}
+
 fn release_controller_handles_from_state(
     state: &Arc<MaaState>,
     instance_id: &str,
     only_if_desktop: bool,
     expected_generation: Option<u64>,
 ) -> Result<DesktopReleaseOutcome, String> {
-    let (dropped_tasker, dropped_controller, exact_key) = {
+    let (dropped_tasker, dropped_controller, pooled_controllers) = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let Some(instance) = instances.get_mut(instance_id) else {
             return if expected_generation.is_some() {
@@ -1621,6 +1624,19 @@ fn release_controller_handles_from_state(
             .is_some_and(is_desktop_window_controller);
         let is_task_running = instance.tasker.as_ref().is_some_and(|t| t.running());
         let has_handles = instance.controller.is_some() || instance.tasker.is_some();
+
+        // 完成回调仍在框架工作线程内。等其退出且没有新一轮提交后再清缓存，
+        // 非桌面实例也要清理，但保留其控制器连接。
+        if expected_generation == Some(instance.start_generation) {
+            if is_task_running {
+                return Ok(DesktopReleaseOutcome::StillRunning);
+            }
+            if instance.task_ids.is_empty() {
+                if let Some(tasker) = &instance.tasker {
+                    clear_tasker_cache(tasker);
+                }
+            }
+        }
 
         if let Some(early_outcome) = check_controller_release_precondition(
             instance.start_generation,
@@ -1646,33 +1662,13 @@ fn release_controller_handles_from_state(
         instance.controller_stopped = true;
         instance.stop_in_progress = false;
         instance.stop_started_at = None;
-        let exact_key = instance
-            .controller_config
-            .clone()
-            .map(|cfg| (instance_id.to_string(), cfg));
-        (dropped_tasker, dropped_controller, exact_key)
+        let mut pool = state
+            .controller_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pooled_controllers: Vec<_> = pool.extract_if(|(id, _), _| id == instance_id).collect();
+        (dropped_tasker, dropped_controller, pooled_controllers)
     };
-
-    let mut pooled_controllers = Vec::new();
-    if let Ok(mut pool) = state.controller_pool.lock() {
-        if let Some(key) = exact_key {
-            if let Some(ctrl) = pool.remove(&key) {
-                pooled_controllers.push(ctrl);
-            }
-        }
-        let keys: Vec<_> = pool
-            .keys()
-            .filter(|(id, cfg)| {
-                id == instance_id && (!only_if_desktop || is_desktop_window_controller(cfg))
-            })
-            .cloned()
-            .collect();
-        for key in keys {
-            if let Some(ctrl) = pool.remove(&key) {
-                pooled_controllers.push(ctrl);
-            }
-        }
-    }
 
     // 在锁外释放 Tasker 与 Controller，防止回调线程等待产生死锁
     drop(dropped_tasker);
@@ -1711,7 +1707,7 @@ fn try_release_controller_handles(
     Ok(outcome)
 }
 
-/// 异步释放空闲的桌面窗口控制器，保留已加载资源供下次启动自动重连
+/// 异步清理空闲 Tasker 缓存，并释放桌面窗口控制器，保留已加载资源供下次启动自动重连
 pub fn schedule_release_idle_desktop_controller(
     app: &tauri::AppHandle,
     state: &Arc<MaaState>,
@@ -1725,13 +1721,6 @@ pub fn schedule_release_idle_desktop_controller(
             return;
         };
         if instance.controller.is_none() && instance.tasker.is_none() {
-            return;
-        }
-        if !instance
-            .controller_config
-            .as_ref()
-            .is_some_and(is_desktop_window_controller)
-        {
             return;
         }
         instance.start_generation
@@ -1794,6 +1783,7 @@ pub fn stop_task_impl(state: &MaaState, instance_id: &str) -> Result<(), String>
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
     instance.start_generation = instance.start_generation.wrapping_add(1);
+    super::task_stats::clear_instance(instance_id);
     let Some(tasker) = instance.tasker.as_ref() else {
         instance.stop_in_progress = true;
         instance.stop_started_at = Some(Instant::now());
@@ -1836,18 +1826,16 @@ pub fn stop_task_impl(state: &MaaState, instance_id: &str) -> Result<(), String>
     super::telemetry::on_run_cancelled(instance_id);
 
     instance.controller_stopped = true;
-    let evict_key = instance
-        .controller_config
-        .clone()
-        .map(|cfg| (instance_id.to_string(), cfg));
+    let evicted = instance.controller_config.as_ref().and_then(|config| {
+        state
+            .controller_pool
+            .lock()
+            .ok()?
+            .remove(&(instance_id.to_string(), config.clone()))
+    });
     let stop_result = tasker.post_stop().map(|_| ()).map_err(|e| e.to_string());
     drop(instances);
-
-    if let Some(key) = evict_key {
-        if let Ok(mut pool) = state.controller_pool.lock() {
-            pool.remove(&key);
-        }
-    }
+    drop(evicted);
 
     stop_result
 }

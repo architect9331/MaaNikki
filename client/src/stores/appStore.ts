@@ -85,7 +85,7 @@ import {
   moveItem,
   sanitizeOptionValues,
 } from './helpers';
-import { persistRuntimeLogs } from '@/utils/runtimeLogPersistence';
+import { scheduleRuntimeLogPersistence } from '@/utils/runtimeLogPersistence';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 // 从独立模块导入类型和辅助函数
 import type { AppState, LogEntry, TaskRunStatus } from './types';
@@ -236,6 +236,56 @@ export type {
   UpdateInfo,
 } from './types';
 
+// 连接复用会产生负 ID，普通对象的数字键顺序不能代表注册时间。
+const MAX_CALLBACK_IDS = 200;
+
+function createCallbackIndex() {
+  const owners = new Map<number, string | undefined>();
+  return {
+    register(ids: number[], instanceId?: string) {
+      const evicted: number[] = [];
+      for (const id of ids) {
+        owners.delete(id);
+        owners.set(id, instanceId);
+        if (owners.size > MAX_CALLBACK_IDS) {
+          const oldest = owners.keys().next().value!;
+          owners.delete(oldest);
+          evicted.push(oldest);
+        }
+      }
+      return evicted;
+    },
+    remove(instanceId: string) {
+      const removed: number[] = [];
+      for (const [id, owner] of owners) {
+        if (owner !== instanceId) continue;
+        owners.delete(id);
+        removed.push(id);
+      }
+      return removed;
+    },
+    byInstance() {
+      const groups: Record<string, number[]> = {};
+      for (const [id, owner] of owners) {
+        if (owner !== undefined) (groups[owner] ??= []).push(id);
+      }
+      return groups;
+    },
+  };
+}
+
+const ctrlIds = createCallbackIndex();
+const taskIds = createCallbackIndex();
+const resIdsByName = createCallbackIndex();
+const resIdsByBatch = createCallbackIndex();
+
+function withoutIds<T>(items: Record<number, T>, ids: number[]) {
+  if (!ids.length) return items;
+  const next = { ...items };
+  for (const id of ids) delete next[id];
+  return next;
+}
+
 // 最近关闭列表最大条目数
 const MAX_RECENTLY_CLOSED = 30;
 
@@ -298,8 +348,7 @@ export const useAppStore = create<AppState>()(
       set({
         maxLogsPerInstance: Math.max(100, Math.min(10000, Math.floor(value))),
       });
-      const state = get();
-      persistRuntimeLogs(state.instanceLogs, state.maxLogsPerInstance);
+      scheduleRuntimeLogPersistence(get);
     },
     setAutoClearLogsOnLaunch: (enabled) => {
       set({ autoClearLogsOnLaunch: enabled });
@@ -2113,17 +2162,8 @@ export const useAppStore = create<AppState>()(
       get().clearLogs(instanceId);
       get().clearTaskRunStatus(instanceId);
 
+      get().clearCallbackIds(instanceId);
       set((state) => {
-        const trackedCtrlIds = state.instanceCtrlIds[instanceId] ?? [];
-        const nextCtrlIdToName = { ...state.ctrlIdToName };
-        const nextCtrlIdToType = { ...state.ctrlIdToType };
-
-        for (const ctrlId of trackedCtrlIds) {
-          delete nextCtrlIdToName[ctrlId];
-          delete nextCtrlIdToType[ctrlId];
-        }
-
-        const { [instanceId]: _removedCtrlIds, ...restInstanceCtrlIds } = state.instanceCtrlIds;
         const { [instanceId]: _removedConnectionStatus, ...restConnectionStatus } =
           state.instanceConnectionStatus;
         const { [instanceId]: _removedResourceLoaded, ...restResourceLoaded } =
@@ -2133,9 +2173,6 @@ export const useAppStore = create<AppState>()(
         const { [instanceId]: _removedTaskStatus, ...restTaskStatus } = state.instanceTaskStatus;
 
         return {
-          ctrlIdToName: nextCtrlIdToName,
-          ctrlIdToType: nextCtrlIdToType,
-          instanceCtrlIds: restInstanceCtrlIds,
           instanceConnectionStatus: restConnectionStatus,
           instanceResourceLoaded: restResourceLoaded,
           instanceCurrentTaskId: restCurrentTaskId,
@@ -2223,12 +2260,13 @@ export const useAppStore = create<AppState>()(
           ? state.maxLogsPerInstance
           : DEFAULT_MAX_LOGS_PER_INSTANCE;
         const limit = Math.min(10000, Math.max(100, Math.floor(rawLimit)));
-        const updatedLogs = [...logs, newLog].slice(-limit);
+        const updatedLogs = logs.slice(1 - limit);
+        updatedLogs.push(newLog);
         const nextLogs = {
           ...state.instanceLogs,
           [instanceId]: updatedLogs,
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
+        scheduleRuntimeLogPersistence(get);
         return {
           instanceLogs: nextLogs,
         };
@@ -2241,7 +2279,7 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: [],
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
+        scheduleRuntimeLogPersistence(get);
         return {
           instanceLogs: nextLogs,
           instanceLiveStatus: {
@@ -2261,37 +2299,58 @@ export const useAppStore = create<AppState>()(
     taskIdToName: {},
     entryToTaskName: {},
 
-    registerCtrlIdName: (instanceId, ctrlId, name, type) =>
-      set((state) => ({
-        ctrlIdToName: { ...state.ctrlIdToName, [ctrlId]: name },
-        ctrlIdToType: { ...state.ctrlIdToType, [ctrlId]: type },
-        instanceCtrlIds: {
-          ...state.instanceCtrlIds,
-          [instanceId]: Array.from(new Set([...(state.instanceCtrlIds[instanceId] ?? []), ctrlId])),
-        },
-      })),
-
-    registerResIdName: (resId, name) =>
-      set((state) => ({
-        resIdToName: { ...state.resIdToName, [resId]: name },
-      })),
-
-    registerResBatch: (resIds) =>
+    clearCallbackIds: (instanceId) =>
       set((state) => {
-        const newBatchInfo = { ...state.resBatchInfo };
-        resIds.forEach((resId, index) => {
+        const controllers = ctrlIds.remove(instanceId);
+        const tasks = taskIds.remove(instanceId);
+        const resources = resIdsByName.remove(instanceId);
+        const batches = resIdsByBatch.remove(instanceId);
+        if (!controllers.length && !tasks.length && !resources.length && !batches.length) return state;
+        return {
+          ctrlIdToName: withoutIds(state.ctrlIdToName, controllers),
+          ctrlIdToType: withoutIds(state.ctrlIdToType, controllers),
+          instanceCtrlIds: ctrlIds.byInstance(),
+          taskIdToName: withoutIds(state.taskIdToName, tasks),
+          resIdToName: withoutIds(state.resIdToName, resources),
+          resBatchInfo: withoutIds(state.resBatchInfo, batches),
+        };
+      }),
+
+    registerCtrlIdName: (instanceId, ctrlId, name, type) =>
+      set((state) => {
+        const expired = ctrlIds.register([ctrlId], instanceId);
+        return {
+          ctrlIdToName: { ...withoutIds(state.ctrlIdToName, expired), [ctrlId]: name },
+          ctrlIdToType: { ...withoutIds(state.ctrlIdToType, expired), [ctrlId]: type },
+          instanceCtrlIds: ctrlIds.byInstance(),
+        };
+      }),
+
+    registerResIdName: (resId, name, instanceId) =>
+      set((state) => {
+        const expired = resIdsByName.register([resId], instanceId);
+        return { resIdToName: { ...withoutIds(state.resIdToName, expired), [resId]: name } };
+      }),
+
+    registerResBatch: (resIds, instanceId) =>
+      set((state) => {
+        const recent = resIds.slice(-MAX_CALLBACK_IDS);
+        const expired = resIdsByBatch.register(recent, instanceId);
+        const newBatchInfo = { ...withoutIds(state.resBatchInfo, expired) };
+        recent.forEach((resId, index) => {
           newBatchInfo[resId] = {
-            isFirst: index === 0,
-            isLast: index === resIds.length - 1,
+            isFirst: index === 0 && recent.length === resIds.length,
+            isLast: index === recent.length - 1,
           };
         });
         return { resBatchInfo: newBatchInfo };
       }),
 
-    registerTaskIdName: (taskId, name) =>
-      set((state) => ({
-        taskIdToName: { ...state.taskIdToName, [taskId]: name },
-      })),
+    registerTaskIdName: (taskId, name, instanceId) =>
+      set((state) => {
+        const expired = taskIds.register([taskId], instanceId);
+        return { taskIdToName: { ...withoutIds(state.taskIdToName, expired), [taskId]: name } };
+      }),
 
     registerEntryTaskName: (entry, name) =>
       set((state) => ({

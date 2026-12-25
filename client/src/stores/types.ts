@@ -551,9 +551,10 @@ export interface AppState {
     name: string,
     type: 'device' | 'window',
   ) => void;
-  registerResIdName: (resId: number, name: string) => void;
-  registerResBatch: (resIds: number[]) => void;
-  registerTaskIdName: (taskId: number, name: string) => void;
+  clearCallbackIds: (instanceId: string) => void;
+  registerResIdName: (resId: number, name: string, instanceId?: string) => void;
+  registerResBatch: (resIds: number[], instanceId?: string) => void;
+  registerTaskIdName: (taskId: number, name: string, instanceId?: string) => void;
   registerEntryTaskName: (entry: string, name: string) => void;
   getCtrlName: (ctrlId: number) => string | undefined;
   getCtrlType: (ctrlId: number) => 'device' | 'window' | undefined;

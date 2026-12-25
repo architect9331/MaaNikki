@@ -139,7 +139,8 @@ class CrystalTree(Starsea):
         mismatch_attempts = 0
         while True:
             try:
-                create_navigator(self.rt, teleporter, event=self.events.append).follow(route)
+                with create_navigator(self.rt, teleporter, event=self.events.append) as nav:
+                    nav.follow(route)
                 break
             except NavigationMapMismatchError as error:
                 if self.rt.stopped or not map_mismatch_retries:

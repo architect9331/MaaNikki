@@ -46,5 +46,25 @@
     ],
     "threshold": 0.75,
     "action": "DoNothing"
+  },
+  "MaaNikki_Asset_areaabilityplan4button": {
+    "recognition": "OCR",
+    "roi": [
+      21,
+      224,
+      220,
+      37
+    ],
+    "action": "DoNothing"
+  },
+  "MaaNikki_Asset_areaabilityplan5button": {
+    "recognition": "OCR",
+    "roi": [
+      21,
+      261,
+      220,
+      37
+    ],
+    "action": "DoNothing"
   }
 }

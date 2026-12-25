@@ -303,10 +303,10 @@ export const maaService = {
     log.info('销毁实例:', instanceId);
     if (!isTauri()) {
       await apiDelete(`/maa/instances/${instanceId}`);
-      log.info('销毁实例成功 (HTTP):', instanceId);
-      return;
+    } else {
+      await invoke('maa_destroy_instance', { instanceId });
     }
-    await invoke('maa_destroy_instance', { instanceId });
+    useAppStore.getState().clearCallbackIds(instanceId);
     log.info('销毁实例成功:', instanceId);
   },
 

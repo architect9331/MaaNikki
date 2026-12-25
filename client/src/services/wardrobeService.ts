@@ -182,7 +182,7 @@ async function run(signal: AbortSignal, mode: WardrobeReadMode) {
     const ids = await maaService.startTasks(id, [{ entry: spec.entry, task_name: spec.taskName, selected_task_id: id,
       pipeline_override: pipelineOverride }],
     normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-    ids.forEach((value) => state.registerTaskIdName(value, spec.label));
+    ids.forEach((value) => state.registerTaskIdName(value, spec.label, id));
     check();
     if (ids.length !== 1) throw new Error(`${spec.label}任务提交失败。`);
     useWardrobeStore.setState({ status: 'reading' });

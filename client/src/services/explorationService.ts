@@ -49,6 +49,7 @@ async function stop(destroy = false) {
   // Await the Python action's finally blocks (input release and overlay close)
   // before allowing a daily controller to acquire the window.
   if (needsStop && !await stopInstanceTasks(instanceId)) throw new Error('辅助功能停止超时，请稍后重试。');
+  useAppStore.getState().clearCallbackIds(instanceId);
   active = false;
   needsStop = false;
   appliedSettings = '';
@@ -166,7 +167,7 @@ async function reconcile() {
     entry: 'MaaNikki_Exploration', task_name: 'exploration', selected_task_id: instanceId,
     pipeline_override: generateTaskPipelineOverride(task, runtimeInterface, controller.name, resource.name, state.globalOptionValues),
   }], normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-  ids.forEach((id) => state.registerTaskIdName(id, '辅助功能'));
+  ids.forEach((id) => state.registerTaskIdName(id, '辅助功能', instanceId));
   active = true;
   appliedSettings = signature;
   // A toggle or daily reservation can arrive while the Agent is starting.

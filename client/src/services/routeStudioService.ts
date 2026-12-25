@@ -250,7 +250,7 @@ async function run(status: Status, label: string, entry: string, params: Record<
     const ids = await maaService.startTasks(INSTANCE_ID, [{ entry, task_name: taskName, selected_task_id: INSTANCE_ID,
       pipeline_override: JSON.stringify([...override, { [entry]: { custom_action_param: params } }]) }],
     normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-    ids.forEach((value) => state.registerTaskIdName(value, label));
+    ids.forEach((value) => state.registerTaskIdName(value, label, INSTANCE_ID));
     if (ids.length !== 1) throw new Error(`${label}提交失败。`);
     useRouteStudioStore.setState({ status });
     if (poll) timer = window.setInterval(() => void poll(), 400);

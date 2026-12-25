@@ -50,6 +50,10 @@ class OverlayWindow:
         self.thread.start()
         if not self.ready.wait(3) or self.error:
             self.stop.set()
+            self.wake.set()
+            self.thread.join(timeout=0.5)
+            if not self.thread.is_alive():
+                self.wake.close()
             raise RuntimeError(self.error or "地图遮罩窗口创建超时。")
 
     def set_hud_sink(self, hud_sink):
@@ -73,6 +77,8 @@ class OverlayWindow:
         self.stop.set()
         self.wake.set()
         self.thread.join(timeout=1)
+        if not self.thread.is_alive():
+            self.wake.close()
 
     def diagnostic(self):
         return {**self.status, "phase": self.phase, "alive": self.thread.is_alive(),
