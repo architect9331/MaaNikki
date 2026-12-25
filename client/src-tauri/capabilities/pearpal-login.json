@@ -3,6 +3,11 @@
   "identifier": "pearpal-login",
   "description": "Official PearPal login window",
   "windows": ["pearpal-login", "pearpal-keepalive"],
-  "remote": { "urls": ["https://myl.nuanpaper.com/*"] },
+  "remote": {
+    "urls": [
+      "https://myl.nuanpaper.com/*",
+      "https://pearpal.infoldgames.com/*"
+    ]
+  },
   "permissions": []
 }
