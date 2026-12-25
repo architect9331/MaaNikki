@@ -2,7 +2,7 @@
 
 地图标记参考 [Whimbox](https://github.com/nikkigallery/Whimbox/tree/2a75df818c28e9f4af2b3e81c0db12d7694a20d1) 的美鸭梨接口、坐标转换和 Snappy 解码实现（GPL-3.0，许可证见 licenses/Routes-GPL-3.0.txt）。透明遮罩和 Tauri 登录界面在本项目中实现。
 
-共鸣记录接口和导出格式参考 [Gongeo Infinity Nikki Tracker](https://github.com/dastrokes/gongeo.us-nikki-tracker)。内置卡池目录、中文物品名及星级摘取自该项目，更新于 2026-10-31；采用 MIT 许可，全文见 `licenses/Gongeo-MIT.txt`。
+共鸣记录接口和导出格式参考 [Gongeo Infinity Nikki Tracker](https://github.com/dastrokes/gongeo.us-nikki-tracker)。内置卡池目录、中文物品名及星级摘取自该项目，更新于 2026-10-31；采用 MIT 许可，全文见 `licenses/Gongeo-MIT.txt`。美鸭梨国服（`myl.nuanpaper.com` / `myl-api.nuanpaper.com`）与国际服（`pearpal.infoldgames.com` / `pearpal-api.infoldgames.com`）及各区官方共鸣查询域名均为只读官方网页接口，客户端仅使用用户本地系统加密保存的登录会话直连访问。
 
 衣柜读取与祝福闪光整理在全量扫描阶段使用的无边框超长竖屏（`1440 × 5760`）窗口拉伸与恢复思路参考 [CountingMomo](https://github.com/ChanIok/CountingMomo)（作者 ChanIok），具体窗口管理、坐标归一化及卡片识别逻辑由本项目独立实现。
 

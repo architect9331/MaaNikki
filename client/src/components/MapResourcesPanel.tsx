@@ -66,6 +66,7 @@ interface RegionGroupItem {
 export interface MapResourcesData {
   authenticated: boolean;
   has_login?: boolean;
+  server?: 'cn' | 'global';
   error?: string;
   cache_fetched_at?: string;
   synced_at?: string;
@@ -231,6 +232,11 @@ export function MapResourcesPanel({ onLogin }: { onLogin?: () => void }) {
           <div className="flex items-center gap-2 text-sm font-semibold text-text-primary">
             <Gem className="h-4 w-4 text-accent" />
             <span>大地图剩余可挖资源（来自美鸭梨实时收集进度）</span>
+            {data.server === 'global' && (
+              <span className="rounded-md bg-accent/12 px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                国际服
+              </span>
+            )}
           </div>
           <p className="text-xs text-text-muted">
             进度更新于 {formatSyncTime(data.synced_at)} · 公共点位缓存于 {formatSyncTime(data.cache_fetched_at)}

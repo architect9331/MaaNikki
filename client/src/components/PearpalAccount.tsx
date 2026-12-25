@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -18,9 +18,12 @@ import {
   keepalivePearpal,
   logoutPearpal,
   openPearpalLogin,
+  pearpalRegionLabel,
+  pearpalServerLabel,
   pearpalStatusLabel,
   refreshPearpalStatus,
   usePearpalStore,
+  type PearpalServer,
   type PearpalStatus,
 } from '@/services/pearpalService';
 import { useResonanceViewStore } from '@/services/resonanceService';
@@ -29,8 +32,17 @@ import { openCollectionHub } from '@/stores/collectionHubStore';
 import { isTauri } from '@/utils/paths';
 import { FeatureTile } from './FeatureTile';
 import { ModalPortal, useModalFocusTrap } from './ui/Modal';
-import { Card, primaryButton, secondaryButton } from './ui/FeaturePage';
+import { Card, Segmented, primaryButton, secondaryButton } from './ui/FeaturePage';
 import { Tooltip } from './ui/Tooltip';
+
+function useIsWindowsBackend(): boolean {
+  const backendOS = useAppStore((s) => s.backendOS);
+  return backendOS ? backendOS === 'windows' : navigator.userAgent.toLowerCase().includes('win');
+}
+
+function activeServerOf(status: PearpalStatus): PearpalServer {
+  return status.server === 'global' ? 'global' : 'cn';
+}
 
 export function PearPalIcon({ className }: { className?: string }) {
   return (
@@ -82,10 +94,13 @@ export function PearpalStatusPill({ className }: { className?: string }) {
   const busy = usePearpalStore((s) => s.busy);
   const loginError = usePearpalStore((s) => s.loginError);
   const openModal = usePearpalStore((s) => s.openModal);
+  const isWindows = useIsWindowsBackend();
 
   if (!isTauri()) return null;
 
   const state = getPearpalLoginState(status);
+  const serverLabel = pearpalServerLabel(status.server);
+  const regionLabel = pearpalRegionLabel(status.region);
   const progress = collectedSummary(status);
   const errorText = loginError || (status.has_login ? status.error : '') || '';
 
@@ -93,7 +108,7 @@ export function PearpalStatusPill({ className }: { className?: string }) {
     <div className="space-y-1">
       <p className="font-medium">
         美鸭梨账号 · {pearpalStatusLabel(status)}
-        {status.uid ? `（UID ${status.uid}）` : ''}
+        {status.has_login ? `（${regionLabel || serverLabel}${status.uid ? ` · UID ${status.uid}` : ''}）` : ''}
       </p>
       {state === 'logged_in' && progress && (
         <p className="text-text-secondary tabular-nums">{progress}</p>
@@ -103,16 +118,16 @@ export function PearpalStatusPill({ className }: { className?: string }) {
       )}
       <p className="text-text-muted">
         {state === 'logged_in'
-          ? '点击查看账号详情、切换账号或退出登录'
+          ? '点击查看账号详情、切换服务器/账号或退出登录'
           : state === 'expired'
             ? '点击立即重新登录美鸭梨'
-            : '点击打开官方美鸭梨网页登录，登录后全应用同步生效'}
+            : '点击打开美鸭梨账号设置并登录，登录后全应用同步生效'}
       </p>
     </div>
   );
 
   const handleClick = () => {
-    if (state === 'logged_in') openModal();
+    if (state === 'logged_in' || (state === 'logged_out' && isWindows)) openModal();
     else void openPearpalLogin({ switchAccount: false });
   };
 
@@ -150,7 +165,9 @@ export function PearpalStatusPill({ className }: { className?: string }) {
           {busy
             ? '登录中…'
             : state === 'logged_in'
-              ? '美鸭梨已登录'
+              ? status.server === 'global'
+                ? '美鸭梨 · 国际服'
+                : '美鸭梨已登录'
               : state === 'expired'
                 ? '美鸭梨已过期'
                 : '登录美鸭梨'}
@@ -177,13 +194,17 @@ export function PearpalAccountTile({
   if (!isTauri()) return null;
 
   const state = getPearpalLoginState(status);
+  const serverLabel = pearpalServerLabel(status.server);
+  const regionLabel = pearpalRegionLabel(status.region);
   const progress = collectedSummary(status);
   const errorText = loginError || (status.has_login ? status.error : '') || '';
   const statusTone = state === 'logged_in' ? 'ok' : state === 'expired' ? 'warn' : 'idle';
   const tileStatus = busy
     ? '处理中…'
     : state === 'logged_in'
-      ? '已登录'
+      ? status.server === 'global'
+        ? '国际服'
+        : '已登录'
       : state === 'expired'
         ? '已过期'
         : '未登录';
@@ -192,11 +213,11 @@ export function PearpalAccountTile({
     <div className="space-y-1">
       <p className="font-medium">
         美鸭梨账号 · {pearpalStatusLabel(status)}
-        {status.uid ? `（UID ${status.uid}）` : ''}
+        {status.has_login ? `（${regionLabel || serverLabel}${status.uid ? ` · UID ${status.uid}` : ''}）` : ''}
       </p>
       {state === 'logged_in' && (
         <p className="text-text-secondary tabular-nums">
-          {progress || '已登录国服美鸭梨，支持地图标记、共鸣记录与闪光图鉴核对。'}
+          {progress || `已登录${serverLabel}美鸭梨，支持地图标记、共鸣记录与闪光图鉴核对。`}
         </p>
       )}
       {state === 'expired' && (
@@ -289,21 +310,44 @@ export function PearpalAccountModal() {
   const modalOpen = usePearpalStore((s) => s.modalOpen);
   const closeModal = usePearpalStore((s) => s.closeModal);
   const status = usePearpalStore((s) => s.status);
+  const preferredServer = usePearpalStore((s) => s.preferredServer);
+  const setPreferredServer = usePearpalStore((s) => s.setPreferredServer);
   const busy = usePearpalStore((s) => s.busy);
   const refreshing = usePearpalStore((s) => s.refreshing);
   const keepaliveBusy = usePearpalStore((s) => s.keepaliveBusy);
   const loginError = usePearpalStore((s) => s.loginError);
+  const isWindows = useIsWindowsBackend();
+  const [selectedServer, setSelectedServer] = useState<PearpalServer>(
+    status.has_login ? activeServerOf(status) : preferredServer,
+  );
   const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    if (!isWindows) {
+      setSelectedServer('cn');
+      return;
+    }
+    setSelectedServer(status.has_login ? activeServerOf(status) : preferredServer);
+  }, [modalOpen, status.has_login, status.server, preferredServer, isWindows]);
 
   useModalFocusTrap({ active: modalOpen && isTauri(), containerRef: panelRef, onEscape: closeModal });
 
   if (!modalOpen || !isTauri()) return null;
 
   const state = getPearpalLoginState(status);
+  const currentServer = activeServerOf(status);
+  const switchingServer = status.has_login && selectedServer !== currentServer;
+  const serverLabel = pearpalServerLabel(currentServer);
+  const regionLabel = pearpalRegionLabel(status.region);
   const progress = collectedSummary(status);
   const keepaliveTime = formatKeepaliveTime(status.last_keepalive_at);
   const keepaliveRunning = keepaliveBusy || Boolean(status.keepalive_active);
   const errorText = loginError || (status.has_login ? status.error : '') || '';
+  const handleSelectServer = (next: PearpalServer) => {
+    setSelectedServer(next);
+    if (!status.has_login) setPreferredServer(next);
+  };
 
   const jumpTo = (action: () => void) => {
     closeModal();
@@ -362,12 +406,30 @@ export function PearpalAccountModal() {
           </div>
 
           <div className="space-y-3 px-5 py-4">
+            {isWindows && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-bg-primary/70 px-3.5 py-2 text-xs">
+                <span className="font-medium text-text-secondary">服务器</span>
+                <Segmented
+                  label="选择美鸭梨服务器"
+                  value={selectedServer}
+                  onChange={handleSelectServer}
+                  options={[
+                    ['cn', '国服'],
+                    ['global', '国际服'],
+                  ] as const}
+                />
+              </div>
+            )}
+
             <div className="space-y-2 rounded-lg border border-border bg-bg-primary/70 px-4 py-3 text-xs">
               {state === 'logged_in' ? (
                 <>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-text-secondary">登录状态</span>
-                    <span className="font-medium text-success">已连接美鸭梨国服</span>
+                    <span className="font-medium text-success">
+                      已连接美鸭梨{serverLabel}
+                      {regionLabel && status.region !== 'CN' ? ` · ${regionLabel}` : ''}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-text-secondary">绑定角色</span>
@@ -391,12 +453,24 @@ export function PearpalAccountModal() {
                           : '已开启（每 3 小时自动保活）'}
                     </span>
                   </div>
+                  {switchingServer && (
+                    <p className="rounded-md border border-accent/30 bg-accent/8 px-2.5 py-1.5 leading-5 text-text-secondary">
+                      已选择切换至<strong className="font-medium text-text-primary">{pearpalServerLabel(selectedServer)}</strong>，点击下方按钮将打开对应官方登录页，浏览器会话与点位缓存会独立隔离。
+                    </p>
+                  )}
                 </>
               ) : (
-                <p className="leading-5 text-text-secondary">
-                  登录正在游玩的<strong className="font-medium text-text-primary">美鸭梨国服账号</strong>
-                  后，可全局启用大地图/小地图未收集标记、共鸣历史与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念。
-                </p>
+                <div className="space-y-1.5">
+                  <p className="leading-5 text-text-secondary">
+                    登录正在游玩的<strong className="font-medium text-text-primary">美鸭梨{isWindows ? `${pearpalServerLabel(selectedServer)}账号` : '国服账号'}</strong>
+                    后，可全局启用大地图/小地图未收集标记、共鸣历史与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念。
+                  </p>
+                  {isWindows && selectedServer === 'global' && (
+                    <p className="text-[11px] leading-4 text-text-muted">
+                      支持 Steam / Infold 国际服账号，登录后按绑定角色自动识别亚服 / 欧服 / 美服 / 港澳台大区（仅 Windows）。
+                    </p>
+                  )}
+                </div>
               )}
               <p className="flex items-center gap-1.5 pt-0.5 text-[11px] text-text-muted">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-accent-secondary" />
@@ -504,7 +578,12 @@ export function PearpalAccountModal() {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void openPearpalLogin({ switchAccount: state === 'logged_in' })}
+              onClick={() =>
+                void openPearpalLogin({
+                  switchAccount: state === 'logged_in' && !switchingServer,
+                  server: isWindows ? selectedServer : 'cn',
+                })
+              }
               className={primaryButton}
             >
               {busy ? (
@@ -512,11 +591,15 @@ export function PearpalAccountModal() {
               ) : (
                 <LogIn className="h-3.5 w-3.5" />
               )}
-              {state === 'logged_in'
-                ? '切换账号'
-                : state === 'expired'
-                  ? '重新登录'
-                  : '登录美鸭梨'}
+              {switchingServer
+                ? `登录${pearpalServerLabel(selectedServer)}`
+                : state === 'logged_in'
+                  ? '切换账号'
+                  : state === 'expired'
+                    ? '重新登录'
+                    : isWindows && selectedServer === 'global'
+                      ? '登录国际服美鸭梨'
+                      : '登录美鸭梨'}
             </button>
           </div>
         </div>
@@ -527,17 +610,39 @@ export function PearpalAccountModal() {
 
 export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature' | 'settings' }) {
   const status = usePearpalStore((s) => s.status);
+  const preferredServer = usePearpalStore((s) => s.preferredServer);
+  const setPreferredServer = usePearpalStore((s) => s.setPreferredServer);
   const busy = usePearpalStore((s) => s.busy);
   const keepaliveBusy = usePearpalStore((s) => s.keepaliveBusy);
   const loginError = usePearpalStore((s) => s.loginError);
+  const isWindows = useIsWindowsBackend();
+  const [selectedServer, setSelectedServer] = useState<PearpalServer>(
+    status.has_login ? activeServerOf(status) : preferredServer,
+  );
+
+  useEffect(() => {
+    if (!isWindows) {
+      setSelectedServer('cn');
+      return;
+    }
+    setSelectedServer(status.has_login ? activeServerOf(status) : preferredServer);
+  }, [status.has_login, status.server, preferredServer, isWindows]);
 
   if (!isTauri()) return null;
 
   const state = getPearpalLoginState(status);
+  const currentServer = activeServerOf(status);
+  const switchingServer = status.has_login && selectedServer !== currentServer;
+  const serverLabel = pearpalServerLabel(currentServer);
+  const regionLabel = pearpalRegionLabel(status.region);
   const progress = collectedSummary(status);
   const keepaliveTime = formatKeepaliveTime(status.last_keepalive_at);
   const keepaliveRunning = keepaliveBusy || Boolean(status.keepalive_active);
   const errorText = loginError || (status.has_login ? status.error : '') || '';
+  const handleSelectServer = (next: PearpalServer) => {
+    setSelectedServer(next);
+    if (!status.has_login) setPreferredServer(next);
+  };
 
   return (
     <Card
@@ -562,7 +667,11 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
               state === 'expired' && 'text-warning',
             )}
           >
-            {state === 'logged_in' ? '已登录' : state === 'expired' ? '登录已过期' : '尚未登录'}
+            {state === 'logged_in'
+              ? `已登录（${regionLabel || serverLabel}）`
+              : state === 'expired'
+                ? '登录已过期'
+                : '尚未登录'}
           </span>
           {status.uid && state === 'logged_in' && (
             <span className="tabular-nums text-text-muted">· UID {status.uid}</span>
@@ -571,10 +680,24 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
       }
     >
       <div className="space-y-3 px-4 py-3">
+        {isWindows && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-text-secondary">美鸭梨服务器</span>
+            <Segmented
+              label="选择美鸭梨服务器"
+              value={selectedServer}
+              onChange={handleSelectServer}
+              options={[
+                ['cn', '国服'],
+                ['global', '国际服'],
+              ] as const}
+            />
+          </div>
+        )}
         <p className="text-xs leading-5 text-text-secondary">
           {variant === 'settings'
-            ? '一次登录即可在全软件共用：支持辅助功能地图标记（奇想星、灵感露珠与宝箱）、共鸣记录与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念；登录凭据经 Windows 系统加密仅保存在本地。'
-            : '登录正在游玩的国服账号后可使用地图标记：打开大地图自动校准并点击标点查看教程，返回场景后跟随小地图（支持奇迹大陆、万相境和 16:9 游戏窗口），同时用于共鸣记录与手账图鉴核对。'}
+            ? `一次登录即可在全软件共用${isWindows ? '（支持国服与国际服 / Steam 账号）' : ''}：支持辅助功能地图标记（奇想星、灵感露珠与宝箱）、共鸣记录与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念；登录凭据经系统加密仅保存在本地。`
+            : `登录正在游玩的${isWindows ? '国服或国际服' : '国服'}美鸭梨账号后可使用地图标记：打开大地图自动校准并点击标点查看教程，返回场景后跟随小地图（支持奇迹大陆、万相境和 16:9 游戏窗口），同时用于共鸣记录与手账图鉴核对。`}
         </p>
         {state === 'logged_in' && progress && (
           <p className="text-xs tabular-nums text-text-secondary">
@@ -590,11 +713,24 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            className={state === 'logged_in' ? secondaryButton : primaryButton}
+            className={state === 'logged_in' && !switchingServer ? secondaryButton : primaryButton}
             disabled={busy}
-            onClick={() => void openPearpalLogin({ switchAccount: state === 'logged_in' })}
+            onClick={() =>
+              void openPearpalLogin({
+                switchAccount: state === 'logged_in' && !switchingServer,
+                server: isWindows ? selectedServer : 'cn',
+              })
+            }
           >
-            {state === 'logged_in' ? '切换账号' : state === 'expired' ? '重新登录' : '登录美鸭梨'}
+            {switchingServer
+              ? `切换至${pearpalServerLabel(selectedServer)}登录`
+              : state === 'logged_in'
+                ? '切换账号'
+                : state === 'expired'
+                  ? '重新登录'
+                  : isWindows && selectedServer === 'global'
+                    ? '登录国际服美鸭梨'
+                    : '登录美鸭梨'}
           </button>
           {status.has_login && (
             <button

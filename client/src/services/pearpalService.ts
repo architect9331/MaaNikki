@@ -6,9 +6,11 @@ import { isTauri } from '@/utils/paths';
 import { refreshResonance } from './resonanceService';
 import { useAccountStateStore } from '@/stores/accountStateStore';
 
+export type PearpalServer = 'cn' | 'global';
+
 export interface PearpalStatus {
   has_login: boolean;
-  server?: 'cn' | 'global';
+  server?: PearpalServer;
   authenticated?: boolean;
   uid?: string;
   zone_id?: number;
@@ -21,6 +23,21 @@ export interface PearpalStatus {
   last_keepalive_at?: number;
   keepalive_active?: boolean;
   error?: string;
+}
+
+export function pearpalServerLabel(server?: PearpalServer | string): string {
+  return server === 'global' ? '国际服' : '国服';
+}
+
+export function pearpalRegionLabel(region?: string): string {
+  switch (region) {
+    case 'CN': return '国服';
+    case 'ASIA': return '亚服 (ASIA)';
+    case 'EU': return '欧服 (EU)';
+    case 'NA': return '美服 (NA)';
+    case 'TW': return '港澳台 (TW)';
+    default: return '';
+  }
 }
 
 export interface PearpalKeepaliveResult {
@@ -47,23 +64,27 @@ export function pearpalStatusLabel(status: PearpalStatus): string {
 
 export const usePearpalStore = create<{
   status: PearpalStatus;
+  preferredServer: PearpalServer;
   ready: boolean;
   busy: boolean;
   refreshing: boolean;
   keepaliveBusy: boolean;
   loginError: string;
   modalOpen: boolean;
+  setPreferredServer: (server: PearpalServer) => void;
   openModal: () => void;
   closeModal: () => void;
   clearError: () => void;
 }>((set) => ({
   status: { has_login: false },
+  preferredServer: 'cn',
   ready: false,
   busy: false,
   refreshing: false,
   keepaliveBusy: false,
   loginError: '',
   modalOpen: false,
+  setPreferredServer: (server) => set({ preferredServer: server }),
   openModal: () => set({ modalOpen: true }),
   closeModal: () => set({ modalOpen: false }),
   clearError: () => set({ loginError: '' }),
@@ -89,6 +110,10 @@ export async function refreshPearpalStatus(
       const state = getPearpalLoginState(next);
       usePearpalStore.setState((prev) => ({
         status: next,
+        preferredServer:
+          next.has_login && (next.server === 'cn' || next.server === 'global')
+            ? next.server
+            : prev.preferredServer,
         ready: true,
         loginError: state === 'logged_in' ? '' : prev.loginError,
       }));
@@ -110,12 +135,22 @@ export async function refreshPearpalStatus(
   return pendingRefresh;
 }
 
-export async function openPearpalLogin(options?: { switchAccount?: boolean }): Promise<void> {
+export async function openPearpalLogin(options?: {
+  switchAccount?: boolean;
+  server?: PearpalServer;
+}): Promise<void> {
   if (!isTauri() || usePearpalStore.getState().busy) return;
-  usePearpalStore.setState({ busy: true, loginError: '' });
+  const { status, preferredServer } = usePearpalStore.getState();
+  const targetServer =
+    options?.server ??
+    (status.has_login && (status.server === 'cn' || status.server === 'global')
+      ? status.server
+      : preferredServer);
+  usePearpalStore.setState({ busy: true, loginError: '', preferredServer: targetServer });
   try {
     await invoke('pearpal_open_login', {
       switchAccount: Boolean(options?.switchAccount),
+      server: targetServer,
     });
   } catch (error) {
     const message = String(error);
