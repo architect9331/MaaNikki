@@ -27,6 +27,11 @@ BILIWIKI_REDEEM_URL = (
     "?action=parse&page=%E5%85%91%E6%8D%A2%E7%A0%81%E5%90%88%E9%9B%86&prop=wikitext&format=json"
 )
 QQBOT_REDEEM_URL = "https://qqbot.maanikki.cn/v1/redeem-codes"
+CRIMSONWITCH_REDEEM_URL = "https://www.crimsonwitch.com/codes/Infinity_Nikki"
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 PASTE_BUTTON_TARGET = [831, 340]
 INPUT_BOX_TARGET = [614, 342]
@@ -40,8 +45,9 @@ USE_COOLDOWN_SECONDS = 3.2
 
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
-_CODE_TOKEN_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff.]{3,32}$")
+_CODE_TOKEN_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff.&_-]{3,32}$")
 _SUBOBJECT_RE = re.compile(r"\{\{#subobject:[^|}]*\|([^}]+)\}\}")
+_NEXT_F_PUSH_RE = re.compile(r'self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)')
 
 _COOLDOWN_RE = re.compile(r"频繁|稍后|冷却|太快|间隔|请勿重复")
 _USED_RE = re.compile(r"已使用|已被使用|已兑换|已领取|使用过|领取过|兑换过|上限|同批次|同类型|重复领取")
@@ -82,13 +88,89 @@ def _parse_expiry(value) -> datetime | None:
     return dt.astimezone(GAME_TIMEZONE) if dt.tzinfo else dt.replace(tzinfo=GAME_TIMEZONE)
 
 
-def _fetch_json(url: str, timeout: float = 4.5) -> dict:
+def _normalize_server(value) -> str:
+    raw = str(value or "").strip().lower()
+    if raw in ("global", "国际服", "intl", "overseas"):
+        return "global"
+    return "cn"
+
+
+def _fetch_text(url: str, *, timeout: float = 4.5, user_agent: str = "MaaNikki/1.0", accept: str = "application/json") -> str:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "MaaNikki/1.0", "Accept": "application/json"},
+        headers={"User-Agent": user_agent, "Accept": accept},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return resp.read().decode("utf-8", "replace")
+
+
+def _fetch_json(url: str, timeout: float = 4.5) -> dict:
+    return json.loads(_fetch_text(url, timeout=timeout))
+
+
+def _extract_crimsonwitch_initial_codes(html: str) -> list[dict]:
+    parts: list[str] = []
+    for match in _NEXT_F_PUSH_RE.finditer(html):
+        try:
+            chunk = json.loads(match.group(1))
+        except ValueError:
+            continue
+        if isinstance(chunk, str):
+            parts.append(chunk)
+    decoded = "".join(parts)
+    marker = '"initialCodes":['
+    idx = decoded.find(marker)
+    if idx < 0:
+        raise ValueError("未找到国际服兑换码数据块")
+    arr_start = idx + len(marker) - 1
+    parsed, _ = json.JSONDecoder().raw_decode(decoded, arr_start)
+    if not isinstance(parsed, list):
+        raise ValueError("国际服兑换码列表格式无效")
+    return [item for item in parsed if isinstance(item, dict)]
+
+
+def _is_cn_only_region_lock(region_locked) -> bool:
+    if not isinstance(region_locked, list) or not region_locked:
+        return False
+    cleaned = [str(r or "").strip().lower() for r in region_locked if str(r or "").strip()]
+    return bool(cleaned) and all(r in ("cn", "china", "zh-cn", "mainland") for r in cleaned)
+
+
+def _fetch_crimsonwitch_codes(now: datetime) -> tuple[list[str], set[str]]:
+    html = _fetch_text(
+        CRIMSONWITCH_REDEEM_URL,
+        timeout=8.0,
+        user_agent=BROWSER_USER_AGENT,
+        accept="text/html,application/xhtml+xml",
+    )
+    items = _extract_crimsonwitch_initial_codes(html)
+    active: list[str] = []
+    expired: set[str] = set()
+    for item in items:
+        if _is_cn_only_region_lock(item.get("region_locked")):
+            continue
+        codes_in_item: list[str] = []
+        primary = str(item.get("code") or "").strip()
+        if primary and not any(ch.isspace() for ch in primary):
+            codes_in_item.append(primary)
+        variants = item.get("code_variants")
+        if isinstance(variants, list):
+            for var in variants:
+                v = str(var or "").strip()
+                if v and not any(ch.isspace() for ch in v):
+                    codes_in_item.append(v)
+        if not codes_in_item:
+            continue
+        start_dt = _parse_expiry(item.get("start_date"))
+        if start_dt is not None and start_dt > now:
+            continue
+        exp = _parse_expiry(item.get("expires"))
+        if exp is not None and exp <= now:
+            for c in codes_in_item:
+                expired.add(c.lower())
+        else:
+            active.extend(codes_in_item)
+    return active, expired
 
 
 def _fetch_biliwiki_codes(now: datetime) -> tuple[list[str], set[str]]:
@@ -141,7 +223,12 @@ def _fetch_qqbot_codes(now: datetime, known_expired: set[str]) -> list[str]:
     return found
 
 
-def _load_local_catalog_codes(now: datetime, known_expired: set[str]) -> list[str]:
+def _load_local_catalog_codes(
+    now: datetime,
+    known_expired: set[str],
+    *,
+    server: str = "cn",
+) -> list[str]:
     path = data_path("resource/data/redeem_codes.json", ROOT)
     if not path.is_file():
         return []
@@ -149,8 +236,9 @@ def _load_local_catalog_codes(now: datetime, known_expired: set[str]) -> list[st
         doc = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return []
+    field_name = "global_codes" if _normalize_server(server) == "global" else "codes"
     found: list[str] = []
-    for item in doc.get("codes") or []:
+    for item in doc.get(field_name) or []:
         if not isinstance(item, dict):
             continue
         code = str(item.get("code") or "").strip()
@@ -185,30 +273,41 @@ def collect_candidate_codes(
     *,
     online: bool = True,
     extra_raw: str = "",
+    server: str = "cn",
     now: datetime | None = None,
     log=None,
 ) -> list[tuple[str, bool]]:
     """Return deduplicated ``(code, is_manual)`` tuples ordered by freshness."""
+    region = _normalize_server(server)
     current = (now or datetime.now(timezone.utc)).astimezone(GAME_TIMEZONE)
     known_expired: set[str] = set()
     auto_codes: list[str] = []
 
     if online:
-        try:
-            wiki_active, wiki_expired = _fetch_biliwiki_codes(current)
-            known_expired.update(wiki_expired)
-            auto_codes.extend(wiki_active)
-        except (OSError, urllib.error.URLError, ValueError) as error:
-            if log:
-                log(f"兑换码同步：百科列表暂时不可用（{error}），继续尝试其他来源。", detail=True)
+        if region == "global":
+            try:
+                cw_active, cw_expired = _fetch_crimsonwitch_codes(current)
+                known_expired.update(cw_expired)
+                auto_codes.extend(cw_active)
+            except (OSError, urllib.error.URLError, ValueError) as error:
+                if log:
+                    log(f"兑换码同步：国际服在线源暂时不可用（{error}），继续读取本地清单。", detail=True)
+        else:
+            try:
+                wiki_active, wiki_expired = _fetch_biliwiki_codes(current)
+                known_expired.update(wiki_expired)
+                auto_codes.extend(wiki_active)
+            except (OSError, urllib.error.URLError, ValueError) as error:
+                if log:
+                    log(f"兑换码同步：百科列表暂时不可用（{error}），继续尝试其他来源。", detail=True)
 
-        try:
-            auto_codes.extend(_fetch_qqbot_codes(current, known_expired))
-        except (OSError, urllib.error.URLError, ValueError) as error:
-            if log:
-                log(f"兑换码同步：实时公告源暂时不可用（{error}），继续读取本地清单。", detail=True)
+            try:
+                auto_codes.extend(_fetch_qqbot_codes(current, known_expired))
+            except (OSError, urllib.error.URLError, ValueError) as error:
+                if log:
+                    log(f"兑换码同步：实时公告源暂时不可用（{error}），继续读取本地清单。", detail=True)
 
-    auto_codes.extend(_load_local_catalog_codes(current, known_expired))
+    auto_codes.extend(_load_local_catalog_codes(current, known_expired, server=region))
 
     ordered: list[tuple[str, bool]] = []
     seen: set[str] = set()
@@ -577,9 +676,18 @@ class RedeemCodes:
     def run(self) -> bool:
         from daily.runtime import parameters
 
+        server = _normalize_server(
+            parameters(self.rt.context, "MaaNikki_RedeemCodes_Server").get("value", "cn")
+        )
+        server_label = "国际服" if server == "global" else "国服"
         online = parameters(self.rt.context, "MaaNikki_RedeemCodes_Online").get("value", True) is not False
         extra_raw = str(parameters(self.rt.context, "MaaNikki_RedeemCodes_Extra").get("value", "") or "")
-        candidates = collect_candidate_codes(online=online, extra_raw=extra_raw, log=self.rt.log)
+        candidates = collect_candidate_codes(
+            online=online,
+            extra_raw=extra_raw,
+            server=server,
+            log=self.rt.log,
+        )
 
         done = self.account.redeemed_codes()
         pending: list[str] = []
@@ -592,13 +700,13 @@ class RedeemCodes:
             pending.append(code)
 
         if not pending:
-            self.rt.log("兑换码领取：暂无待兑换的新兑换码，跳过。")
+            self.rt.log(f"兑换码领取（{server_label}）：暂无待兑换的新兑换码，跳过。")
             if not self.rt.stopped:
                 _, ok = self.rt.finish(self.ENTRY)
                 return ok
             return False
 
-        self.rt.log(f"兑换码领取：待尝试 {len(pending)} 个兑换码。")
+        self.rt.log(f"兑换码领取（{server_label}）：待尝试 {len(pending)} 个兑换码。")
         had_text, saved_clip = get_clipboard_text()
         completed = False
         redeemed_count = 0

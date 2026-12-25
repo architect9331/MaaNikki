@@ -7,6 +7,14 @@
     "post_delay": 0,
     "next": []
   },
+  "MaaNikki_RedeemCodes_Server": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.daily_config",
+    "custom_action_param": {"value": "cn"},
+    "post_delay": 0,
+    "next": []
+  },
   "MaaNikki_RedeemCodes_Online": {
     "recognition": "DirectHit",
     "action": "Custom",

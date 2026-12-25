@@ -7,14 +7,44 @@
       "group": ["daily"],
       "default_check": true,
       "description": "自动同步公开有效兑换码并打开设置依次输入兑换，已领取或已失效记录会按角色自动跳过。",
-      "option": ["RedeemCodesOnline", "RedeemCodesExtra"]
+      "option": ["RedeemCodesServer", "RedeemCodesOnline", "RedeemCodesExtra"]
     }
   ],
   "option": {
+    "RedeemCodesServer": {
+      "type": "select",
+      "label": "游戏区服",
+      "default_case": "CN",
+      "description": "选择要同步的兑换码区服；国服与国际服兑换码互不通用。国际服自动领取需保持游戏界面为简体中文。",
+      "cases": [
+        {
+          "name": "CN",
+          "label": "国服",
+          "pipeline_override": {
+            "MaaNikki_RedeemCodes_Server": {
+              "custom_action_param": {
+                "value": "cn"
+              }
+            }
+          }
+        },
+        {
+          "name": "Global",
+          "label": "国际服",
+          "pipeline_override": {
+            "MaaNikki_RedeemCodes_Server": {
+              "custom_action_param": {
+                "value": "global"
+              }
+            }
+          }
+        }
+      ]
+    },
     "RedeemCodesOnline": {
       "type": "switch",
       "label": "自动同步公开兑换码",
-      "description": "开启后联网获取最新的有效国服兑换码；关闭时仅使用内置清单与上方手动补充的兑换码。",
+      "description": "开启后联网获取所选区服的最新有效兑换码；关闭时仅使用内置清单与下方手动补充的兑换码。",
       "cases": [
         {
           "name": "Yes",
