@@ -120,7 +120,7 @@ struct Inner {
 pub struct ResonanceState {
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
-    catalog: RwLock<Arc<Catalog>>,
+    catalog: RwLock<(String, Arc<Catalog>)>,
 }
 
 fn load_catalog() -> Arc<Catalog> {
@@ -238,7 +238,7 @@ fn migrate_history(old: History, marker: &str) -> Result<(), String> {
 
 fn account_histories(settings: &mut Settings) -> Result<Vec<AccountSummary>, String> {
     let root = super::utils::get_app_data_dir()?;
-    if let Some(journal) = super::account_state::read_json(&root.join("config/account_state.json"))?
+    if let Some(journal) = super::utils::read_json(&root.join("config/account_state.json"))?
     {
         if let Some(accounts) = journal["resonance"]["accounts"].as_object() {
             for (key, value) in accounts {
@@ -265,7 +265,7 @@ fn account_histories(settings: &mut Settings) -> Result<Vec<AccountSummary>, Str
                 continue;
             }
             let old: History = serde_json::from_value(
-                super::account_state::read_json(&path)?.ok_or("旧共鸣存档不存在。")?,
+                super::utils::read_json(&path)?.ok_or("旧共鸣存档不存在。")?,
             )
             .map_err(|_| "旧共鸣存档格式无效。")?;
             if old.schema_version != 1 || old.account_key != stem {
@@ -303,7 +303,17 @@ fn summary(history: &History) -> AccountSummary {
 
 impl ResonanceState {
     fn current_catalog(&self) -> Arc<Catalog> {
-        self.catalog.read().unwrap().clone()
+        let overlay_version = super::data_update::active_overlay_version();
+        if let Ok(guard) = self.catalog.read() {
+            if guard.0 == overlay_version {
+                return guard.1.clone();
+            }
+        }
+        let reloaded = load_catalog();
+        if let Ok(mut guard) = self.catalog.write() {
+            *guard = (overlay_version, reloaded.clone());
+        }
+        reloaded
     }
 
     fn snapshot(&self) -> Value {
@@ -401,42 +411,57 @@ pub fn start(app: &tauri::AppHandle) {
             last_progress_emit: None,
         }),
         changed: watch::channel(0).0,
-        catalog: RwLock::new(load_catalog()),
+        catalog: RwLock::new((
+            super::data_update::active_overlay_version(),
+            load_catalog(),
+        )),
     });
     app.manage(state.clone());
+    let watcher_app = app.clone();
+    let watcher_state = state.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut login_changes = super::pearpal::subscribe_login_changes();
+        let mut overlay_updates = super::data_update::subscribe_overlay_updates();
+        loop {
+            tokio::select! {
+                res = login_changes.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    handle_login_changed(&watcher_app, &watcher_state);
+                }
+                res = overlay_updates.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let _ = watcher_state.current_catalog();
+                    watcher_state
+                        .changed
+                        .send_modify(|version| *version = version.wrapping_add(1));
+                    watcher_state.publish(&watcher_app);
+                }
+            }
+        }
+    });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         worker(app, state).await;
     });
 }
 
-pub fn reload_catalog(app: &tauri::AppHandle) {
-    if let Some(state) = app.try_state::<Arc<ResonanceState>>() {
-        if let Ok(mut guard) = state.catalog.write() {
-            *guard = load_catalog();
-        }
-        state
-            .changed
-            .send_modify(|version| *version = version.wrapping_add(1));
-        state.publish(app);
+fn handle_login_changed(app: &tauri::AppHandle, state: &ResonanceState) {
+    {
+        let mut inner = state.inner.lock().unwrap();
+        inner.generation += 1;
+        inner.auth_paused = false;
+        inner.error = None;
+        inner.failures = 0;
+        inner.next_sync = 0;
     }
-}
-
-pub fn login_changed(app: &tauri::AppHandle) {
-    if let Some(state) = app.try_state::<Arc<ResonanceState>>() {
-        {
-            let mut inner = state.inner.lock().unwrap();
-            inner.generation += 1;
-            inner.auth_paused = false;
-            inner.error = None;
-            inner.failures = 0;
-            inner.next_sync = 0;
-        }
-        state
-            .changed
-            .send_modify(|version| *version = version.wrapping_add(1));
-        state.publish(app);
-    }
+    state
+        .changed
+        .send_modify(|version| *version = version.wrapping_add(1));
+    state.publish(app);
 }
 
 fn desktop(window: &WebviewWindow) -> Result<(), String> {
@@ -507,7 +532,7 @@ pub fn resonance_sync(
 
 struct CachedSuitThumbIndex {
     path: PathBuf,
-    stamp: super::account_state::FileStamp,
+    stamp: super::utils::FileStamp,
     by_suit_id: HashMap<String, String>,
     by_name: HashMap<String, String>,
 }
@@ -520,7 +545,7 @@ fn build_outfit_thumbs(catalog: &Catalog) -> BTreeMap<String, String> {
     else {
         return BTreeMap::new();
     };
-    let stamp = super::account_state::file_stamp(&scoring_path);
+    let stamp = super::utils::file_stamp(&scoring_path);
     let cache = SUIT_THUMB_INDEX_CACHE.get_or_init(|| Mutex::new(None));
     let Ok(mut guard) = cache.lock() else {
         return BTreeMap::new();
@@ -531,7 +556,7 @@ fn build_outfit_thumbs(catalog: &Catalog) -> BTreeMap<String, String> {
     if needs_reload {
         let mut by_suit_id = HashMap::new();
         let mut by_name = HashMap::new();
-        if let Ok(Some(doc)) = super::account_state::read_json(&scoring_path) {
+        if let Ok(Some(doc)) = super::utils::read_json(&scoring_path) {
             if let Some(suits) = doc["suits"].as_array() {
                 for suit in suits {
                     let Some(thumb_key) = suit["id"].as_str() else {
@@ -890,7 +915,7 @@ fn load_blessing_suit_rarities() -> BTreeMap<String, u64> {
     else {
         return rarities;
     };
-    let Ok(Some(catalog)) = super::account_state::read_json(&path) else {
+    let Ok(Some(catalog)) = super::utils::read_json(&path) else {
         return rarities;
     };
     if let Some(sets) = catalog["sets"].as_array() {

@@ -18,11 +18,23 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Notify;
 
-use super::account_state::{bump_account_state_revision, file_stamp, read_json, FileStamp};
 use super::app_config::AppConfigState;
 use super::types::MaaState;
 use super::update_mirrors;
-use super::utils::{build_user_agent, get_app_data_dir, get_exe_directory, write_atomic};
+use super::utils::{
+    build_user_agent, file_stamp, get_app_data_dir, get_exe_directory, read_json, write_atomic,
+    FileStamp,
+};
+
+static OVERLAY_UPDATED: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+
+fn overlay_updated_tx() -> &'static tokio::sync::watch::Sender<u64> {
+    OVERLAY_UPDATED.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+
+pub(super) fn subscribe_overlay_updates() -> tokio::sync::watch::Receiver<u64> {
+    overlay_updated_tx().subscribe()
+}
 
 const DATA_REPO: &str = "architect9331/MaaNikki-data";
 const MAX_MANIFEST_BYTES: usize = 512 * 1024;
@@ -1353,8 +1365,7 @@ async fn run_catalog_and_models_sync(
     }
     cleanup_unused_slots(&overlay_root, &manifest.tag);
     set_sentry_data_tag(&record.version);
-    super::resonance::reload_catalog(app);
-    bump_account_state_revision();
+    overlay_updated_tx().send_modify(|v| *v = v.wrapping_add(1));
     update_status(app, |st| {
         st.state = "up_to_date".into();
         st.active_version = Some(record.version);

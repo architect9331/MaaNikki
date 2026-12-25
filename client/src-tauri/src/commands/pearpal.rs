@@ -9,7 +9,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 
 const HOST: &str = "myl.nuanpaper.com";
 const MAP_URL: &str = "https://myl.nuanpaper.com/tools/map";
@@ -25,6 +25,7 @@ const KEEPALIVE_TIMEOUT_SECS: u64 = 25;
 const KEEPALIVE_PAGE_DWELL_MS: u64 = 6000;
 
 static LOGIN_GENERATION: AtomicU64 = AtomicU64::new(0);
+static LOGIN_EVENTS: OnceLock<watch::Sender<u64>> = OnceLock::new();
 static LOGIN_WRITE: Mutex<()> = Mutex::new(());
 static KEEPALIVE_RUN: OnceLock<AsyncMutex<()>> = OnceLock::new();
 static KEEPALIVE_WAIT: Mutex<Option<(u64, oneshot::Sender<Result<KeepAliveCapture, String>>)>> =
@@ -64,6 +65,18 @@ enum KeepAliveOutcome {
 
 fn keepalive_mutex() -> &'static AsyncMutex<()> {
     KEEPALIVE_RUN.get_or_init(|| AsyncMutex::new(()))
+}
+
+fn login_events_tx() -> &'static watch::Sender<u64> {
+    LOGIN_EVENTS.get_or_init(|| watch::channel(0).0)
+}
+
+fn notify_login_changed() {
+    login_events_tx().send_modify(|v| *v = v.wrapping_add(1));
+}
+
+pub(super) fn subscribe_login_changes() -> watch::Receiver<u64> {
+    login_events_tx().subscribe()
 }
 
 fn directory() -> Result<PathBuf, String> {
@@ -669,11 +682,11 @@ async fn complete_login(
             }
         }
         if recovered_from_expired || credentials_changed {
-            super::resonance::login_changed(&app);
+            notify_login_changed();
         }
         let _ = app.emit_to("main", "pearpal-status-updated", true);
     } else {
-        super::resonance::login_changed(&app);
+        notify_login_changed();
         let _ = app.emit_to("main", "pearpal-login-changed", true);
     }
     Ok(())
@@ -1020,7 +1033,7 @@ pub async fn pearpal_logout(app: tauri::AppHandle, window: WebviewWindow) -> Res
         forget_protected();
     }
     let _ = app.emit_to("main", "pearpal-login-changed", false);
-    super::resonance::login_changed(&app);
+    notify_login_changed();
     let login = if let Some(login) = app.get_webview_window("pearpal-login") {
         login
     } else {

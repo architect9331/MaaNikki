@@ -1,6 +1,6 @@
 //! UID-scoped journals shared with Python AccountState.
 use super::data_update::{active_overlay_version, resolve_data_file};
-use super::utils::{get_app_data_dir, write_atomic};
+use super::utils::{file_stamp, get_app_data_dir, read_json, write_atomic, FileStamp};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -8,13 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-pub(super) type FileStamp = (bool, u64, u128);
-
 static ACCOUNT_STATE_REV: AtomicU64 = AtomicU64::new(1);
 static ACCOUNT_STATE_CACHE: OnceLock<Mutex<Option<CachedAccountState>>> = OnceLock::new();
 
 struct CachedAccountState {
     rev: u64,
+    overlay_version: String,
     index_stamp: FileStamp,
     role_path: PathBuf,
     role_stamp: FileStamp,
@@ -32,21 +31,6 @@ pub(super) fn account_state_revision() -> u64 {
 
 pub(super) fn bump_account_state_revision() {
     ACCOUNT_STATE_REV.fetch_add(1, Ordering::AcqRel);
-}
-
-pub(super) fn file_stamp(path: &Path) -> FileStamp {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_file() => {
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            (true, meta.len(), mtime)
-        }
-        _ => (false, 0, 0),
-    }
 }
 
 fn plan_revision(key: Option<&str>, source: Option<&Value>) -> String {
@@ -108,19 +92,6 @@ pub(super) fn account_path_in(app_data_dir: &Path, key: &str) -> Result<PathBuf,
 
 pub(super) fn account_path(key: &str) -> Result<PathBuf, String> {
     account_path_in(&get_app_data_dir()?, key)
-}
-
-pub(super) fn read_json(path: &Path) -> Result<Option<Value>, String> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
-        return Err("账号状态文件超过 64 MiB。".into());
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map(Some)
-        .map_err(|_| format!("账号 JSON 格式无效：{}", path.display()))
 }
 
 fn read_role_in(app_data_dir: &Path, key: &str) -> Result<Value, String> {
@@ -232,6 +203,7 @@ pub(super) fn account_keys() -> Result<Vec<String>, String> {
 
 fn build_signature(
     rev: u64,
+    overlay_version: &str,
     index_stamp: &FileStamp,
     role_path: &Path,
     role_stamp: &FileStamp,
@@ -242,6 +214,7 @@ fn build_signature(
 ) -> String {
     let mut hasher = DefaultHasher::new();
     rev.hash(&mut hasher);
+    overlay_version.hash(&mut hasher);
     index_stamp.hash(&mut hasher);
     role_path.hash(&mut hasher);
     role_stamp.hash(&mut hasher);
@@ -263,6 +236,7 @@ fn read_account_state_cached(
     let rotation_path = resolve_data_file("resource/data/xinghai_rotation.json")?;
 
     let rev = account_state_revision();
+    let overlay_version = active_overlay_version();
     let index_stamp = file_stamp(&index_path);
     let legacy_inv_stamp = file_stamp(&legacy_inv_path);
     let legacy_scan_stamp = file_stamp(&legacy_scan_path);
@@ -273,6 +247,7 @@ fn read_account_state_cached(
     if let Ok(guard) = cache.lock() {
         if let Some(entry) = guard.as_ref() {
             if entry.rev == rev
+                && entry.overlay_version == overlay_version
                 && entry.index_stamp == index_stamp
                 && entry.legacy_inv_stamp == legacy_inv_stamp
                 && entry.legacy_scan_stamp == legacy_scan_stamp
@@ -426,6 +401,7 @@ fn read_account_state_cached(
     });
     let signature = build_signature(
         rev,
+        &overlay_version,
         &index_stamp,
         &role_path,
         &role_stamp,
@@ -437,6 +413,7 @@ fn read_account_state_cached(
     if let Ok(mut guard) = cache.lock() {
         *guard = Some(CachedAccountState {
             rev,
+            overlay_version,
             index_stamp,
             role_path,
             role_stamp,
@@ -484,19 +461,32 @@ pub async fn get_account_state_if_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn unique_temp_dir(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "maanikki-account-state-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "maanikki-account-state-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
@@ -524,33 +514,34 @@ mod tests {
 
     #[test]
     fn account_path_and_role_support_multiple_regions_and_reject_region_mismatch() {
-        let root = unique_temp_dir("regions");
-        let cn_path = account_path_in(&root, "CN:100001").unwrap();
-        let asia_path = account_path_in(&root, "ASIA:400002").unwrap();
-        assert_eq!(cn_path, root.join("config/accounts/CN/100001.json"));
-        assert_eq!(asia_path, root.join("config/accounts/ASIA/400002.json"));
+        let root = TestDir::new("regions");
+        let cn_path = account_path_in(root.path(), "CN:100001").unwrap();
+        let asia_path = account_path_in(root.path(), "ASIA:400002").unwrap();
+        assert_eq!(cn_path, root.path().join("config/accounts/CN/100001.json"));
+        assert_eq!(
+            asia_path,
+            root.path().join("config/accounts/ASIA/400002.json")
+        );
 
-        let blank_asia = read_role_in(&root, "ASIA:400002").unwrap();
+        let blank_asia = read_role_in(root.path(), "ASIA:400002").unwrap();
         assert_eq!(blank_asia["region"], "ASIA");
         assert_eq!(blank_asia["uid"], "400002");
 
         std::fs::create_dir_all(asia_path.parent().unwrap()).unwrap();
         std::fs::write(&asia_path, serde_json::to_vec(&blank_asia).unwrap()).unwrap();
-        let loaded = read_role_in(&root, "ASIA:400002").unwrap();
+        let loaded = read_role_in(root.path(), "ASIA:400002").unwrap();
         assert_eq!(loaded["region"], "ASIA");
 
         // Mismatched region inside file must be rejected.
         let mut wrong = blank_asia.clone();
         wrong["region"] = json!("CN");
         std::fs::write(&asia_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
-        assert!(read_role_in(&root, "ASIA:400002").is_err());
-
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(read_role_in(root.path(), "ASIA:400002").is_err());
     }
 
     #[test]
     fn account_keys_in_enumerates_all_regions_sorted() {
-        let root = unique_temp_dir("keys");
+        let root = TestDir::new("keys");
         for (rel, content) in [
             ("config/accounts/CN/100001.json", "{}"),
             ("config/accounts/ASIA/400002.json", "{}"),
@@ -561,11 +552,11 @@ mod tests {
             ("config/accounts/CN/100001.txt", "{}"),
             ("config/accounts/UNKNOWN/999999.json", "{}"),
         ] {
-            let path = root.join(rel);
+            let path = root.path().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, content).unwrap();
         }
-        let keys = account_keys_in(&root).unwrap();
+        let keys = account_keys_in(root.path()).unwrap();
         assert_eq!(
             keys,
             vec![
@@ -576,40 +567,37 @@ mod tests {
                 "TW:800005"
             ]
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn update_role_in_creates_region_dir_and_preserves_existing_active_account() {
-        let root = unique_temp_dir("update");
-        assert!(update_role_in(&root, "BAD:123", |_| Ok(())).is_err());
-        assert!(!root.join("config/accounts/store.lock").exists());
+        let root = TestDir::new("update");
+        assert!(update_role_in(root.path(), "BAD:123", |_| Ok(())).is_err());
+        assert!(!root.path().join("config/accounts/store.lock").exists());
 
-        update_role_in(&root, "ASIA:400002", |role| {
+        update_role_in(root.path(), "ASIA:400002", |role| {
             role["observations"]["marker"] = json!("ok");
             Ok(())
         })
         .unwrap();
-        let saved = read_role_in(&root, "ASIA:400002").unwrap();
+        let saved = read_role_in(root.path(), "ASIA:400002").unwrap();
         assert_eq!(saved["region"], "ASIA");
         assert_eq!(saved["observations"]["marker"], "ok");
 
-        let index = read_json(&root.join("config/accounts/index.json"))
+        let index = read_json(&root.path().join("config/accounts/index.json"))
             .unwrap()
             .unwrap();
         assert_eq!(index["active_game_account"], "ASIA:400002");
 
         // Updating another region must not overwrite an already-valid active_game_account.
-        update_role_in(&root, "NA:600004", |role| {
+        update_role_in(root.path(), "NA:600004", |role| {
             role["observations"]["marker"] = json!("na");
             Ok(())
         })
         .unwrap();
-        let index_after = read_json(&root.join("config/accounts/index.json"))
+        let index_after = read_json(&root.path().join("config/accounts/index.json"))
             .unwrap()
             .unwrap();
         assert_eq!(index_after["active_game_account"], "ASIA:400002");
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

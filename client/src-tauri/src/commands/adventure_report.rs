@@ -4,10 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::account_state::{
-    account_keys, parse_account_key, read_json, valid_account_key, VALID_REGIONS,
-};
-use super::utils::get_app_data_dir;
+use super::account_state::{account_keys, parse_account_key, valid_account_key, VALID_REGIONS};
+use super::utils::{get_app_data_dir, read_json};
 
 fn report_file_path(root: &Path, key: &str) -> Result<PathBuf, String> {
     if key == "default" {
@@ -163,37 +161,51 @@ pub async fn get_adventure_report(account_key: Option<String>) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn unique_temp_dir(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "maanikki-adventure-report-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "maanikki-adventure-report-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn report_paths_and_labels_support_all_regions() {
-        let root = unique_temp_dir("paths");
+        let root = TestDir::new("paths");
         assert_eq!(
-            report_file_path(&root, "CN:10001").unwrap(),
-            root.join("config/adventure_reports/CN/10001.json")
+            report_file_path(root.path(), "CN:10001").unwrap(),
+            root.path().join("config/adventure_reports/CN/10001.json")
         );
         assert_eq!(
-            report_file_path(&root, "ASIA:40002").unwrap(),
-            root.join("config/adventure_reports/ASIA/40002.json")
+            report_file_path(root.path(), "ASIA:40002").unwrap(),
+            root.path().join("config/adventure_reports/ASIA/40002.json")
         );
         assert_eq!(
-            report_file_path(&root, "default").unwrap(),
-            root.join("config/adventure_reports/default.json")
+            report_file_path(root.path(), "default").unwrap(),
+            root.path().join("config/adventure_reports/default.json")
         );
-        assert!(report_file_path(&root, "BAD:123").is_err());
+        assert!(report_file_path(root.path(), "BAD:123").is_err());
 
         assert_eq!(account_label("CN:10001"), "UID 10001");
         assert_eq!(account_label("ASIA:40002"), "[ASIA] UID 40002");
@@ -202,23 +214,21 @@ mod tests {
         let empty = empty_report("EU:20003");
         assert_eq!(empty["region"], "EU");
         assert_eq!(empty["uid"], "20003");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn collect_report_keys_merges_regions_and_default() {
-        let root = unique_temp_dir("collect");
+        let root = TestDir::new("collect");
         for rel in [
             "config/adventure_reports/CN/10001.json",
             "config/adventure_reports/NA/60004.json",
             "config/adventure_reports/default.json",
         ] {
-            let path = root.join(rel);
+            let path = root.path().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "{}").unwrap();
         }
-        let keys = collect_report_keys_with_accounts(&root, &["ASIA:40002".to_string()]);
+        let keys = collect_report_keys_with_accounts(root.path(), &["ASIA:40002".to_string()]);
         assert_eq!(keys, vec!["ASIA:40002", "CN:10001", "NA:60004", "default"]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

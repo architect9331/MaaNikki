@@ -1,8 +1,5 @@
 //! User route files for the route editor. Routes are declarative data the agent validates again.
-use super::{
-    account_state::read_json,
-    utils::{get_app_data_dir, get_exe_directory, write_atomic},
-};
+use super::utils::{get_app_data_dir, get_exe_directory, read_json, write_atomic};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
