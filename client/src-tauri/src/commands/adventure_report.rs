@@ -151,6 +151,20 @@ fn build_adventure_report_response(account_key: Option<String>) -> Result<Value,
     }))
 }
 
+/// 读取当前激活账号（或 `default` 回退）的冒险日报 JSON，供运行报告收口复用。
+pub(crate) fn load_active_adventure_report(root: &Path) -> Result<Option<Value>, String> {
+    let key = active_account_key(root).or_else(|| {
+        root.join("config/adventure_reports/default.json")
+            .is_file()
+            .then(|| "default".to_string())
+    });
+    let Some(selected_key) = key else {
+        return Ok(None);
+    };
+    let path = report_file_path(root, &selected_key)?;
+    read_report_file(&path, &selected_key).map(Some)
+}
+
 #[tauri::command]
 pub async fn get_adventure_report(account_key: Option<String>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || build_adventure_report_response(account_key))
