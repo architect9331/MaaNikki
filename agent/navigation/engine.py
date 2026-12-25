@@ -457,6 +457,21 @@ class Navigator:
         self._last_wasd_snap_at = -math.inf
         self._cursor_released = False
 
+    def close(self):
+        """Release overlay window/thread and cached reference frames idempotently."""
+        overlay = self.overlay
+        if overlay is not None:
+            self.overlay = None
+            overlay.close()
+        self.heading_last_frame = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
     @property
     def use_wasd_steering(self):
         """Use WASD steering only while no foreground mouse/camera phase is active."""
@@ -616,7 +631,7 @@ class Navigator:
                 self.overlay.publish_route(self.active_route, self.current_index, pose)
             else:
                 self.overlay.hide()
-        self.event({"type": "pose", **pose.dict(), "heading_diagnostics": dict(self.locator.heading_diagnostics),
+        self.event({"type": "pose", **pose.dict(),
                     "capture_age_seconds": time.monotonic()-self.pose_at,
                     "input_since_capture": max(0, self.motion.forward_elapsed()-self.pose_input) if self.motion else 0})
         self.read_costs["observe"] = max(self.read_costs.get("observe", 0)*.8, time.monotonic()-begin)
@@ -2452,8 +2467,7 @@ class Navigator:
             self.event({"type": "arrived", **pose.dict()})
             return pose
         finally:
-            if self.overlay:
-                self.overlay.close()
+            self.close()
             try:
                 motion.close()
             finally:

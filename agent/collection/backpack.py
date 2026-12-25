@@ -142,9 +142,11 @@ class BackpackModel:
         self.bling_id = str(catalog.get("bling_id") or "992617511")
         self.items: dict[str, dict] = catalog["items"]
         self.templates: list[dict] = catalog["templates"]
-        bgra = np.load(directory / "icons.npz")["bgra"]
-        self.a_all = bgra[:, :, :, 3].astype(np.float32) / 255.0
-        self.fg_all = bgra[:, :, :, :3].astype(np.float32)
+        with np.load(directory / "icons.npz") as npz:
+            bgra = npz["bgra"]
+        a_all = bgra[:, :, :, 3].astype(np.float32) / 255.0
+        fg_all = bgra[:, :, :, :3].astype(np.float32)
+        del bgra
         self.tab_indices: dict[int, np.ndarray] = {}
         self.by_norm_tab: dict[int, dict[str, list[str]]] = {1: {}, 2: {}}
         self.by_norm_all: dict[str, list[str]] = {}
@@ -163,9 +165,9 @@ class BackpackModel:
         ta28_all = np.zeros((n_tmpl, n_m28 * 3), dtype=np.float32)
         ws28_all = np.zeros(n_tmpl, dtype=np.float32)
         for i in range(n_tmpl):
-            w84 = np.clip(self.a_all[i], 0.0, 1.0) * _VALID84
+            w84 = np.clip(a_all[i], 0.0, 1.0) * _VALID84
             # Alpha-weighted slight blur keeps thin icon strokes resilient across subpixel shifts.
-            num = cv2.GaussianBlur(self.fg_all[i] * w84[:, :, None], (3, 3), 0.9)
+            num = cv2.GaussianBlur(fg_all[i] * w84[:, :, None], (3, 3), 0.9)
             den = np.maximum(cv2.GaussianBlur(w84, (3, 3), 0.9)[:, :, None], 1e-4)
             sm = np.where(w84[:, :, None] > 0.02, num / den, 0.0)
             sm28 = sm[1::3, 1::3].reshape(-1, 3)[_MASK28]
@@ -189,9 +191,9 @@ class BackpackModel:
             self._ta28_by_tab[tab] = np.ascontiguousarray(ta28_all[idxs])
 
         # Stage 2: alpha-weighted 42x42 zero-mean NCC across all 25 +/-2px shift candidates.
-        a42 = self.a_all[:, ::2, ::2][:, _MASK42_BOOL]
+        a42 = a_all[:, ::2, ::2][:, _MASK42_BOOL]
         self._w42_all = np.ascontiguousarray(np.clip(a42, 0.0, 1.0) ** 1.5)
-        fg42 = self.fg_all[:, ::2, ::2, :][:, _MASK42_BOOL, :]
+        fg42 = fg_all[:, ::2, ::2, :][:, _MASK42_BOOL, :]
         self._ws42_all = np.ascontiguousarray(self._w42_all.sum(axis=1) + 1e-6)
         fg42_m = (fg42 * self._w42_all[:, :, None]).sum(axis=1) / self._ws42_all[:, None]
         ta42 = (fg42 - fg42_m[:, None, :]) * self._w42_all[:, :, None]
@@ -201,9 +203,9 @@ class BackpackModel:
         # Stage 3: square alpha on 84x84 to suppress semi-transparent backdrop shadow bleed on tiny icons,
         # paired with opponent-chroma NCC & color-residual L1 to separate same-shape color twins.
         self._w84_flat = np.ascontiguousarray(
-            ((np.clip(self.a_all, 0.0, 1.0) ** 2).reshape(n_tmpl, -1) * _MASK84_FLAT[None, :])[:, _MASK84_FLAT]
+            ((np.clip(a_all, 0.0, 1.0) ** 2).reshape(n_tmpl, -1) * _MASK84_FLAT[None, :])[:, _MASK84_FLAT]
         )
-        fg84_flat = np.ascontiguousarray(self.fg_all.reshape(n_tmpl, -1, 3)[:, _MASK84_FLAT, :])
+        fg84_flat = np.ascontiguousarray(fg_all.reshape(n_tmpl, -1, 3)[:, _MASK84_FLAT, :])
         self._ws84 = np.ascontiguousarray(self._w84_flat.sum(axis=1) + 1e-6)
         fg84_m = (fg84_flat * self._w84_flat[:, :, None]).sum(axis=1) / self._ws84[:, None]
         ta84_diff = np.ascontiguousarray(fg84_flat - fg84_m[:, None, :])
@@ -1446,9 +1448,13 @@ def ensure_backpack_scanned(
         rt.log("正在打开背包核对所需材料库存。", live=True)
     result = scan_backpack_inventory(rt, crafting_catalog, tabs=refresh_tabs)
     if not result:
+        load_backpack_model.cache_clear()
         return inv
     scanned, summary = result
-    updated_inv = _apply_backpack_results(rt, account, crafting_catalog, scanned, summary)
+    try:
+        updated_inv = _apply_backpack_results(rt, account, crafting_catalog, scanned, summary)
+    finally:
+        load_backpack_model.cache_clear()
     rt.log(f"背包材料库存核对完成：本次读取 {len(scanned)} 项有库存物品（累计追踪 {len(updated_inv)} 项）。", detail=True)
     return updated_inv
 
@@ -1457,9 +1463,13 @@ def rescan_backpack(rt, account: AccountState, crafting_catalog: dict) -> dict[s
     """Manual full backpack read returning updated inventory or None on failure."""
     result = scan_backpack_inventory(rt, crafting_catalog, tabs=(1, 2))
     if not result:
+        load_backpack_model.cache_clear()
         return None
     scanned, summary = result
-    updated_inv = _apply_backpack_results(rt, account, crafting_catalog, scanned, summary)
+    try:
+        updated_inv = _apply_backpack_results(rt, account, crafting_catalog, scanned, summary)
+    finally:
+        load_backpack_model.cache_clear()
     t1 = (summary.get("tab1") or {}).get("items", 0)
     t2 = (summary.get("tab2") or {}).get("items", 0)
     rt.log(f"背包读取完成：材料页 {t1} 项、养成材料页 {t2} 项（累计追踪 {len(updated_inv)} 项）。")

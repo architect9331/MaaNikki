@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import time
+import weakref
 from itertools import combinations
 
 import cv2
@@ -107,10 +108,10 @@ class BigMapMatcher:
         raw_layers = []
         try:
             if cache_path.is_file() and cache_path.stat().st_mtime >= self.locator.spec.image.stat().st_mtime:
-                data = np.load(cache_path)
-                for lname in ("detail", "coarse"):
-                    if f"{lname}_pts" in data and f"{lname}_desc" in data:
-                        raw_layers.append((lname, data[f"{lname}_pts"], data[f"{lname}_desc"]))
+                with np.load(cache_path) as data:
+                    for lname in ("detail", "coarse"):
+                        if f"{lname}_pts" in data and f"{lname}_desc" in data:
+                            raw_layers.append((lname, data[f"{lname}_pts"], data[f"{lname}_desc"]))
         except Exception:
             raw_layers = []
         if not raw_layers:
@@ -380,7 +381,8 @@ class MinimapMatcher:
     """Fast local and global minimap localization directly against the minimap reference."""
 
     def __init__(self, locator):
-        self.locator = locator
+        # Hold a weak reference to break the 520 MB locator <-> matcher cycle when cached on locator.
+        self._locator_ref = weakref.ref(locator)
         self.spec = locator.spec
         half = round(self.spec.radius * self.spec.scale)
         self.patch_size = half * 2 + 1
@@ -394,6 +396,13 @@ class MinimapMatcher:
         self._crop_size = self._crop_offset = 0
         self._roi_centered = self._small_mask = self._s_std = self._usable = None
         self._ring_size = 0.0
+
+    @property
+    def locator(self):
+        loc = self._locator_ref()
+        if loc is None:
+            raise RuntimeError("MinimapMatcher locator has already been released")
+        return loc
 
     def sample(self, frame):
         if hasattr(self.locator, "sync_minimap_center"):

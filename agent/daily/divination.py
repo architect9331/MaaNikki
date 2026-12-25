@@ -482,10 +482,10 @@ class Divination:
         ready = inputs.ready
         try:
             inputs.ready = lambda: self.rt.hit(MAIN)
-            nav = create_navigator(self.rt, Teleporter(self.rt, locator, inputs=inputs))
-            # A world-map recovery cannot return a coordinate in this street atlas.
-            nav.relocalize = None
-            nav.follow(WALK)
+            with create_navigator(self.rt, Teleporter(self.rt, locator, inputs=inputs)) as nav:
+                # A world-map recovery cannot return a coordinate in this street atlas.
+                nav.relocalize = None
+                nav.follow(WALK)
         finally:
             inputs.ready = ready
 

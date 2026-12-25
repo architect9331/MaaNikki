@@ -22,6 +22,7 @@ Rationale & limits:
 from __future__ import annotations
 
 import atexit
+from collections import OrderedDict
 import ctypes
 from ctypes import wintypes
 import re
@@ -105,11 +106,14 @@ class _SIZE(ctypes.Structure):
 class _GdiGlyphRenderer:
     """Thread-safe Windows GDI glyph bitmap renderer for CJK visual similarity."""
 
+    _GLYPH_CACHE_MAX = 4096
+    _PAIR_CACHE_MAX = 16384
+
     def __init__(self, size: int = 32, font_px: int = 24, face: str = "Microsoft YaHei"):
         self.size = size
         self._lock = threading.Lock()
-        self._glyph_cache: dict[str, np.ndarray] = {}
-        self._pair_cache: dict[tuple[str, str], float] = {}
+        self._glyph_cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._pair_cache: OrderedDict[tuple[str, str], float] = OrderedDict()
         self._ready = False
         self._hdc = None
         self._hbmp = None
@@ -175,12 +179,16 @@ class _GdiGlyphRenderer:
             atexit.register(self.close)
         except Exception:
             self._ready = False
+            self._glyph_cache.clear()
+            self._pair_cache.clear()
 
     def close(self) -> None:
         with self._lock:
             if not self._ready:
                 return
             self._ready = False
+            self._glyph_cache.clear()
+            self._pair_cache.clear()
             try:
                 if self._old_bmp:
                     self._gdi32.SelectObject(self._hdc, self._old_bmp)
@@ -198,6 +206,7 @@ class _GdiGlyphRenderer:
     def _render_locked(self, ch: str) -> np.ndarray | None:
         cached = self._glyph_cache.get(ch)
         if cached is not None:
+            self._glyph_cache.move_to_end(ch)
             return cached
         if not self._ready:
             return None
@@ -217,6 +226,9 @@ class _GdiGlyphRenderer:
             return None
         vec = norm / denom
         self._glyph_cache[ch] = vec
+        self._glyph_cache.move_to_end(ch)
+        while len(self._glyph_cache) > self._GLYPH_CACHE_MAX:
+            self._glyph_cache.popitem(last=False)
         return vec
 
     def similarity(self, a: str, b: str) -> float:
@@ -228,6 +240,7 @@ class _GdiGlyphRenderer:
         with self._lock:
             cached = self._pair_cache.get(key)
             if cached is not None:
+                self._pair_cache.move_to_end(key)
                 return cached
             va = self._render_locked(a)
             vb = self._render_locked(b)
@@ -245,6 +258,9 @@ class _GdiGlyphRenderer:
                     if sc > best:
                         best = sc
             self._pair_cache[key] = best
+            self._pair_cache.move_to_end(key)
+            while len(self._pair_cache) > self._PAIR_CACHE_MAX:
+                self._pair_cache.popitem(last=False)
             return best
 
 

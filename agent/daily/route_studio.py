@@ -225,6 +225,7 @@ class RouteRecorder(Runtime):
                 overlay.close()
             if watcher:
                 watcher.finished.set()
+                watcher.join(timeout=0.5)
             self.publish(force=True)
 
     @staticmethod

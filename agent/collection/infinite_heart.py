@@ -83,8 +83,8 @@ CICIA_STYLING_MULTI_LEVEL_IDS = (4050101, 4050102, 4050103, 4050104, 4050105)
 def load_heart_assets() -> tuple[dict, dict, dict[str, np.ndarray]]:
     catalog = json.loads(data_path("resource/data/infinite_heart_catalog.json", ROOT).read_text(encoding="utf-8"))
     rules = json.loads(data_path("resource/model/infinite_heart/rules.json", ROOT).read_text(encoding="utf-8"))
-    raw_npz = np.load(data_path("resource/model/infinite_heart/masks.npz", ROOT))
-    masks = {key: raw_npz[key] for key in raw_npz.files}
+    with np.load(data_path("resource/model/infinite_heart/masks.npz", ROOT)) as raw_npz:
+        masks = {key: raw_npz[key] for key in raw_npz.files}
     return catalog, rules, masks
 
 

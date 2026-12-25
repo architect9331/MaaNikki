@@ -841,12 +841,12 @@ class TerrainWalkabilityGrid:
         npz_path = self.root / ".local/terrain_grids" / f"{self.map_id}.npz"
         if npz_path.is_file():
             try:
-                data = np.load(npz_path)
-                z = data["z_map"].astype(np.float32)
-                self.z_map = z
-                self.slope_deg = data["slope_deg"].astype(np.float32)
-                self.obs_mask = data["obs_mask"].astype(bool)
-                self.px_scale = float(data.get("px_scale", 1.0))
+                with np.load(npz_path) as data:
+                    z = data["z_map"].astype(np.float32)
+                    self.z_map = z
+                    self.slope_deg = data["slope_deg"].astype(np.float32)
+                    self.obs_mask = data["obs_mask"].astype(bool)
+                    self.px_scale = float(data["px_scale"]) if "px_scale" in data.files else 1.0
                 if self.map_id not in MAP_SEA_Z:
                     valid_z = z[~np.isnan(z)]
                     if valid_z.size > 0:

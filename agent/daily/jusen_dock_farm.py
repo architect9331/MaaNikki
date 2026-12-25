@@ -515,6 +515,8 @@ class JusenDockFarmRun(Runtime):
 
     def _run_approach_route(self, route_name: str) -> bool:
         self.log("正在传送至「巨森码头」并前往刷怪营地…")
+        # Release the 363 MB miraland Locator before RouteTest creates its own to avoid 726 MB peak.
+        self._locator = None
         nav = RouteTest(self.context)
         nav.dev_only = False
         nav.label = "前往巨森码头刷怪营地"
@@ -1425,6 +1427,7 @@ class JusenDockFarmRun(Runtime):
                 self.log(f"巨森码头刷怪停止：{error}")
             return False
         finally:
+            self._locator = None
             self.navigation_inputs = previous_inputs
             if fg_inputs is not None:
                 try:
