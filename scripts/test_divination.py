@@ -291,6 +291,50 @@ class DivinationTests(unittest.TestCase):
         rt.action.assert_called_once_with("Click", target=[813, 577], focus_generation=0)
         rt.finish.assert_called_once_with(ENTRY)
 
+    def test_network_notice_is_closed_while_waiting_for_landing(self):
+        rt = runtime(np.zeros((720, 1280, 3), np.uint8))
+        rt.ui.dismiss_network_notice.return_value = True
+        d = Divination(rt)
+        with patch("daily.divination.time.monotonic", side_effect=range(40)):
+            self.assertTrue(d.wait("落点", lambda _: d.network_dismissed, 10, network=True))
+        rt.ui.dismiss_network_notice.assert_called_once_with()
+        self.assertEqual(d.network_dismissed, 1)
+
+        # Other waits never look for the notice; one that stays open stops the task.
+        rt.ui.dismiss_network_notice.reset_mock()
+        with patch("daily.divination.time.monotonic", side_effect=range(40)), \
+                self.assertRaises(NavigationError):
+            d.wait("落点", lambda _: None, 10)
+        rt.ui.dismiss_network_notice.assert_not_called()
+        rt.ui.dismiss_network_notice.return_value = False
+        with patch("daily.divination.time.monotonic", side_effect=range(40)), \
+                self.assertRaisesRegex(NavigationError, "未能关闭"):
+            d.wait("落点", lambda _: None, 10, network=True)
+
+    def test_teleport_repeats_only_after_network_notice(self):
+        # Each entry: did a notice appear during that teleport, and did it land?
+        for tries, landed in (([(False, True)], True), ([(True, False), (False, True)], True),
+                              ([(False, False)], False), ([(True, False)] * 3, False)):
+            with self.subTest(tries=tries):
+                d = Divination(runtime(np.zeros((720, 1280, 3), np.uint8)))
+                steps = iter(tries)
+
+                def teleport(_):
+                    notice, ok = next(steps)
+                    d.network_dismissed += notice
+                    if not ok:
+                        raise NavigationError("超时，未能确认露珀之家落点")
+
+                with patch.object(d, "teleport_home", side_effect=teleport) as home, \
+                        patch.object(d, "after_landing") as walk:
+                    if landed:
+                        d.travel(Mock(), Mock())
+                    else:
+                        with self.assertRaises(NavigationError):
+                            d.travel(Mock(), Mock())
+                self.assertEqual(home.call_count, len(tries))
+                self.assertEqual(walk.called, landed)
+
     def test_completed_account_skips_before_travel(self):
         rt = runtime(np.zeros((720, 1280, 3), np.uint8))
         with patch("daily.divination.AccountState.for_runtime") as bind, \
