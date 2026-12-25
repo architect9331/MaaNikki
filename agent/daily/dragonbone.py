@@ -6,6 +6,8 @@ from task_control import ForegroundChanged, task_time as time
 # adjacent team challenge buttons and unrelated confirmation dialogs.
 SPIRIT = ("心向万灵", [1094, 86, 77, 25])
 CROWN = ("奇迹之冠", [590, 380, 130, 40])
+# Fallback search area covering the Whim Calendar card grid if event ordering shifts Crown.
+CALENDAR_CARD_ROI = [120, 140, 1040, 520]
 CONTEST = ("奇迹之冠争锋赛", [888, 232, 240, 48])
 # The title is outside the clickable panel. Hover/click the astrolabe below it.
 CONTEST_TARGET = [946, 385]
@@ -30,27 +32,45 @@ def _visible(rt, frame, label):
     return bool(result and result.hit)
 
 
-def _wait(rt, label, *, guard=None, seconds=12):
-    """Return the focus generation of the frame that verified both labels."""
+def _locate_label(rt, frame, label, *, fallback_roi=None):
+    """Return the matched box for label, checking its default ROI before an optional wider ROI."""
+    if _visible(rt, frame, label):
+        return label[1]
+    if fallback_roi is None:
+        return None
+    text, _ = label
+    result = rt.recognize("MaaNikki_Daily_OCR", {
+        "roi": fallback_roi, "expected": f"^{text}$",
+    }, image=frame)
+    if result and result.hit and getattr(result, "box", None):
+        return list(result.box)
+    return None
+
+
+def _wait(rt, label, *, guard=None, seconds=12, fallback_roi=None):
+    """Return ``(focus_generation, matched_box)`` for the frame that verified both labels."""
     deadline = time.monotonic() + seconds
     while not rt.stopped and time.monotonic() < deadline:
         rt.check_focus()
         generation = rt._focus_generation
         frame = rt.capture()
-        if frame is not None and _visible(rt, frame, label) and (
-            guard is None or _visible(rt, frame, guard)
-        ) and generation == rt._focus_generation:
-            return generation
+        if frame is not None:
+            box = _locate_label(rt, frame, label, fallback_roi=fallback_roi)
+            if box is not None and (
+                guard is None or _visible(rt, frame, guard)
+            ) and generation == rt._focus_generation:
+                return generation, box
         rt.pause(0.22)
     name = f"{guard[0]} → {label[0]}" if guard else label[0]
     raise NavigationError(f"未能确认争锋赛界面「{name}」，停止刷怪。")
 
 
-def _click(rt, label, *, guard=None, target=None):
+def _click(rt, label, *, guard=None, target=None, fallback_roi=None):
     while not rt.stopped:
-        generation = _wait(rt, label, guard=guard)
+        generation, box = _wait(rt, label, guard=guard, fallback_roi=fallback_roi)
         try:
-            if not rt.stopped and rt.ui.click_box(target or label[1], focus_generation=generation):
+            click_target = target if target is not None else box
+            if not rt.stopped and rt.ui.click_box(click_target, focus_generation=generation):
                 rt.pause(0.4)
                 return
             break
@@ -65,10 +85,10 @@ def spirit_visible(rt, frame):
     return _visible(rt, frame, SPIRIT)
 
 
-def _open_panel(rt, source, destination, target):
+def _open_panel(rt, source, destination, target=None, *, fallback_roi=None):
     """Retry once only if the original page is still visible."""
     for attempt in range(2):
-        _click(rt, source, target=target)
+        _click(rt, source, target=target, fallback_roi=fallback_roi)
         retry_after = time.monotonic() + 2
         deadline = time.monotonic() + 12
         while not rt.stopped and time.monotonic() < deadline:
@@ -76,7 +96,9 @@ def _open_panel(rt, source, destination, target):
             if frame is not None:
                 if _visible(rt, frame, destination):
                     return
-                if attempt == 0 and time.monotonic() >= retry_after and _visible(rt, frame, source):
+                if attempt == 0 and time.monotonic() >= retry_after and (
+                    _locate_label(rt, frame, source, fallback_roi=fallback_roi) is not None
+                ):
                     rt.log(f"页面未切换，重试点击「{source[0]}」。", detail=True)
                     break
             rt.pause(0.3)
@@ -86,7 +108,7 @@ def _open_panel(rt, source, destination, target):
 
 
 def _open_contest(rt):
-    _open_panel(rt, CROWN, CONTEST, CROWN[1])
+    _open_panel(rt, CROWN, CONTEST, fallback_roi=CALENDAR_CARD_ROI)
     _open_panel(rt, CONTEST, CONTEST_PAGE, CONTEST_TARGET)
 
 

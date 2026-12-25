@@ -24,7 +24,7 @@
       "type": "select",
       "label": "能力轮盘方案",
       "default_case": "Current",
-      "description": "指定方案时会切换并保存该方案，不替换能力槽位。任务结束后保留所选方案。",
+      "description": "指定方案时会切换并保存该方案（普通 4 页，开通半载心约后 5 页），不替换能力槽位。任务结束后保留所选方案。",
       "cases": [
         {
           "name": "Current",
@@ -69,6 +69,28 @@
               }
             }
           }
+        },
+        {
+          "name": "Plan4",
+          "label": "方案四",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "ability_plan": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "方案五（半载心约）",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "ability_plan": 5
+              }
+            }
+          }
         }
       ]
     },
@@ -76,7 +98,7 @@
       "type": "select",
       "label": "刷怪套装",
       "default_case": "Goddess",
-      "description": "龙骨默认使用录制点位。进出争锋赛后按 Ctrl 释放大招，再按一次 R，确认右上角出现「心向万灵」后继续。",
+      "description": "龙骨需已解锁 3.0 奇迹之冠争锋赛（单人挑战可直接刷新大招，默认可能漏 1 只怪），默认使用录制点位；进出争锋赛后按 Ctrl 释放大招并按收尾键（默认跟随全局键位 R），确认右上角出现「心向万灵」后继续。",
       "cases": [
         {
           "name": "Goddess",

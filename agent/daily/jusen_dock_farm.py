@@ -30,8 +30,8 @@ from client_config import logs_dir
 from collection.backpack import read_top_bling
 from data_paths import data_path
 from file_io import write_json
-from game_keys import Binding, parse_key
-from navigation.ability import Ability
+from game_keys import Binding, format_key_label, parse_key
+from navigation.ability import Ability, VALID_ABILITY_PLANS
 from navigation.controller import ForegroundInput, MAX_CAMERA_PIXELS, relative_camera
 from navigation.frames import reference_frame
 from navigation.heading import difference as heading_difference
@@ -1217,8 +1217,11 @@ class JusenDockFarmRun(Runtime):
             raise NavigationError("退出争锋赛后等待 60 秒仍未确认大世界主界面，请检查读图进度。")
         raise NavigationError(f"已返回大世界，但龙骨刷怪点附近的定位或朝向未稳定（{self._describe_pose(*self._dragon_spot.point)}）。")
 
-    def _dragon_round(self, inputs, stats):
+    def _dragon_round(self, inputs, stats, *, burst_binding: Binding | None = None,
+                      follow_binding: Binding | None = None):
         bearing = stats["initial_heading"]
+        burst_key = burst_binding or parse_key("Ctrl")
+        follow_key = follow_binding or parse_key("R")
         self._align_dragon(inputs, bearing)
         self.log("正在进入奇迹之冠争锋赛刷新怪物…", detail=True)
         refresh_monsters(self)
@@ -1229,16 +1232,18 @@ class JusenDockFarmRun(Runtime):
         if self.stopped:
             return
         self._toast_tracker.reset()
-        self.log("已确认龙骨镜头方向，按 Ctrl 释放大招。", detail=True)
-        self._hold_binding(inputs, parse_key("Ctrl"), 0.12)
+        burst_label = format_key_label(burst_key.name)
+        follow_label = format_key_label(follow_key.name)
+        self.log(f"已确认龙骨镜头方向，按 {burst_label} 释放大招。", detail=True)
+        self._hold_binding(inputs, burst_key, 0.12)
         last_poll = [0.0]
         for _ in range(4):
             self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
 
         if self.stopped:
             return
-        self.log("龙骨大招释放后按 R，等待右上角「心向万灵」。", detail=True)
-        self._hold_binding(inputs, parse_key("R"), 0.12)
+        self.log(f"龙骨大招释放后按 {follow_label}，等待右上角「心向万灵」。", detail=True)
+        self._hold_binding(inputs, follow_key, 0.12)
         # R completes the attack. The banner only gates opening the next calendar.
         if not self._should_stop_on_cap(stats["stop_mode"], stats):
             self._wait_dragon_spirit(inputs, stats, last_poll)
@@ -1353,11 +1358,13 @@ class JusenDockFarmRun(Runtime):
             stop_mode = "bling_cap"
         suit = settings.get("suit", "goddess")
         plan = settings.get("ability_plan", 0)
-        if suit not in ("goddess", "dragonbone") or type(plan) is not int or plan not in (0, 1, 2, 3):
+        if suit not in ("goddess", "dragonbone") or type(plan) is not int or plan not in (0, *VALID_ABILITY_PLANS):
             self.log("刷怪套装或能力方案设置无效。")
             return False
         dragon = suit == "dragonbone"
         navigate = bool(settings.get("navigate", True))
+        dragon_burst_binding = None
+        dragon_follow_binding = None
         if dragon:
             spot_name = settings.get("dragon_spot", "recorded")
             if not isinstance(spot_name, str) or spot_name not in DRAGON_SPOTS:
@@ -1365,6 +1372,22 @@ class JusenDockFarmRun(Runtime):
                 return False
             self._dragon_spot = DRAGON_SPOTS[spot_name]
             route_name = self._dragon_spot.route
+            raw_burst = str(settings.get("burst_key") or "Ctrl").strip()
+            try:
+                dragon_burst_binding = parse_key(raw_burst)
+            except ValueError as error:
+                self.log(f"龙骨大招按键设置无效（{raw_burst}）：{error}")
+                return False
+            raw_follow = str(settings.get("dragon_r_key") or "").strip()
+            if raw_follow:
+                try:
+                    dragon_follow_binding = parse_key(raw_follow)
+                except ValueError as error:
+                    self.log(f"龙骨收尾按键设置无效（{raw_follow}）：{error}")
+                    return False
+            else:
+                configured = self.game_keys.get("sub_ability") if self.game_keys is not None else None
+                dragon_follow_binding = configured if isinstance(configured, Binding) else parse_key("R")
         else:
             route_name = str(settings.get("route") or DEFAULT_ROUTE).strip()
             raw_skill = str(settings.get("skill_key") or "E").strip()
@@ -1507,7 +1530,12 @@ class JusenDockFarmRun(Runtime):
 
                     is_batch_end = (next_round % batch_size == 0) and (next_round < max_rounds)
                     if dragon:
-                        self._dragon_round(fg_inputs, stats)
+                        self._dragon_round(
+                            fg_inputs,
+                            stats,
+                            burst_binding=dragon_burst_binding,
+                            follow_binding=dragon_follow_binding,
+                        )
                     else:
                         if not self._recover_camp_position(
                             fg_inputs,
