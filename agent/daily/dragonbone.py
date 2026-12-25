@@ -1,0 +1,149 @@
+"""Single-player Crown challenge refresh for the Dragonbone farming spot."""
+from navigation.models import NavigationError
+from task_control import ForegroundChanged, task_time as time
+
+# Text crops in Maa's 1280x720 coordinate space. Read only the label to avoid
+# adjacent team challenge buttons and unrelated confirmation dialogs.
+SPIRIT = ("心向万灵", [1094, 86, 77, 25])
+CROWN = ("奇迹之冠", [590, 380, 130, 40])
+CONTEST = ("奇迹之冠争锋赛", [888, 232, 240, 48])
+# The title is outside the clickable panel. Hover/click the astrolabe below it.
+CONTEST_TARGET = [946, 385]
+ENTER = ("进入", [1124, 603, 66, 36])
+SOLO = ("单人挑战", [932, 652, 112, 35])
+START = ("开始挑战", [590, 216, 100, 38])
+CONFIRM = ("确认", [699, 439, 58, 32])
+INTRO = ("点击空白区域关闭", [558, 665, 164, 30])
+# The first objective varies by stage. Its prefix identifies a solo arena.
+ARENA = ("单人挑战.*", [62, 252, 186, 25])
+CONTINUE = ("继续", [1073, 548, 53, 38])
+ABANDON = ("放弃", [1073, 612, 53, 38])
+SETTLE = ("确认结算", [588, 216, 104, 38])
+CONTEST_PAGE = ("奇迹之冠争锋赛", [73, 15, 161, 38])
+
+
+def _visible(rt, frame, label):
+    text, roi = label
+    result = rt.recognize("MaaNikki_Daily_OCR", {
+        "roi": roi, "only_rec": True, "expected": f"^{text}$",
+    }, image=frame)
+    return bool(result and result.hit)
+
+
+def _wait(rt, label, *, guard=None, seconds=12):
+    """Return the focus generation of the frame that verified both labels."""
+    deadline = time.monotonic() + seconds
+    while not rt.stopped and time.monotonic() < deadline:
+        rt.check_focus()
+        generation = rt._focus_generation
+        frame = rt.capture()
+        if frame is not None and _visible(rt, frame, label) and (
+            guard is None or _visible(rt, frame, guard)
+        ) and generation == rt._focus_generation:
+            return generation
+        rt.pause(0.22)
+    name = f"{guard[0]} → {label[0]}" if guard else label[0]
+    raise NavigationError(f"未能确认争锋赛界面「{name}」，停止刷怪。")
+
+
+def _click(rt, label, *, guard=None, target=None):
+    while not rt.stopped:
+        generation = _wait(rt, label, guard=guard)
+        try:
+            if not rt.stopped and rt.ui.click_box(target or label[1], focus_generation=generation):
+                rt.pause(0.4)
+                return
+            break
+        except ForegroundChanged:
+            # The runtime cancelled before dispatch. Recheck the page and the
+            # dialog title on a fresh frame, even for a retry of the same button.
+            rt.invalidate_frame()
+    raise NavigationError(f"未能点击「{label[0]}」。")
+
+
+def spirit_visible(rt, frame):
+    return _visible(rt, frame, SPIRIT)
+
+
+def _open_panel(rt, source, destination, target):
+    """Retry once only if the original page is still visible."""
+    for attempt in range(2):
+        _click(rt, source, target=target)
+        retry_after = time.monotonic() + 2
+        deadline = time.monotonic() + 12
+        while not rt.stopped and time.monotonic() < deadline:
+            frame = rt.capture()
+            if frame is not None:
+                if _visible(rt, frame, destination):
+                    return
+                if attempt == 0 and time.monotonic() >= retry_after and _visible(rt, frame, source):
+                    rt.log(f"页面未切换，重试点击「{source[0]}」。", detail=True)
+                    break
+            rt.pause(0.3)
+        else:
+            break
+    raise NavigationError(f"点击「{source[0]}」后未能确认下一页「{destination[0]}」。")
+
+
+def _open_contest(rt):
+    _open_panel(rt, CROWN, CONTEST, CROWN[1])
+    _open_panel(rt, CONTEST, CONTEST_PAGE, CONTEST_TARGET)
+
+
+def _open_pause_menu(rt):
+    """Wait for the arena HUD between Esc presses. Never toggle a visible menu."""
+    _wait(rt, INTRO, seconds=45)
+    if not rt.key("menu", 1.5):
+        raise NavigationError("未能关闭争锋赛入场说明。")
+
+    deadline = time.monotonic() + 15
+    arena_frames = 0
+    pause_attempts = 0
+    retried_intro = False
+    while not rt.stopped and time.monotonic() < deadline:
+        frame = rt.capture()
+        if frame is None:
+            arena_frames = 0
+        elif _visible(rt, frame, ABANDON) or _visible(rt, frame, CONTINUE):
+            # The two labels can fade in at different times. The caller checks
+            # both on the same frame before clicking.
+            return
+        elif _visible(rt, frame, INTRO):
+            arena_frames = 0
+            if not retried_intro and not pause_attempts:
+                retried_intro = True
+                if not rt.key("menu", 1.5):
+                    break
+                continue
+        elif _visible(rt, frame, ARENA):
+            arena_frames += 1
+            if arena_frames >= 2 and pause_attempts < 2:
+                pause_attempts += 1
+                arena_frames = 0
+                rt.log(f"已确认单人赛场，按 Esc 打开暂停菜单（第 {pause_attempts} 次）。", detail=True)
+                if not rt.key("menu", 2.0):
+                    break
+                continue
+        else:
+            arena_frames = 0
+        rt.pause(0.3)
+    if pause_attempts:
+        raise NavigationError("已进入赛场，但按 Esc 后未出现暂停菜单。")
+    raise NavigationError("关闭入场说明后未能确认单人赛场。")
+
+
+def refresh_monsters(rt):
+    """Leave the stage selector once settlement finishes loading."""
+    if not rt.ui.calendar():
+        raise NavigationError("未能打开奇想日历。")
+    _open_contest(rt)
+    _click(rt, ENTER, guard=CONTEST_PAGE)
+    _click(rt, SOLO, guard=CONTEST_PAGE)
+    _click(rt, CONFIRM, guard=START)
+    _open_pause_menu(rt)
+    _click(rt, ABANDON, guard=CONTINUE)
+    _click(rt, CONFIRM, guard=SETTLE)
+    # Settlement loads the stage selector again. An early Esc during loading is lost.
+    _wait(rt, SOLO, guard=CONTEST_PAGE, seconds=45)
+    if not rt.pause(0.5) or not rt.key("menu", 0.5):
+        raise NavigationError("结算后未能按 Esc 退出争锋赛选关页。")
