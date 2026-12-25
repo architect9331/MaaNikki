@@ -515,7 +515,7 @@ class Gameplay:
     def _stats_account(self):
         """Resolve an already-bound account UID without leaving modal dialogs."""
         try:
-            from account_state import AccountState
+            from account_state import AccountState, parse_account_key
             from task_control import active_session
             session = active_session()
             uid = (
@@ -523,17 +523,17 @@ class Gameplay:
                 or (getattr(session, "account_uid", None) if session else None)
                 or self.rt.read_account_uid(self.rt.frame())
             )
+            region = None
             if not uid:
                 index_path = config_dir(ROOT) / "accounts/index.json"
                 if index_path.is_file():
                     index = json.loads(index_path.read_text(encoding="utf-8-sig"))
                     active = index.get("active_game_account") if isinstance(index, dict) else None
-                    if isinstance(active, str) and active.startswith("CN:"):
-                        candidate = active[3:]
-                        if re.fullmatch(r"[0-9]{1,32}", candidate):
-                            uid = candidate
+                    parsed = parse_account_key(active)
+                    if parsed is not None:
+                        region, uid = parsed
             if isinstance(uid, str) and re.fullmatch(r"[0-9]{1,32}", uid):
-                return AccountState(ROOT, uid)
+                return AccountState(ROOT, uid, region=region)
         except Exception:
             pass
         return None

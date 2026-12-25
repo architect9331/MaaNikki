@@ -11,7 +11,10 @@ import re
 from file_io import write_json
 from client_config import config_dir
 
+# Periodic task reset boundaries remain anchored to 4:00 AM UTC+8;
+# EU/NA server-local reset timezone adaptation is intentionally deferred.
 GAME_TIMEZONE = timezone(timedelta(hours=8))
+VALID_REGIONS = ("CN", "EU", "ASIA", "NA", "TW")
 PERIOD_TASKS = {
     "weekly_free_gifts": ("虹迹赠礼", "芳馨赠礼", "星实置业之礼"),
     "weekly_home_shop": ("能量结晶", "闪亮泡泡"),
@@ -88,76 +91,132 @@ def account_lock(root):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def blank_account(uid):
-    return {"schema_version": 3, "scope": "game_account", "region": "CN", "uid": uid,
+def parse_account_key(key) -> tuple[str, str] | None:
+    if not isinstance(key, str) or ":" not in key:
+        return None
+    region, uid = key.split(":", 1)
+    if region not in VALID_REGIONS or re.fullmatch(r"[0-9]{1,32}", uid) is None:
+        return None
+    return region, uid
+
+
+def resolve_uid_region(root: Path | str, uid: str) -> str:
+    """Resolve the storage region for a numeric game UID without making network calls."""
+    if not isinstance(uid, str) or re.fullmatch(r"[0-9]{1,32}", uid) is None:
+        return "CN"
+    cfg_root = config_dir(Path(root))
+    try:
+        map_mask_dir = cfg_root / "map-mask"
+        if (map_mask_dir / "login.dat").is_file():
+            status = read_json(map_mask_dir / "status.json")
+            if (
+                isinstance(status, dict)
+                and status.get("authenticated") is True
+                and str(status.get("uid") or "").strip() == uid
+                and isinstance(status.get("region"), str)
+                and status["region"] in VALID_REGIONS
+            ):
+                return status["region"]
+    except Exception:
+        pass
+    try:
+        index = read_json(cfg_root / "accounts/index.json")
+        if isinstance(index, dict):
+            parsed = parse_account_key(index.get("active_game_account"))
+            if parsed is not None and parsed[1] == uid:
+                return parsed[0]
+    except Exception:
+        pass
+    matches = []
+    accounts_root = cfg_root / "accounts"
+    for region in VALID_REGIONS:
+        if (accounts_root / region / f"{uid}.json").is_file():
+            matches.append(region)
+    if len(matches) == 1:
+        return matches[0]
+    return "CN"
+
+
+def blank_account(uid, region="CN"):
+    return {"schema_version": 3, "scope": "game_account", "region": region, "uid": uid,
             "tasks": {}, "blessing": {}, "observations": {}}
 
 
 class AccountState:
-    def __init__(self, root, uid, runtime=None):
+    def __init__(self, root, uid, runtime=None, *, region=None):
         if not isinstance(uid, str) or re.fullmatch(r"[0-9]{1,32}", uid) is None:
             raise ValueError("游戏 UID 无效")
         self.root, self.uid = Path(root), uid
+        resolved_region = resolve_uid_region(self.root, uid) if region is None else region
+        if not isinstance(resolved_region, str) or resolved_region not in VALID_REGIONS:
+            raise ValueError("游戏大区无效")
+        self.region = resolved_region
+        self.account_key = f"{self.region}:{self.uid}"
         self.runtime = runtime
-        self.path = config_dir(self.root) / "accounts/CN" / (uid + ".json")
+        self.path = config_dir(self.root) / "accounts" / self.region / (uid + ".json")
 
     @classmethod
     def for_runtime(cls, root, runtime):
         return cls(root, runtime.account_uid(), runtime)
 
     @classmethod
-    def bind(cls, root, uid):
-        account = cls(root, uid)
+    def bind(cls, root, uid, *, region=None):
+        if not isinstance(uid, str) or re.fullmatch(r"[0-9]{1,32}", uid) is None:
+            raise ValueError("游戏 UID 无效")
+        if region is not None and (not isinstance(region, str) or region not in VALID_REGIONS):
+            raise ValueError("游戏大区无效")
         with account_lock(root):
+            account = cls(root, uid, region=region)
             index_path = config_dir(root) / "accounts/index.json"
             index = read_json(index_path, {"schema_version": 1})
             if not isinstance(index, dict) or index.get("schema_version") != 1:
                 raise ValueError("账号索引格式无效")
             data = account.load()
-            if data.get("migration", {}).get("legacy_game_state") and not index.get("legacy_game_account"):
-                # A copied role JSON carries its completed migration receipt.
-                # Losing the installation index must not reimport old globals.
-                index["legacy_game_account"] = "CN:" + uid
-            legacy_owner = index.get("legacy_game_account")
-            if (legacy_owner in (None, "CN:" + uid)
-                    and not data.get("migration", {}).get("legacy_game_state")):
-                # Reserve one owner before publishing its file. After a crash,
-                # only that same UID can resume this one-time migration.
-                index["legacy_game_account"] = "CN:" + uid
-                write_json(index_path, index)
-                old_path = config_dir(root) / "account_state.json"
-                legacy = read_json(old_path, {"schema_version": 2, "tasks": {}, "blessing": {}})
-                if (not isinstance(legacy, dict) or legacy.get("schema_version") != 2
-                        or not isinstance(legacy.get("tasks"), dict) or not isinstance(legacy.get("blessing"), dict)):
-                    raise ValueError("旧账号状态 JSON 格式无效")
-                # Existing UID-bound values win; preserve all old snapshots and
-                # incomplete-operation journals under their original sections.
-                for section in ("tasks", "blessing", "observations"):
-                    old = legacy.get(section, {})
-                    if not isinstance(old, dict):
-                        raise ValueError("旧账号记录格式无效")
-                    for key, value in old.items():
-                        if value is not None and data[section].get(key) is None:
-                            data[section][key] = deepcopy(value)
-                for key in ("inventory", "last_scan"):
-                    old = read_json(config_dir(root) / "blessing" / (key + ".json"))
-                    if old is not None and data["blessing"].get(key) is None:
-                        data["blessing"][key] = old
-                # Retain the exact original file as migration evidence. It is
-                # never used for another UID once this index marker is saved.
-                data.setdefault("migration", {})["legacy_game_state"] = str(old_path)
+            if account.region == "CN":
+                if data.get("migration", {}).get("legacy_game_state") and not index.get("legacy_game_account"):
+                    # A copied role JSON carries its completed migration receipt.
+                    # Losing the installation index must not reimport old globals.
+                    index["legacy_game_account"] = account.account_key
+                legacy_owner = index.get("legacy_game_account")
+                if (legacy_owner in (None, account.account_key)
+                        and not data.get("migration", {}).get("legacy_game_state")):
+                    # Reserve one owner before publishing its file. After a crash,
+                    # only that same UID can resume this one-time migration.
+                    index["legacy_game_account"] = account.account_key
+                    write_json(index_path, index)
+                    old_path = config_dir(root) / "account_state.json"
+                    legacy = read_json(old_path, {"schema_version": 2, "tasks": {}, "blessing": {}})
+                    if (not isinstance(legacy, dict) or legacy.get("schema_version") != 2
+                            or not isinstance(legacy.get("tasks"), dict) or not isinstance(legacy.get("blessing"), dict)):
+                        raise ValueError("旧账号状态 JSON 格式无效")
+                    # Existing UID-bound values win; preserve all old snapshots and
+                    # incomplete-operation journals under their original sections.
+                    for section in ("tasks", "blessing", "observations"):
+                        old = legacy.get(section, {})
+                        if not isinstance(old, dict):
+                            raise ValueError("旧账号记录格式无效")
+                        for key, value in old.items():
+                            if value is not None and data[section].get(key) is None:
+                                data[section][key] = deepcopy(value)
+                    for key in ("inventory", "last_scan"):
+                        old = read_json(config_dir(root) / "blessing" / (key + ".json"))
+                        if old is not None and data["blessing"].get(key) is None:
+                            data["blessing"][key] = old
+                    # Retain the exact original file as migration evidence. It is
+                    # never used for another UID once this index marker is saved.
+                    data.setdefault("migration", {})["legacy_game_state"] = str(old_path)
             now = datetime.now(timezone.utc).isoformat()
             data["identity"] = {"source": "game_uid_ocr", "confirmed_at": now}
             data["updated_at"] = now
             write_json(account.path, data)
-            index.update(active_game_account="CN:" + uid, updated_at=now)
+            index.update(active_game_account=account.account_key, updated_at=now)
             write_json(index_path, index)
         return account
 
     def load(self):
-        data = read_json(self.path, blank_account(self.uid))
+        data = read_json(self.path, blank_account(self.uid, self.region))
         if (not isinstance(data, dict) or data.get("schema_version") != 3
-                or data.get("uid") != self.uid or data.get("region") != "CN"
+                or data.get("uid") != self.uid or data.get("region") != self.region
                 or any(not isinstance(data.get(section), dict) for section in ("tasks", "blessing", "observations"))
                 or not isinstance(data.get("migration", {}), dict)):
             raise ValueError("UID 账号存档格式无效")

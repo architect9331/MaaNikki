@@ -360,6 +360,38 @@ pub fn build_user_agent() -> String {
     format!("MXU/{} ({}; {}) Tauri/{}", version, os, arch, tauri_version)
 }
 
+pub(super) type FileStamp = (bool, u64, u128);
+
+/// 返回文件存在性、字节数与修改时间戳，用于本地缓存失效判定。
+pub(super) fn file_stamp(path: &std::path::Path) -> FileStamp {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (true, meta.len(), mtime)
+        }
+        _ => (false, 0, 0),
+    }
+}
+
+/// 读取受大小限制（64 MiB）的 UTF-8 JSON 文件，不存在时返回 `Ok(None)`。
+pub(super) fn read_json(path: &std::path::Path) -> Result<Option<serde_json::Value>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
+        return Err("JSON 文件超过 64 MiB。".into());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map(Some)
+        .map_err(|_| format!("JSON 格式无效：{}", path.display()))
+}
+
 /// 原子写入文件：先写入同目录 `.tmp` 临时文件并落盘 (`sync_all`)，再原子重命名覆盖目标文件。
 pub fn write_atomic(path: &std::path::Path, bytes: impl AsRef<[u8]>) -> Result<(), std::io::Error> {
     use std::io::Write;

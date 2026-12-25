@@ -1,11 +1,10 @@
 //! Score settings share the same UID journal and lock as wardrobe scanning.
 use super::{
     account_state::{
-        account_state_revision, file_stamp, read_json, read_role, update_role, valid_account_key,
-        FileStamp,
+        account_path, account_state_revision, read_role, update_role, valid_account_key,
     },
     data_update::{resolve_data_file, resolve_overlay_file},
-    utils::get_app_data_dir,
+    utils::{file_stamp, get_app_data_dir, read_json, FileStamp},
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -71,9 +70,7 @@ fn load() -> Result<Value, String> {
     }
 
     let key = active_key()?;
-    let role_path = app_data
-        .join("config/accounts/CN")
-        .join(format!("{}.json", &key[3..]));
+    let role_path = account_path(&key)?;
     let role_stamp = file_stamp(&role_path);
     let role = read_role(&key)?;
     let wardrobe = &role["wardrobe"];
