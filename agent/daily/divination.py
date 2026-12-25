@@ -50,6 +50,7 @@ DIALOGUE_CHOICE_ROI = [806, 300, 440, 260]
 # without scanning the glowing crystal ball on the left.
 SETTLEMENT_TEXT_ROI = [680, 180, 440, 380]
 REWARD_ROW_ROI = (690, 340, 410, 175)
+RESULT_BUTTONS = {"again": ("再来一局", (877, 547, 196, 78)), "exit": ("退出", (747, 551, 132, 63))}
 CAP_NOTICE_ROI = [200, 70, 880, 420]
 THREAD_CAP_RE = re.compile(r"丝线.*已达.*上限|今日丝线.*上限")
 THREAD_HOLDING_RE = re.compile(r"持有[:：]?(\d+)")
@@ -105,8 +106,12 @@ def approach_key(pose):
     return ("forward", "right", "backward", "left")[sector]
 
 
+def destination_name(gray):
+    return find(gray, "destination", (93, 489, 235, 96))
+
+
 def detail(gray):
-    if find(gray, "destination", (93, 489, 235, 96)):
+    if destination_name(gray):
         return find(gray, "teleport", (932, 602, 295, 113))
     return None
 
@@ -298,14 +303,19 @@ class Divination:
 
     def _dismiss_network_notice(self):
         """Close the 「网络状况不佳」 notice through the shared GameUI helper."""
-        result = self.rt.ui.dismiss_network_notice()
+        ui = getattr(self.rt, "ui", None)
+        dismiss = getattr(ui, "dismiss_network_notice", None)
+        if not callable(dismiss):
+            return False
+        result = dismiss()
         if result is False:
             raise NavigationError("「网络状况不佳」提示未能关闭")
-        if result:
+        if result is True:
             self.network_dismissed += 1
-        return result
+            return True
+        return False
 
-    def wait(self, label, detect, seconds=8, *, stable=1, allow_tutorial=False, network=False):
+    def wait(self, label, detect, seconds=8, *, stable=1, allow_tutorial=False, network=False, explain=None):
         self.stage = label
         deadline = time.monotonic() + seconds
         last, hits = None, 0
@@ -329,7 +339,10 @@ class Divination:
                 return value
             last = value
             self.pause(.18)
-        raise NavigationError("超时，未能确认" + label)
+        reason = "超时，未能确认" + label
+        if explain is not None:
+            reason += f"（{explain()}）"
+        raise NavigationError(reason)
 
     def fresh(self):
         if (not self.rt.image_current(self.image)
@@ -340,6 +353,35 @@ class Divination:
         self.fresh()
         if not self.rt.action("Click", target=list(xy), focus_generation=self.focus):
             raise NavigationError("点击失败")
+
+    def click_until(self, label, target, done, again, seconds):
+        """Click until ``done`` sees the screen the click leads to; return its value, or None.
+
+        The game sometimes ignores a click; a background window click reports
+        success either way. Before each new click ``again`` re-reads the target
+        on a new frame and returns None once the old screen has gone, so a click
+        the game took late is never sent twice. At most three clicks.
+        """
+        for attempt in range(1, 4):
+            self.click(target)
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                self.capture()
+                value = done(self.gray)
+                if value:
+                    return value
+                self.pause(.18)
+            if attempt == 3:
+                return None
+            self.capture()
+            value = done(self.gray)
+            if value:
+                return value
+            target = again(self.gray)
+            if not target:
+                return None
+            self.rt.log(f"真真占卜：{label}点击未生效，重试（第 {attempt+1}/3 次）。", detail=True)
+        return None
 
     def interact(self):
         self.fresh()
@@ -353,28 +395,49 @@ class Divination:
         return bool(self.rt.text([120, 100, 480, 560], r"每日灵感|朝夕心愿", image=self.image))
 
     def select_spire(self, spire):
-        """Click the nearby spire and retry if the map transition swallows the click."""
-        for attempt in range(1, 4):
-            self.click(spire)
-            try:
-                return self.wait("露珀之家", destination, 3.5)
-            except NavigationError:
-                self.capture()
-                found = destination(self.gray)
-                if found:
-                    return found
-                if self._map_spire_locked():
-                    raise NavigationError("流转之柱「露珀之家」尚未解锁，请先在游戏中解锁后再试")
-                if attempt == 3:
-                    raise
-                next_spire = spire_on_map(self.gray)
-                if not next_spire:
-                    raise
-                spire = next_spire
-                self.rt.log(
-                    f"真真占卜：流转之柱点击未生效，重试选中露珀之家（第 {attempt+1}/3 次）。",
-                    detail=True,
-                )
+        """Click the nearby spire; the map transition can swallow the click."""
+        self.stage = "露珀之家"
+        found = self.click_until(
+            "流转之柱", spire, destination,
+            lambda g: None if self._map_spire_locked() else spire_on_map(g), 3.5)
+        if found:
+            return found
+        if self._map_spire_locked():
+            raise NavigationError("流转之柱「露珀之家」尚未解锁，请先在游戏中解锁后再试")
+        raise NavigationError("超时，未能确认露珀之家")
+
+    def teleport(self, target):
+        """Click 传送; the detail closes once the teleport starts. The landing wait decides."""
+        self.stage = "露珀之家传送"
+        # The name says the detail closed: the button matches weakly, and one
+        # frame without it would otherwise end the retries.
+        self.click_until("传送按钮", target, lambda g: not destination_name(g), detail, 3.5)
+
+    def landing_problem(self, locator):
+        """Describe the last frame of a landing timeout."""
+        if detail(self.gray):
+            return "画面仍停留在露珀之家传送详情"
+        if not self.rt.hit(MAIN, image=self.image):
+            return "未识别到游戏主界面"
+        point = WALK.points[0]
+        try:
+            pose = locator.locate(self.image, hint=(point.x, point.y), commit=False)
+        except TaskStopped:
+            raise
+        except (NavigationError, cv2.error):
+            return "已在游戏主界面，但小地图未能匹配露珀之家街区"
+        if not pose.position_reliable:
+            return f"已在游戏主界面，但小地图匹配度 {pose.score:.2f} 不足"
+        return (f"已在游戏主界面，小地图位置 ({pose.x:.0f}, {pose.y:.0f})，"
+                f"距落点 {math.hypot(pose.x-point.x, pose.y-point.y):.0f}，匹配度 {pose.score:.2f}")
+
+    def land(self, locator):
+        """Wait for the street after 传送; a timeout names what the last frame showed."""
+        point = WALK.points[0]
+        self.wait("露珀之家落点",
+                  lambda _: self.rt.hit(MAIN, image=self.image)
+                  and near(locator, self.image, point, WALK.start_radius),
+                  55, stable=2, network=True, explain=lambda: self.landing_problem(locator))
 
     def travel(self, locator, inputs):
         self.log("前往露珀之家。")
@@ -408,11 +471,8 @@ class Divination:
         selected = self.select_spire(spire)
         if selected[0] == "list":
             self.click(selected[1])
-        target = self.wait("露珀之家传送按钮", detail, stable=2)
-        self.click(target)
-        self.wait("露珀之家落点", lambda _: self.rt.hit(MAIN, image=self.image)
-                  and near(locator, self.image, WALK.points[0], WALK.start_radius), 55, stable=2,
-                  network=True)
+        self.teleport(self.wait("露珀之家传送按钮", detail, stable=2))
+        self.land(locator)
 
     def after_landing(self, locator, inputs):
         from navigation.session import create_navigator
@@ -559,27 +619,24 @@ class Divination:
             self.pause(.18)
         raise NavigationError("超时，未能确认稳定的新牌面或结算页")
 
+    def select_skill(self, skill):
+        """Click a skill button until its target banner shows."""
+        button = SKILLS[skill]
+        self.stage = "灵技目标选择"
+        # A swallowed click leaves the plain board: its header, no banner.
+        self.click_until(f"{SKILL_LABELS[skill]}按钮", button, skill_prompt,
+                         lambda g: button if on_board(g) else None, 2.5)
+        self.wait("灵技目标选择", skill_prompt, stable=2)
+
     def cast_skill_target(self, move):
-        """Confirm skill target-selection exits after clicking, retrying if swallowed."""
-        for attempt in range(1, 4):
-            self.click(CENTERS[move.index])
-            deadline = time.monotonic() + 1.2
-            while time.monotonic() < deadline:
-                self.capture()
-                if not skill_prompt(self.gray):
-                    return
-                self.pause(.18)
-            if attempt < 3:
-                self.rt.log(
-                    f"真真占卜：灵技目标选择未生效，重试点击第 {move.index//6+1} 行第 {move.index%6+1} 列（第 {attempt+1}/3 次）。",
-                    detail=True,
-                )
-                # Re-verify the banner is still open immediately before retrying so a
-                # delayed cast can never turn into an unintended ordinary card tap.
-                self.capture()
-                if not skill_prompt(self.gray):
-                    return
-        raise NavigationError("灵技目标点击未生效，仍停留在目标选择界面")
+        """Click the target card; a swallowed click leaves the target banner open."""
+        cell = CENTERS[move.index]
+        # The banner is checked on a new frame before each new click, so a late
+        # cast can never turn into an ordinary card tap.
+        if not self.click_until(f"灵技目标第 {move.index//6+1} 行第 {move.index%6+1} 列", cell,
+                                lambda g: not skill_prompt(g),
+                                lambda g: cell if skill_prompt(g) else None, 1.2):
+            raise NavigationError("灵技目标点击未生效，仍停留在目标选择界面")
 
     def _enter_board(self):
         """Enter the board from the crystal ball screen, dismissing first-time tutorials."""
@@ -642,8 +699,7 @@ class Divination:
                 else:
                     self.log("已解锁线索，继续获取占卜馈赠。")
             if move.skill:
-                self.click(SKILLS[move.skill])
-                self.wait("灵技目标选择", skill_prompt, stable=2)
+                self.select_skill(move.skill)
                 self.cast_skill_target(move)
             else:
                 self.click(CENTERS[move.index])
@@ -682,6 +738,14 @@ class Divination:
 
         account.update(_update)
 
+    def leave_settlement(self, name, target):
+        """Click 再来一局 or 退出; a swallowed click leaves the settlement page up."""
+        label, roi = RESULT_BUTTONS[name]
+        self.stage = "离开结算页"
+        if not self.click_until(f"{label}按钮", target, lambda g: not find(g, name, roi),
+                                lambda g: find(g, name, roi), 3.5):
+            raise NavigationError(f"{label}按钮点击未生效，仍停留在结算页")
+
     def play_rounds(self, account=None, day=None):
         if self.mode == "clues":
             previous = MAX_ROUNDS
@@ -694,7 +758,7 @@ class Divination:
                     raise NavigationError("剩余线索没有减少，不再开局")
                 if count and game == MAX_ROUNDS:
                     raise NavigationError("达到三局上限，不再开局")
-                self.click(target)
+                self.leave_settlement("again" if count else "exit", target)
                 if count == 0:
                     self.wait("返回主界面", lambda _: self.rt.hit(MAIN, image=self.image), 16)
                     return
@@ -763,12 +827,12 @@ class Divination:
             self._record_progress(account, day, clues_done=(count == 0))
             if stop_reason:
                 self.log(f"{stop_reason}，退出占卜。")
-                self.click(exit_pt)
+                self.leave_settlement("exit", exit_pt)
                 self.wait("返回主界面", lambda _: self.rt.hit(MAIN, image=self.image), 16)
                 if thread_done:
                     self._record_progress(account, day, clues_done=(count == 0), thread_done=True)
                 return
-            self.click(again_pt)
+            self.leave_settlement("again", again_pt)
 
     def run(self):
         try:
