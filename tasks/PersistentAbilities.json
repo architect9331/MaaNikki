@@ -79,7 +79,7 @@
       "type": "switch",
       "label": "按能力分别指定方案页",
       "default_case": "No",
-      "description": "关闭时共用同一个能力方案页；开启后可为每项常驻能力分别指定存放在方案一、方案二或方案三，自动按方案页分批切换并依次开启。",
+      "description": "关闭时共用同一个能力方案页；开启后可为每项常驻能力分别指定存放在方案一至方案五（普通 4 页，开通半载心约后 5 页），自动按方案页分批切换并依次开启。",
       "cases": [
         {
           "name": "Yes",
@@ -144,6 +144,24 @@
               "custom_action_param": {"ability_plan": 3}
             }
           }
+        },
+        {
+          "name": "Plan4",
+          "label": "自定义方案四",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"ability_plan": 4}
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "自定义方案五（需开通半载心约）",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"ability_plan": 5}
+            }
+          }
         }
       ]
     },
@@ -177,6 +195,24 @@
           "pipeline_override": {
             "MaaNikki_PersistentAbilities": {
               "custom_action_param": {"group_plans": {"gingerbread": 3}}
+            }
+          }
+        },
+        {
+          "name": "Plan4",
+          "label": "自定义方案四",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"group_plans": {"gingerbread": 4}}
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "自定义方案五（需开通半载心约）",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"group_plans": {"gingerbread": 5}}
             }
           }
         }
@@ -214,6 +250,24 @@
               "custom_action_param": {"group_plans": {"mask": 3}}
             }
           }
+        },
+        {
+          "name": "Plan4",
+          "label": "自定义方案四",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"group_plans": {"mask": 4}}
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "自定义方案五（需开通半载心约）",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"group_plans": {"mask": 5}}
+            }
+          }
         }
       ]
     },
@@ -249,6 +303,24 @@
               "custom_action_param": {"group_plans": {"forest_light": 3}}
             }
           }
+        },
+        {
+          "name": "Plan4",
+          "label": "自定义方案四",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"group_plans": {"forest_light": 4}}
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "自定义方案五（需开通半载心约）",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"group_plans": {"forest_light": 5}}
+            }
+          }
         }
       ]
     },
@@ -282,6 +354,24 @@
           "pipeline_override": {
             "MaaNikki_PersistentAbilities": {
               "custom_action_param": {"group_plans": {"eagle_eye": 3}}
+            }
+          }
+        },
+        {
+          "name": "Plan4",
+          "label": "自定义方案四",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"group_plans": {"eagle_eye": 4}}
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "自定义方案五（需开通半载心约）",
+          "pipeline_override": {
+            "MaaNikki_PersistentAbilities": {
+              "custom_action_param": {"group_plans": {"eagle_eye": 5}}
             }
           }
         }
