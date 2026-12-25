@@ -39,6 +39,12 @@ fn elevation_parameters(cli: &mxu_lib::commands::system::Cli) -> Option<String> 
     if cli.quit_after_run {
         arguments.push("--quit-after-run".to_string());
     }
+    if let Some(run_report) = &cli.run_report {
+        arguments.push(quote_windows_argument(&format!(
+            "--run-report={}",
+            run_report.to_string_lossy()
+        )));
+    }
     (!arguments.is_empty()).then(|| arguments.join(" "))
 }
 
@@ -117,4 +123,27 @@ fn main() {
     }
 
     mxu_lib::run()
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn elevation_parameters_quotes_run_report_with_spaces_and_unicode() {
+        let cli = mxu_lib::commands::system::Cli {
+            autostart: true,
+            help: false,
+            instance: Some("全套 日常".to_string()),
+            quit_after_run: true,
+            list_instances: false,
+            run_report: Some(PathBuf::from(r"D:\自动 代理\报告\run.json")),
+        };
+        let params = elevation_parameters(&cli).unwrap();
+        assert_eq!(
+            params,
+            r#"--autostart "--instance=全套 日常" --quit-after-run "--run-report=D:\自动 代理\报告\run.json""#
+        );
+    }
 }

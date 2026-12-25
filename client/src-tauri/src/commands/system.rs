@@ -47,6 +47,8 @@ pub struct Cli {
     pub quit_after_run: bool,
     #[arg(long = "list-instances")]
     pub list_instances: bool,
+    #[arg(long = "run-report")]
+    pub run_report: Option<std::path::PathBuf>,
 }
 
 #[cfg(windows)]
@@ -165,6 +167,10 @@ MXU 命令行参数
   -q, --quit-after-run
       当本次启动触发自动执行后，按标准退出码自动退出
 
+  --run-report <路径>
+      在 --autostart 结束退出前，向指定路径原子写入 RunReport v1 UTF-8 JSON
+      父目录不存在时自动创建
+
 退出码:
   0    全部任务成功完成 (succeeded)
   2    主流程跑完，但含至少一个未完成子任务 (partial)
@@ -175,7 +181,7 @@ MXU 命令行参数
 示例:
   {exe_name} --list-instances
   {exe_name} --autostart --instance \"日常任务\"
-  {exe_name} --autostart -i \"日常任务\" --quit-after-run
+  {exe_name} --autostart -i \"日常任务\" --quit-after-run --run-report \"report.json\"
 "
     )
 }
@@ -1499,21 +1505,32 @@ mod cli_tests {
             "--instance",
             "全套日常",
             "--quit-after-run",
+            "--run-report",
+            r"D:\tmp\report.json",
         ])
         .unwrap();
         assert!(spaced.autostart);
         assert_eq!(spaced.instance.as_deref(), Some("全套日常"));
         assert!(spaced.quit_after_run);
+        assert_eq!(
+            spaced.run_report.as_deref(),
+            Some(std::path::Path::new(r"D:\tmp\report.json"))
+        );
 
         let equals = Cli::try_parse_from([
             "MaaNikki.exe",
             "--autostart",
             "--instance=全套 日常",
             "-q",
+            r"--run-report=D:\自动 代理\report.json",
         ])
         .unwrap();
         assert!(equals.autostart);
         assert_eq!(equals.instance.as_deref(), Some("全套 日常"));
         assert!(equals.quit_after_run);
+        assert_eq!(
+            equals.run_report.as_deref(),
+            Some(std::path::Path::new(r"D:\自动 代理\report.json"))
+        );
     }
 }
