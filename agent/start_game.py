@@ -40,6 +40,12 @@ PROGRAMS = ("InfinityNikki.exe", "X6Game.exe", "X6Game-Win64-Shipping.exe")
 DIRECT_LAUNCH_ARG = "-SkipLauncherTokenCheck"
 DIRECT_LAUNCH_WINDOW_TIMEOUT = 120.0
 DIRECT_RESTART_SELF_RELAUNCH_WAIT = 12.0
+DIRECT_LAUNCH_RESOLUTIONS: dict[str, tuple[int, int]] = {
+    "1280x720": (1280, 720),
+    "1600x900": (1600, 900),
+    "1920x1080": (1920, 1080),
+    "2560x1440": (2560, 1440),
+}
 LAUNCHER_INSTALL_NAMES = (
     "InfinityNikki Launcher",
     "InfinityNikkiBili Launcher",
@@ -87,6 +93,18 @@ def resolve_launcher_fallback(options=None) -> bool:
     if isinstance(raw, str):
         return raw.strip().lower() not in {"no", "false", "0", "off"}
     return True
+
+
+def resolve_start_game_resolution(options=None) -> tuple[int, int] | None:
+    """Read StartGameResolution as a validated 16:9 (width, height) pair, or None for default."""
+    if not isinstance(options, dict):
+        return None
+    raw = options.get("StartGameResolution")
+    if isinstance(raw, dict):
+        raw = raw.get("caseName")
+    if isinstance(raw, str):
+        return DIRECT_LAUNCH_RESOLUTIONS.get(raw.strip().lower())
+    return None
 
 
 def resolve_focus_lost_mode(options=None) -> str:
@@ -1079,8 +1097,47 @@ def _connect_game_controller(hwnd, background: bool):
     raise RuntimeError("无法连接进入游戏所需的窗口。")
 
 
-def launch_game_direct(direct_exe: Path, timeout: float, record: dict) -> tuple[str, str | None]:
-    """Launch InfinityNikki.exe with -SkipLauncherTokenCheck and wait for the game window.
+def _warn_if_launch_resolution_exceeds_work_area(
+    hwnd: int,
+    resolution: tuple[int, int] | None,
+    *,
+    auto_adjust_enabled: bool,
+) -> None:
+    """Log an actionable hint if a requested windowed size exceeds the monitor work area."""
+    if resolution is None or auto_adjust_enabled or not hwnd:
+        return
+    try:
+        from tall_window import _monitor_info, _per_monitor_dpi, _user32
+
+        u32 = _user32()
+        with _per_monitor_dpi(u32):
+            mi = _monitor_info(u32, int(hwnd))
+        if mi is None:
+            return
+        work_w = int(mi.rcWork.right - mi.rcWork.left)
+        work_h = int(mi.rcWork.bottom - mi.rcWork.top)
+        req_w, req_h = int(resolution[0]), int(resolution[1])
+        if work_w > 0 and work_h > 0 and (req_w >= work_w or req_h >= work_h):
+            from message_log import write_message
+
+            msg = (
+                f"当前启动窗口分辨率 {req_w}×{req_h} 接近或超出显示器可用区域（{work_w}×{work_h}），"
+                "且未开启「自动调整游戏分辨率」；若后续出现窗口被任务栏遮挡或尺寸不符，"
+                "建议改选更小的 16:9 启动分辨率或在设置中开启「自动调整游戏分辨率」。"
+            )
+            write_message(msg, msg)
+    except Exception:
+        pass
+
+
+def launch_game_direct(
+    direct_exe: Path,
+    timeout: float,
+    record: dict,
+    *,
+    resolution: tuple[int, int] | None = None,
+) -> tuple[str, str | None]:
+    """Launch InfinityNikki.exe with -SkipLauncherTokenCheck (and optional 16:9 windowed size).
 
     Returns ``(status, reason)`` where ``status`` is:
     - ``"ok"``: game window appeared (record updated with game_hwnd & remaining_seconds)
@@ -1088,17 +1145,21 @@ def launch_game_direct(direct_exe: Path, timeout: float, record: dict) -> tuple[
     - ``"exit_nonzero"`` | ``"error"`` | ``"timeout"``: eligible for launcher fallback
     """
     started = time.monotonic()
+    cmd = [str(direct_exe), DIRECT_LAUNCH_ARG]
+    res_label = None
+    if resolution is not None:
+        res_w, res_h = int(resolution[0]), int(resolution[1])
+        cmd.extend(["-WINDOWED", f"-ResX={res_w}", f"-ResY={res_h}"])
+        res_label = f"{res_w}x{res_h}"
     record.update(
         stage="direct_launch",
         launch_method="skip_launcher",
         direct_exe=str(direct_exe),
+        applied_launch_resolution=res_label,
     )
     save_record(record)
     try:
-        proc = subprocess.Popen(
-            [str(direct_exe), DIRECT_LAUNCH_ARG],
-            cwd=str(direct_exe.parent),
-        )
+        proc = subprocess.Popen(cmd, cwd=str(direct_exe.parent))
     except OSError as error:
         if getattr(error, "winerror", None) == 1223:
             return "cancelled", "已取消启动游戏的权限确认。"
@@ -1177,7 +1238,15 @@ def _close_direct_window_for_fallback(hwnd: int | None, record: dict) -> None:
         save_record(record)
 
 
-def prepare_game(timeout, record, options=None, *, direct_exe: Path | None = None, allow_launcher_fallback: bool = False):
+def prepare_game(
+    timeout,
+    record,
+    options=None,
+    *,
+    direct_exe: Path | None = None,
+    direct_resolution: tuple[int, int] | None = None,
+    allow_launcher_fallback: bool = False,
+):
     """Keep the batch disconnected until hot updates and restarts are complete."""
     os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
     from maa.library import Library
@@ -1326,7 +1395,12 @@ def prepare_game(timeout, record, options=None, *, direct_exe: Path | None = Non
                 # without re-spawning the game process. Re-launch directly once.
                 relaunched_direct = True
                 remaining_now = max(0.0, deadline - time.monotonic())
-                status, reason = launch_game_direct(direct_exe, remaining_now, record)
+                status, reason = launch_game_direct(
+                    direct_exe,
+                    remaining_now,
+                    record,
+                    resolution=direct_resolution,
+                )
                 if status == "ok":
                     hwnd = record.get("game_hwnd") or game_window()
                     remaining = float(record.get("remaining_seconds", remaining_now))
@@ -1393,8 +1467,15 @@ def main():
         window = game_window()
         mode = resolve_start_game_mode(options)
         fallback_enabled = resolve_launcher_fallback(options)
+        launch_resolution = resolve_start_game_resolution(options) if mode == "skip_launcher" else None
         background = resolve_focus_lost_mode(options) == "background"
-        record.update(requested_mode=mode, fallback_enabled=fallback_enabled)
+        record.update(
+            requested_mode=mode,
+            fallback_enabled=fallback_enabled,
+            requested_resolution=(
+                f"{launch_resolution[0]}x{launch_resolution[1]}" if launch_resolution else "default"
+            ),
+        )
         targets = None
         active_direct_exe = None
         fallback_used = False
@@ -1407,9 +1488,20 @@ def main():
             targets = resolve_launch_targets(raw_path if isinstance(raw_path, str) else "")
             if mode == "skip_launcher":
                 if targets.direct_exe is not None:
-                    status, reason = launch_game_direct(targets.direct_exe, timeout, record)
+                    status, reason = launch_game_direct(
+                        targets.direct_exe,
+                        timeout,
+                        record,
+                        resolution=launch_resolution,
+                    )
                     if status == "ok":
                         active_direct_exe = targets.direct_exe
+                        from tall_window import is_auto_adjust_resolution_enabled
+                        _warn_if_launch_resolution_exceeds_work_area(
+                            record.get("game_hwnd"),
+                            launch_resolution,
+                            auto_adjust_enabled=is_auto_adjust_resolution_enabled(options=options),
+                        )
                     elif status == "cancelled":
                         raise RuntimeError(reason or "已取消启动游戏的权限确认。")
                     elif fallback_enabled and targets.launcher is not None:
@@ -1418,6 +1510,7 @@ def main():
                             fallback_used=True,
                             fallback_reason=reason,
                             launch_method="launcher_fallback",
+                            applied_launch_resolution=None,
                         )
                         save_record(record)
                         remaining = float(record.get("remaining_seconds", timeout))
@@ -1437,6 +1530,7 @@ def main():
                         fallback_used=True,
                         fallback_reason="未找到游戏引导程序 InfinityNikki.exe，已自动回退至官方启动器。",
                         launch_method="launcher_fallback",
+                        applied_launch_resolution=None,
                     )
                     save_record(record)
                     launch_game(targets.launcher, timeout, record, background=background)
@@ -1465,6 +1559,7 @@ def main():
                 record,
                 options=options,
                 direct_exe=active_direct_exe,
+                direct_resolution=launch_resolution,
                 allow_launcher_fallback=can_runtime_fallback,
             )
         except _LauncherFallbackRequested as req:
@@ -1474,6 +1569,7 @@ def main():
                 fallback_used=True,
                 fallback_reason=req.reason,
                 launch_method="launcher_fallback",
+                applied_launch_resolution=None,
                 stage="fallback_close_game",
                 remaining_seconds=req.remaining,
             )
@@ -1488,6 +1584,7 @@ def main():
                 record,
                 options=options,
                 direct_exe=None,
+                direct_resolution=None,
                 allow_launcher_fallback=False,
             )
         from tall_window import persist_session_16_9_handoff
