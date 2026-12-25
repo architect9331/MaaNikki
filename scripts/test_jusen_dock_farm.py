@@ -285,6 +285,16 @@ class FarmingTests(unittest.TestCase):
                          [call(db.CROWN[1], focus_generation=0)] * 2 +
                          [call(db.CONTEST_TARGET, focus_generation=0)])
 
+    def test_dragon_custom_key_labels_and_inputs(self):
+        with patch.object(farm, "refresh_monsters"):
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 1,
+                                         "burst_key": "F2", "dragon_r_key": "T"}))
+        self.assertEqual([c.args[1] for c in self.rt._hold_binding.call_args_list],
+                         [parse_key("F2"), parse_key("T")])
+        messages = [c.args[0] for c in self.rt.log.call_args_list]
+        self.assertTrue(any("按 F2 释放" in message for message in messages))
+        self.assertTrue(any("按 T，等待" in message for message in messages))
+
     def test_no_calendar_until_spirit_banner_after_r(self):
         events = []
         self.rt._hold_binding.side_effect = lambda inputs, key, seconds: events.append(key.code)

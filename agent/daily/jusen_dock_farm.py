@@ -1232,8 +1232,8 @@ class JusenDockFarmRun(Runtime):
         if self.stopped:
             return
         self._toast_tracker.reset()
-        burst_label = format_key_label(burst_key.name)
-        follow_label = format_key_label(follow_key.name)
+        burst_label = stats.get("burst_label", "Ctrl")
+        follow_label = stats.get("follow_label", "R")
         self.log(f"已确认龙骨镜头方向，按 {burst_label} 释放大招。", detail=True)
         self._hold_binding(inputs, burst_key, 0.12)
         last_poll = [0.0]
@@ -1265,7 +1265,7 @@ class JusenDockFarmRun(Runtime):
                     return
             inputs.wait(0.15, restore=False)
         if not self.stopped:
-            raise NavigationError("按 R 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
+            raise NavigationError(f"按 {stats.get('follow_label', 'R')} 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
 
     def _run_batch_reset(
         self,
@@ -1382,12 +1382,14 @@ class JusenDockFarmRun(Runtime):
             if raw_follow:
                 try:
                     dragon_follow_binding = parse_key(raw_follow)
+                    follow_label = format_key_label(raw_follow)
                 except ValueError as error:
                     self.log(f"龙骨收尾按键设置无效（{raw_follow}）：{error}")
                     return False
             else:
                 configured = self.game_keys.get("sub_ability") if self.game_keys is not None else None
                 dragon_follow_binding = configured if isinstance(configured, Binding) else parse_key("R")
+                follow_label = self.game_keys.label("sub_ability") if isinstance(configured, Binding) else "R"
         else:
             route_name = str(settings.get("route") or DEFAULT_ROUTE).strip()
             raw_skill = str(settings.get("skill_key") or "E").strip()
@@ -1430,6 +1432,9 @@ class JusenDockFarmRun(Runtime):
             "bling_toasts_since_read": 0,
             "stop_reason": "completed",
         }
+        if dragon:
+            stats["burst_label"] = format_key_label(raw_burst)
+            stats["follow_label"] = follow_label
         run_stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         report_upsert_key = f"jusen_dock_farm:{run_stamp}"
         report_day = game_day().isoformat()
