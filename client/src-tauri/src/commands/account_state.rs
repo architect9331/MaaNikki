@@ -81,19 +81,33 @@ fn plan_revision(key: Option<&str>, source: Option<&Value>) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-pub(super) fn valid_account_key(key: &str) -> bool {
-    key.strip_prefix("CN:").is_some_and(|uid| {
-        !uid.is_empty() && uid.len() <= 32 && uid.bytes().all(|c| c.is_ascii_digit())
-    })
+pub(super) const VALID_REGIONS: [&str; 5] = ["CN", "EU", "ASIA", "NA", "TW"];
+
+pub(super) fn parse_account_key(key: &str) -> Option<(&str, &str)> {
+    let (region, uid) = key.split_once(':')?;
+    if !VALID_REGIONS.contains(&region) {
+        return None;
+    }
+    if uid.is_empty() || uid.len() > 32 || !uid.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((region, uid))
 }
 
-fn account_path(key: &str) -> Result<PathBuf, String> {
-    if !valid_account_key(key) {
-        return Err("账号 UID 无效。".into());
-    }
-    Ok(get_app_data_dir()?
-        .join("config/accounts/CN")
-        .join(format!("{}.json", &key[3..])))
+pub(super) fn valid_account_key(key: &str) -> bool {
+    parse_account_key(key).is_some()
+}
+
+pub(super) fn account_path_in(app_data_dir: &Path, key: &str) -> Result<PathBuf, String> {
+    let (region, uid) = parse_account_key(key).ok_or_else(|| "账号 UID 无效。".to_string())?;
+    Ok(app_data_dir
+        .join("config/accounts")
+        .join(region)
+        .join(format!("{uid}.json")))
+}
+
+pub(super) fn account_path(key: &str) -> Result<PathBuf, String> {
+    account_path_in(&get_app_data_dir()?, key)
 }
 
 pub(super) fn read_json(path: &Path) -> Result<Option<Value>, String> {
@@ -109,17 +123,18 @@ pub(super) fn read_json(path: &Path) -> Result<Option<Value>, String> {
         .map_err(|_| format!("账号 JSON 格式无效：{}", path.display()))
 }
 
-pub(super) fn read_role(key: &str) -> Result<Value, String> {
-    let path = account_path(key)?;
+fn read_role_in(app_data_dir: &Path, key: &str) -> Result<Value, String> {
+    let (region, uid) = parse_account_key(key).ok_or_else(|| "账号 UID 无效。".to_string())?;
+    let path = account_path_in(app_data_dir, key)?;
     let value = read_json(&path)?.unwrap_or_else(|| {
         json!({
-            "schema_version": 3, "scope": "game_account", "region": "CN", "uid": &key[3..],
+            "schema_version": 3, "scope": "game_account", "region": region, "uid": uid,
             "tasks": {}, "blessing": {}, "observations": {},
         })
     });
     if value["schema_version"] != 3
-        || value["uid"] != key[3..]
-        || value["region"] != "CN"
+        || value["uid"] != uid
+        || value["region"] != region
         || !value["tasks"].is_object()
         || !value["blessing"].is_object()
         || !value["observations"].is_object()
@@ -130,11 +145,19 @@ pub(super) fn read_role(key: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-pub(super) fn update_role(
+pub(super) fn read_role(key: &str) -> Result<Value, String> {
+    read_role_in(&get_app_data_dir()?, key)
+}
+
+fn update_role_in(
+    app_data_dir: &Path,
     key: &str,
     change: impl FnOnce(&mut Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    let directory = get_app_data_dir()?.join("config/accounts");
+    if !valid_account_key(key) {
+        return Err("账号 UID 无效。".into());
+    }
+    let directory = app_data_dir.join("config/accounts");
     std::fs::create_dir_all(&directory).map_err(|_| "无法创建账号数据目录。")?;
     // Same OS lock file as Python; it covers Python's first-byte lock too.
     let lock = std::fs::OpenOptions::new()
@@ -145,14 +168,14 @@ pub(super) fn update_role(
         .open(directory.join("store.lock"))
         .map_err(|_| "无法打开账号数据锁。")?;
     lock.lock().map_err(|_| "无法锁定账号数据。")?;
-    let mut journal = read_role(key)?;
+    let mut journal = read_role_in(app_data_dir, key)?;
     change(&mut journal)?;
     journal["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
     let raw = serde_json::to_vec_pretty(&journal).map_err(|_| "账号数据编码失败。")?;
     if raw.len() > 64 * 1024 * 1024 {
         return Err("账号状态 JSON 超过 64 MiB。".into());
     }
-    let path = account_path(key)?;
+    let path = account_path_in(app_data_dir, key)?;
     write_atomic(&path, &raw).map_err(|_| "无法保存账号数据。")?;
     let index_path = directory.join("index.json");
     let mut index = read_json(&index_path)?.unwrap_or_else(|| json!({"schema_version": 1}));
@@ -171,26 +194,40 @@ pub(super) fn update_role(
     Ok(())
 }
 
-pub(super) fn account_keys() -> Result<Vec<String>, String> {
-    let directory = get_app_data_dir()?.join("config/accounts/CN");
+pub(super) fn update_role(
+    key: &str,
+    change: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> Result<(), String> {
+    update_role_in(&get_app_data_dir()?, key, change)
+}
+
+fn account_keys_in(app_data_dir: &Path) -> Result<Vec<String>, String> {
+    let accounts_root = app_data_dir.join("config/accounts");
     let mut keys = Vec::new();
-    if !directory.exists() {
-        return Ok(keys);
-    }
-    for entry in std::fs::read_dir(directory).map_err(|_| "无法读取账号目录。")? {
-        let path = entry.map_err(|_| "无法读取账号文件。")?.path();
-        if path.extension().and_then(|v| v.to_str()) != Some("json") {
+    for region in VALID_REGIONS {
+        let directory = accounts_root.join(region);
+        if !directory.exists() {
             continue;
         }
-        if let Some(uid) = path.file_stem().and_then(|v| v.to_str()) {
-            let key = format!("CN:{uid}");
-            if valid_account_key(&key) {
-                keys.push(key);
+        for entry in std::fs::read_dir(directory).map_err(|_| "无法读取账号目录。")? {
+            let path = entry.map_err(|_| "无法读取账号文件。")?.path();
+            if path.extension().and_then(|v| v.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(uid) = path.file_stem().and_then(|v| v.to_str()) {
+                let key = format!("{region}:{uid}");
+                if valid_account_key(&key) {
+                    keys.push(key);
+                }
             }
         }
     }
     keys.sort();
     Ok(keys)
+}
+
+pub(super) fn account_keys() -> Result<Vec<String>, String> {
+    account_keys_in(&get_app_data_dir()?)
 }
 
 fn build_signature(
@@ -377,7 +414,9 @@ fn read_account_state_cached(
         .cloned()
         .unwrap_or(Value::Null);
     let value = json!({
-        "account_key": key, "uid": account.as_ref().and_then(|v| v["uid"].as_str()),
+        "account_key": key,
+        "region": account.as_ref().and_then(|v| v["region"].as_str()),
+        "uid": account.as_ref().and_then(|v| v["uid"].as_str()),
         "updated_at": updated_at,
         "plan_revision": plan_rev,
         "tasks": tasks, "observations": observations, "blessing": summary, "wardrobe": wardrobe,
@@ -440,4 +479,137 @@ pub async fn get_account_state_if_changed(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "maanikki-account-state-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parse_account_key_accepts_known_regions_and_rejects_invalid() {
+        for region in VALID_REGIONS {
+            let key = format!("{region}:400123456");
+            assert_eq!(parse_account_key(&key), Some((region, "400123456")));
+            assert!(valid_account_key(&key));
+        }
+        for bad in [
+            "",
+            "CN:",
+            "cn:123456",
+            "GLOBAL:123456",
+            "JP:123456",
+            "CN:123abc",
+            "CN:../123",
+            "CN:123:456",
+            "ASIA:123456789012345678901234567890123",
+        ] {
+            assert_eq!(parse_account_key(bad), None, "expected None for {bad:?}");
+            assert!(!valid_account_key(bad));
+        }
+    }
+
+    #[test]
+    fn account_path_and_role_support_multiple_regions_and_reject_region_mismatch() {
+        let root = unique_temp_dir("regions");
+        let cn_path = account_path_in(&root, "CN:100001").unwrap();
+        let asia_path = account_path_in(&root, "ASIA:400002").unwrap();
+        assert_eq!(cn_path, root.join("config/accounts/CN/100001.json"));
+        assert_eq!(asia_path, root.join("config/accounts/ASIA/400002.json"));
+
+        let blank_asia = read_role_in(&root, "ASIA:400002").unwrap();
+        assert_eq!(blank_asia["region"], "ASIA");
+        assert_eq!(blank_asia["uid"], "400002");
+
+        std::fs::create_dir_all(asia_path.parent().unwrap()).unwrap();
+        std::fs::write(&asia_path, serde_json::to_vec(&blank_asia).unwrap()).unwrap();
+        let loaded = read_role_in(&root, "ASIA:400002").unwrap();
+        assert_eq!(loaded["region"], "ASIA");
+
+        // Mismatched region inside file must be rejected.
+        let mut wrong = blank_asia.clone();
+        wrong["region"] = json!("CN");
+        std::fs::write(&asia_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(read_role_in(&root, "ASIA:400002").is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn account_keys_in_enumerates_all_regions_sorted() {
+        let root = unique_temp_dir("keys");
+        for (rel, content) in [
+            ("config/accounts/CN/100001.json", "{}"),
+            ("config/accounts/ASIA/400002.json", "{}"),
+            ("config/accounts/EU/200003.json", "{}"),
+            ("config/accounts/NA/600004.json", "{}"),
+            ("config/accounts/TW/800005.json", "{}"),
+            ("config/accounts/ASIA/not_a_uid.json", "{}"),
+            ("config/accounts/CN/100001.txt", "{}"),
+            ("config/accounts/UNKNOWN/999999.json", "{}"),
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+        }
+        let keys = account_keys_in(&root).unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                "ASIA:400002",
+                "CN:100001",
+                "EU:200003",
+                "NA:600004",
+                "TW:800005"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_role_in_creates_region_dir_and_preserves_existing_active_account() {
+        let root = unique_temp_dir("update");
+        assert!(update_role_in(&root, "BAD:123", |_| Ok(())).is_err());
+        assert!(!root.join("config/accounts/store.lock").exists());
+
+        update_role_in(&root, "ASIA:400002", |role| {
+            role["observations"]["marker"] = json!("ok");
+            Ok(())
+        })
+        .unwrap();
+        let saved = read_role_in(&root, "ASIA:400002").unwrap();
+        assert_eq!(saved["region"], "ASIA");
+        assert_eq!(saved["observations"]["marker"], "ok");
+
+        let index = read_json(&root.join("config/accounts/index.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(index["active_game_account"], "ASIA:400002");
+
+        // Updating another region must not overwrite an already-valid active_game_account.
+        update_role_in(&root, "NA:600004", |role| {
+            role["observations"]["marker"] = json!("na");
+            Ok(())
+        })
+        .unwrap();
+        let index_after = read_json(&root.join("config/accounts/index.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(index_after["active_game_account"], "ASIA:400002");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

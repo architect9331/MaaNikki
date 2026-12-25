@@ -205,12 +205,15 @@ fn collect_evidence_from_json_file(path: &Path, out: &mut Vec<String>) {
 }
 
 fn collect_account_evidence_dirs(data_dir: &Path, out: &mut Vec<String>) {
-    let cn_dir = data_dir.join("config/accounts/CN");
-    if let Ok(entries) = std::fs::read_dir(&cn_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                collect_evidence_from_json_file(&path, out);
+    let accounts_root = data_dir.join("config/accounts");
+    for region in super::account_state::VALID_REGIONS {
+        let region_dir = accounts_root.join(region);
+        if let Ok(entries) = std::fs::read_dir(&region_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    collect_evidence_from_json_file(&path, out);
+                }
             }
         }
     }

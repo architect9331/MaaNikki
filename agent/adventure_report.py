@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from account_state import game_day, read_json
+from account_state import game_day, parse_account_key, read_json, resolve_uid_region
 from data_paths import data_path
 from file_io import write_json
 from client_config import config_dir
@@ -38,7 +38,7 @@ def _valid_uid(uid: object) -> str | None:
 
 
 def resolve_report_owner(root: Path, rt=None, uid: str | None = None) -> tuple[str, str | None]:
-    """Resolve the active CN UID for report isolation without triggering game captures."""
+    """Resolve the active account key and UID for report isolation without triggering game captures."""
     resolved = _valid_uid(uid)
     if resolved is None and rt is not None:
         resolved = _valid_uid(getattr(rt, "_account_uid", None))
@@ -51,23 +51,27 @@ def resolve_report_owner(root: Path, rt=None, uid: str | None = None) -> tuple[s
                 resolved = _valid_uid(getattr(session, "account_uid", None))
         except Exception:
             pass
-    if resolved is None:
-        try:
-            index = read_json(config_dir(root) / "accounts/index.json")
-            active = index.get("active_game_account") if isinstance(index, dict) else None
-            if isinstance(active, str) and active.startswith("CN:"):
-                resolved = _valid_uid(active[3:])
-        except Exception:
-            pass
     if resolved is not None:
-        return f"CN:{resolved}", resolved
+        region = resolve_uid_region(root, resolved)
+        return f"{region}:{resolved}", resolved
+    try:
+        index = read_json(config_dir(root) / "accounts/index.json")
+        active = index.get("active_game_account") if isinstance(index, dict) else None
+        parsed = parse_account_key(active)
+        if parsed is not None:
+            region, active_uid = parsed
+            return f"{region}:{active_uid}", active_uid
+    except Exception:
+        pass
     return "default", None
 
 
 def report_path(root: Path, account_key: str) -> Path:
     base = config_dir(root) / "adventure_reports"
-    if account_key.startswith("CN:"):
-        return base / "CN" / f"{account_key[3:]}.json"
+    parsed = parse_account_key(account_key)
+    if parsed is not None:
+        region, uid = parsed
+        return base / region / f"{uid}.json"
     return base / "default.json"
 
 
@@ -100,10 +104,12 @@ def _report_lock(root: Path):
 
 
 def _blank_report(account_key: str, uid: str | None) -> dict:
+    parsed = parse_account_key(account_key)
     return {
         "schema_version": 1,
         "scope": "adventure_report",
         "account_key": account_key,
+        "region": parsed[0] if parsed is not None else None,
         "uid": uid,
         "updated_at": None,
         "days": {},

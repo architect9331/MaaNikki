@@ -4,30 +4,33 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::account_state::{account_keys, read_json, valid_account_key};
+use super::account_state::{
+    account_keys, parse_account_key, read_json, valid_account_key, VALID_REGIONS,
+};
 use super::utils::get_app_data_dir;
 
 fn report_file_path(root: &Path, key: &str) -> Result<PathBuf, String> {
     if key == "default" {
         return Ok(root.join("config/adventure_reports/default.json"));
     }
-    if valid_account_key(key) {
+    if let Some((region, uid)) = parse_account_key(key) {
         return Ok(root
-            .join("config/adventure_reports/CN")
-            .join(format!("{}.json", &key[3..])));
+            .join("config/adventure_reports")
+            .join(region)
+            .join(format!("{uid}.json")));
     }
     Err("无效的冒险日报账号标识。".into())
 }
 
 fn empty_report(key: &str) -> Value {
-    let uid = key
-        .strip_prefix("CN:")
-        .map(Value::from)
-        .unwrap_or(Value::Null);
+    let (region, uid) = parse_account_key(key)
+        .map(|(r, u)| (Value::from(r), Value::from(u)))
+        .unwrap_or((Value::Null, Value::Null));
     json!({
         "schema_version": 1,
         "scope": "adventure_report",
         "account_key": key,
+        "region": region,
         "uid": uid,
         "updated_at": Value::Null,
         "days": {},
@@ -53,33 +56,49 @@ fn active_account_key(root: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-fn collect_report_keys(root: &Path) -> Vec<String> {
+fn collect_report_keys_with_accounts(root: &Path, existing_accounts: &[String]) -> Vec<String> {
     let mut keys = BTreeSet::new();
-    let cn_dir = root.join("config/adventure_reports/CN");
-    if let Ok(entries) = std::fs::read_dir(cn_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|v| v.to_str()) != Some("json") {
-                continue;
-            }
-            if let Some(uid) = path.file_stem().and_then(|v| v.to_str()) {
-                let key = format!("CN:{uid}");
-                if valid_account_key(&key) {
-                    keys.insert(key);
+    let reports_root = root.join("config/adventure_reports");
+    for region in VALID_REGIONS {
+        let dir = reports_root.join(region);
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|v| v.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Some(uid) = path.file_stem().and_then(|v| v.to_str()) {
+                    let key = format!("{region}:{uid}");
+                    if valid_account_key(&key) {
+                        keys.insert(key);
+                    }
                 }
             }
         }
     }
-    if let Ok(existing_accounts) = account_keys() {
-        for key in existing_accounts {
-            keys.insert(key);
+    for key in existing_accounts {
+        if valid_account_key(key) {
+            keys.insert(key.clone());
         }
     }
     let mut list: Vec<String> = keys.into_iter().collect();
-    if root.join("config/adventure_reports/default.json").is_file() {
+    if reports_root.join("default.json").is_file() {
         list.push("default".to_string());
     }
     list
+}
+
+fn collect_report_keys(root: &Path) -> Vec<String> {
+    let existing_accounts = account_keys().unwrap_or_default();
+    collect_report_keys_with_accounts(root, &existing_accounts)
+}
+
+fn account_label(key: &str) -> String {
+    match parse_account_key(key) {
+        Some(("CN", uid)) => format!("UID {uid}"),
+        Some((region, uid)) => format!("[{region}] UID {uid}"),
+        None => "未绑定 UID 记录".to_string(),
+    }
 }
 
 fn build_adventure_report_response(account_key: Option<String>) -> Result<Value, String> {
@@ -111,13 +130,12 @@ fn build_adventure_report_response(account_key: Option<String>) -> Result<Value,
             .as_object()
             .map(|days| days.len())
             .unwrap_or(0);
-        let label = key
-            .strip_prefix("CN:")
-            .map(|uid| format!("UID {uid}"))
-            .unwrap_or_else(|| "未绑定 UID 记录".to_string());
+        let parsed = parse_account_key(key);
+        let label = account_label(key);
         accounts.push(json!({
             "key": key,
-            "uid": key.strip_prefix("CN:"),
+            "region": parsed.map(|(r, _)| r),
+            "uid": parsed.map(|(_, u)| u),
             "label": label,
             "days_count": days_count,
             "updated_at": report["updated_at"],
@@ -140,4 +158,67 @@ pub async fn get_adventure_report(account_key: Option<String>) -> Result<Value, 
     tauri::async_runtime::spawn_blocking(move || build_adventure_report_response(account_key))
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "maanikki-adventure-report-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn report_paths_and_labels_support_all_regions() {
+        let root = unique_temp_dir("paths");
+        assert_eq!(
+            report_file_path(&root, "CN:10001").unwrap(),
+            root.join("config/adventure_reports/CN/10001.json")
+        );
+        assert_eq!(
+            report_file_path(&root, "ASIA:40002").unwrap(),
+            root.join("config/adventure_reports/ASIA/40002.json")
+        );
+        assert_eq!(
+            report_file_path(&root, "default").unwrap(),
+            root.join("config/adventure_reports/default.json")
+        );
+        assert!(report_file_path(&root, "BAD:123").is_err());
+
+        assert_eq!(account_label("CN:10001"), "UID 10001");
+        assert_eq!(account_label("ASIA:40002"), "[ASIA] UID 40002");
+        assert_eq!(account_label("default"), "未绑定 UID 记录");
+
+        let empty = empty_report("EU:20003");
+        assert_eq!(empty["region"], "EU");
+        assert_eq!(empty["uid"], "20003");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_report_keys_merges_regions_and_default() {
+        let root = unique_temp_dir("collect");
+        for rel in [
+            "config/adventure_reports/CN/10001.json",
+            "config/adventure_reports/NA/60004.json",
+            "config/adventure_reports/default.json",
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "{}").unwrap();
+        }
+        let keys = collect_report_keys_with_accounts(&root, &["ASIA:40002".to_string()]);
+        assert_eq!(keys, vec!["ASIA:40002", "CN:10001", "NA:60004", "default"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
