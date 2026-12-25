@@ -106,7 +106,7 @@ export function ExplorationPage({ onClose }: { onClose: () => void }) {
                     ? '美鸭梨登录已过期，重新登录后地图标记才能同步最新进度'
                     : mapMarkerEnabled
                       ? '已开启地图标记，登录美鸭梨账号后即可在游戏中显示标点'
-                      : '开启地图标记前需要先登录美鸭梨国服账号'}
+                      : '开启地图标记前需要先登录美鸭梨账号'}
                 </span>
               </span>
               <button

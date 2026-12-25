@@ -1,6 +1,6 @@
 //! Read-only PearPal open-world resource estimator (chests, whimstars, dewdrops).
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
@@ -8,10 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::Emitter;
 
+use super::pearpal::PearpalServer;
 use super::utils::{get_app_data_dir, write_atomic};
 
-const API: &str = "https://myl-api.nuanpaper.com";
-const CLIENT_ID: u64 = 1106;
 const PAYLOAD_LIMIT: usize = 32 * 1024 * 1024;
 const CACHE_TTL_SECS: u64 = 24 * 3600;
 const CACHE_SCHEMA: u32 = 1;
@@ -246,11 +245,20 @@ fn parse_id_set(val: &Value) -> HashSet<String> {
     set
 }
 
-fn cache_file_path() -> Result<PathBuf, String> {
-    Ok(get_app_data_dir()?.join("cache/map-mask/resource_estimator_v1.json"))
+fn cache_file_path_in(app_data_dir: &Path, server: PearpalServer) -> PathBuf {
+    // Keep CN on the legacy filename so existing users reuse their cached public point index.
+    let filename = match server {
+        PearpalServer::Cn => "resource_estimator_v1.json",
+        PearpalServer::Global => "resource_estimator_v1_global.json",
+    };
+    app_data_dir.join("cache/map-mask").join(filename)
 }
 
-fn is_cache_fresh(path: &PathBuf) -> bool {
+fn cache_file_path(server: PearpalServer) -> Result<PathBuf, String> {
+    Ok(cache_file_path_in(&get_app_data_dir()?, server))
+}
+
+fn is_cache_fresh(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -263,9 +271,14 @@ fn is_cache_fresh(path: &PathBuf) -> bool {
         .unwrap_or(false)
 }
 
-async fn post_map_api(client: &reqwest::Client, path: &str, body: Value) -> Result<Value, String> {
+async fn post_map_api(
+    client: &reqwest::Client,
+    server: PearpalServer,
+    path: &str,
+    body: Value,
+) -> Result<Value, String> {
     let resp = client
-        .post(format!("{API}/v1/strategy/map/{path}"))
+        .post(format!("{}/v1/strategy/map/{path}", server.api_base()))
         .header("User-Agent", "MaaNikki-Map/1.0")
         .json(&body)
         .send()
@@ -285,9 +298,10 @@ async fn post_map_api(client: &reqwest::Client, path: &str, body: Value) -> Resu
 
 async fn load_or_refresh_public_cache(
     client: &reqwest::Client,
+    server: PearpalServer,
     force_refresh: bool,
 ) -> Result<PublicResourceCache, String> {
-    let path = cache_file_path()?;
+    let path = cache_file_path(server)?;
     if !force_refresh && is_cache_fresh(&path) {
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(parsed) = serde_json::from_str::<PublicResourceCache>(&raw) {
@@ -298,12 +312,14 @@ async fn load_or_refresh_public_cache(
         }
     }
 
+    let client_id = server.client_id();
     let mut points_by_id: BTreeMap<String, CachedPoint> = BTreeMap::new();
     for (world_id, _) in WORLDS {
         let res = post_map_api(
             client,
+            server,
             "spawner/list",
-            json!({ "client_id": CLIENT_ID, "world_id": world_id, "catalog_type_id": [] }),
+            json!({ "client_id": client_id, "world_id": world_id, "catalog_type_id": [] }),
         )
         .await?;
         let Some(list) = res["list"].as_array() else {
@@ -335,8 +351,9 @@ async fn load_or_refresh_public_cache(
 
     let stages_res = post_map_api(
         client,
+        server,
         "stage/spawner/list",
-        json!({ "client_id": CLIENT_ID }),
+        json!({ "client_id": client_id }),
     )
     .await?;
     if let Some(stages) = stages_res["stages"].as_object() {
@@ -623,8 +640,9 @@ pub async fn get_map_resources_impl(
         .map_err(|_| "无法初始化网络客户端。".to_string())?;
 
     let mut user_res = Value::Null;
+    let mut active_creds = None;
     for attempt in 0..2 {
-        let credentials = match super::pearpal::credentials() {
+        let creds = match super::pearpal::credentials_v2() {
             Ok(creds) => creds,
             Err(msg) => {
                 return Ok(json!({
@@ -634,21 +652,15 @@ pub async fn get_map_resources_impl(
                 }));
             }
         };
-        let (Some(token), Some(openid)) = (
-            credentials["token"].as_str(),
-            credentials["openid"].as_str(),
-        ) else {
-            return Ok(json!({
-                "authenticated": false,
-                "has_login": false,
-                "error": "美鸭梨登录信息无效，请重新登录。",
-            }));
-        };
 
         user_res = client
-            .post(format!("{API}/v1/strategy/map/user/info"))
+            .post(format!("{}/v1/strategy/map/user/info", creds.server.api_base()))
             .header("User-Agent", "MaaNikki-Map/1.0")
-            .json(&json!({ "client_id": CLIENT_ID, "token": token, "openid": openid }))
+            .json(&json!({
+                "client_id": creds.server.client_id(),
+                "token": creds.token,
+                "openid": creds.openid
+            }))
             .send()
             .await
             .map_err(|_| "美鸭梨连接失败，请稍后重试。".to_string())?
@@ -659,6 +671,7 @@ pub async fn get_map_resources_impl(
             .map_err(|_| "美鸭梨用户数据格式无效。".to_string())?;
 
         if user_res["code"] == 0 && user_res["data"]["star"].is_array() {
+            active_creds = Some(creds);
             break;
         }
         if super::pearpal::is_auth_failure(&user_res) {
@@ -669,11 +682,14 @@ pub async fn get_map_resources_impl(
                     }
                 }
             }
-            super::pearpal::merge_status(json!({
-                "authenticated": false,
-                "error": "美鸭梨登录已过期，请重新登录。",
-                "updated_at": Utc::now().timestamp(),
-            }));
+            super::pearpal::merge_status_if_current(
+                creds.generation,
+                json!({
+                    "authenticated": false,
+                    "error": "美鸭梨登录已过期，请重新登录。",
+                    "updated_at": Utc::now().timestamp(),
+                }),
+            );
             return Ok(json!({
                 "authenticated": false,
                 "has_login": true,
@@ -683,6 +699,9 @@ pub async fn get_map_resources_impl(
         return Err("美鸭梨接口暂不可用，请稍后重试。".to_string());
     }
 
+    let Some(creds) = active_creds else {
+        return Err("美鸭梨接口暂不可用，请稍后重试。".to_string());
+    };
     let user_data = &user_res["data"];
     let star_set = parse_id_set(&user_data["star"]);
     let dew_set = parse_id_set(&user_data["dewdrop"]);
@@ -693,16 +712,19 @@ pub async fn get_map_resources_impl(
     };
     let box_set = parse_id_set(box_val);
 
-    super::pearpal::merge_status(json!({
-        "authenticated": true,
-        "error": "",
-        "star_collected": star_set.len(),
-        "dewdrop_collected": dew_set.len(),
-        "box_collected": box_set.len(),
-        "updated_at": Utc::now().timestamp(),
-    }));
+    super::pearpal::merge_status_if_current(
+        creds.generation,
+        json!({
+            "authenticated": true,
+            "error": "",
+            "star_collected": star_set.len(),
+            "dewdrop_collected": dew_set.len(),
+            "box_collected": box_set.len(),
+            "updated_at": Utc::now().timestamp(),
+        }),
+    );
 
-    let cache = load_or_refresh_public_cache(&client, force_refresh).await?;
+    let cache = load_or_refresh_public_cache(&client, creds.server, force_refresh).await?;
     let mut group_buckets: HashMap<String, BucketCounts> = HashMap::new();
     let mut sub_buckets: HashMap<(String, String), BucketCounts> = HashMap::new();
 
@@ -819,6 +841,7 @@ pub async fn get_map_resources_impl(
     Ok(json!({
         "authenticated": true,
         "has_login": true,
+        "server": creds.server.as_str(),
         "cache_fetched_at": cache.fetched_at,
         "synced_at": Utc::now().to_rfc3339(),
         "totals": {
@@ -867,4 +890,22 @@ pub async fn pearpal_map_resources(
         let _ = app.emit_to("main", "pearpal-login-changed", false);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_file_paths_isolate_global_and_preserve_legacy_cn() {
+        let root = Path::new("app-data");
+        assert_eq!(
+            cache_file_path_in(root, PearpalServer::Cn),
+            root.join("cache/map-mask/resource_estimator_v1.json")
+        );
+        assert_eq!(
+            cache_file_path_in(root, PearpalServer::Global),
+            root.join("cache/map-mask/resource_estimator_v1_global.json")
+        );
+    }
 }

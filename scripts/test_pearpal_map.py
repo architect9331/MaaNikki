@@ -68,6 +68,74 @@ class PearPalMapTests(unittest.TestCase):
             self.assertCountEqual([(p.map_id, p.kind, p.x, p.y) for p in points],
                                   [("miraland", "star", 18400, 5600), ("miraland", "box_low", 10, 20)])
 
+    def test_global_public_uses_infold_endpoints_and_handles_empty_cicia(self):
+        seen_urls = []
+
+        def request(url, payload=None):
+            seen_urls.append(url)
+            if url == pearpal.SERVERS["global"]["page"]:
+                return b'<script src="//assets.infoldgames.com/nikkiweb/js/custom.abc.js"></script>'
+            if payload is None:
+                return b'nikki5CN:{clientid:"1106"},nikki5Other:{clientid:"1116"}'
+            self.assertEqual(payload["client_id"], 1116)
+            self.assertTrue(url.startswith("https://pearpal-api.infoldgames.com/"))
+            if url.endswith("stage/spawner/list"):
+                return b'{"stages":{}}'
+            if payload["world_id"] == "1":
+                return b'{"list":[{"id":1290,"catalog":11,"x":9000,"y":18000}]}'
+            return b'{"list":[]}'
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pearpal, "request", request):
+            client = pearpal.PearPal.__new__(pearpal.PearPal)
+            client.server = "global"
+            client.cache = Path(tmp) / "public_global.json"
+            client.stop = threading.Event()
+            points = client._public()
+            self.assertEqual(client.client_id, 1116)
+            self.assertEqual([(p.map_id, p.kind, p.x, p.y) for p in points],
+                             [("miraland", "star", 100.0, 200.0)])
+            self.assertIn("https://assets.infoldgames.com/nikkiweb/js/custom.abc.js", seen_urls)
+
+    def test_parse_credentials_defaults_legacy_cn_and_supports_global(self):
+        legacy = pearpal.parse_credentials_json({"token": "tok_cn", "openid": "1001"})
+        self.assertEqual(legacy, {"server": "cn", "token": "tok_cn", "openid": "1001"})
+
+        global_creds = pearpal.parse_credentials_json(
+            {"server": "global", "token": "tok_gl", "openid": "4002"}
+        )
+        self.assertEqual(global_creds["server"], "global")
+
+        with self.assertRaises(pearpal.AuthError):
+            pearpal.parse_credentials_json({"server": "jp", "token": "tok", "openid": "1"})
+
+    def test_select_server_switches_cache_and_clears_tutorials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = pearpal.PearPal.__new__(pearpal.PearPal)
+            client.lock = threading.Lock()
+            client.cache_root = Path(tmp)
+            client.server = "cn"
+            client.api = pearpal.SERVERS["cn"]["api"]
+            client.client_id = 1106
+            client.cache = Path(tmp) / "public.json"
+            client.tutorials = {"1": object()}
+            client.tutorial_queue = [object()]
+
+            self.assertFalse(client._select_server("cn"))
+            self.assertEqual(len(client.tutorials), 1)
+
+            self.assertTrue(client._select_server("global"))
+            self.assertEqual(client.server, "global")
+            self.assertEqual(client.api, "https://pearpal-api.infoldgames.com")
+            self.assertEqual(client.client_id, 1116)
+            self.assertEqual(client.cache, Path(tmp) / "public_global.json")
+            self.assertEqual(client.tutorials, {})
+            self.assertEqual(client.tutorial_queue, [])
+
+    def test_image_hosts_allow_infold_and_reject_untrusted(self):
+        self.assertIn("assets.infoldgames.com", pearpal.IMAGE_HOSTS)
+        self.assertIn("webstatic.infoldgames.com", pearpal.IMAGE_HOSTS)
+        self.assertNotIn("evil.example.com", pearpal.IMAGE_HOSTS)
+
 
 if __name__ == "__main__":
     unittest.main()

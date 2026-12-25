@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use tauri::{Emitter, WebviewWindow};
 
 static ACCOUNT_STATE_REV: AtomicU64 = AtomicU64::new(1);
 static ACCOUNT_STATE_CACHE: OnceLock<Mutex<Option<CachedAccountState>>> = OnceLock::new();
@@ -458,6 +459,140 @@ pub async fn get_account_state_if_changed(
     .map_err(|error| error.to_string())?
 }
 
+fn merge_object_missing(target: &mut Value, source: &Value, skip_keys: &[&str]) {
+    let Some(src_obj) = source.as_object() else {
+        return;
+    };
+    if !target.is_object() {
+        *target = json!({});
+    }
+    let Some(dst_obj) = target.as_object_mut() else {
+        return;
+    };
+    for (key, value) in src_obj {
+        if skip_keys.contains(&key.as_str()) || value.is_null() {
+            continue;
+        }
+        if dst_obj.get(key).is_none_or(Value::is_null) {
+            dst_obj.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn migrate_cn_account_to_region_in(
+    app_data_dir: &Path,
+    uid: &str,
+    target_region: &str,
+) -> Result<Value, String> {
+    if !matches!(target_region, "EU" | "ASIA" | "NA" | "TW") {
+        return Err("仅支持迁移至国际服大区（EU / ASIA / NA / TW）。".into());
+    }
+    let target_key = format!("{target_region}:{uid}");
+    if !valid_account_key(&target_key) {
+        return Err("账号 UID 无效。".into());
+    }
+    let cn_key = format!("CN:{uid}");
+    let cn_path = account_path_in(app_data_dir, &cn_key)?;
+    let target_path = account_path_in(app_data_dir, &target_key)?;
+
+    let directory = app_data_dir.join("config/accounts");
+    std::fs::create_dir_all(&directory).map_err(|_| "无法创建账号数据目录。")?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("store.lock"))
+        .map_err(|_| "无法打开账号数据锁。")?;
+    lock.lock().map_err(|_| "无法锁定账号数据。")?;
+
+    if !cn_path.is_file() {
+        return Err("未找到可迁移的本地 CN 历史存档。".into());
+    }
+    let cn_role = read_role_in(app_data_dir, &cn_key)?;
+    let mut target_role = read_role_in(app_data_dir, &target_key)?;
+
+    merge_object_missing(&mut target_role["tasks"], &cn_role["tasks"], &[]);
+    merge_object_missing(&mut target_role["blessing"], &cn_role["blessing"], &[]);
+    // Never copy CN Pear-Pal notebook data into a Global role archive.
+    merge_object_missing(
+        &mut target_role["observations"],
+        &cn_role["observations"],
+        &["pearpal_notebook"],
+    );
+    for section in ["wardrobe", "infinite_heart", "materials"] {
+        if let Some(src_val) = cn_role.get(section) {
+            if !src_val.is_null() && target_role.get(section).is_none_or(Value::is_null) {
+                target_role[section] = src_val.clone();
+            }
+        }
+    }
+
+    let now = chrono::Utc::now().to_rfc3339();
+    if !target_role["migration"].is_object() {
+        target_role["migration"] = json!({});
+    }
+    target_role["migration"]["claimed_from_cn"] = json!({
+        "from": cn_key,
+        "at": now,
+    });
+    target_role["updated_at"] = json!(now);
+
+    let raw = serde_json::to_vec_pretty(&target_role).map_err(|_| "账号数据编码失败。")?;
+    if raw.len() > 64 * 1024 * 1024 {
+        return Err("账号状态 JSON 超过 64 MiB。".into());
+    }
+    write_atomic(&target_path, &raw).map_err(|_| "无法保存目标大区账号数据。")?;
+
+    // Archive the legacy CN file as a backup only when it has no CN resonance history;
+    // otherwise keep it intact so CN resonance records remain readable.
+    let kept_cn_file = cn_role.get("resonance").is_some_and(Value::is_object);
+    if !kept_cn_file {
+        let backup_path = cn_path.with_extension(format!("migrated-to-{target_region}.bak"));
+        if backup_path.exists() {
+            let _ = std::fs::remove_file(&backup_path);
+        }
+        let _ = std::fs::rename(&cn_path, &backup_path);
+    }
+
+    let index_path = directory.join("index.json");
+    let mut index = read_json(&index_path)?.unwrap_or_else(|| json!({"schema_version": 1}));
+    index["active_game_account"] = json!(target_key);
+    if index["legacy_game_account"].as_str() == Some(cn_key.as_str()) {
+        index["legacy_game_account"] = json!(target_key);
+    }
+    index["updated_at"] = json!(now);
+    let index_raw = serde_json::to_vec_pretty(&index).map_err(|_| "账号索引编码失败。")?;
+    write_atomic(&index_path, &index_raw).map_err(|_| "无法更新账号索引。")?;
+
+    bump_account_state_revision();
+    Ok(json!({
+        "account_key": target_key,
+        "region": target_region,
+        "uid": uid,
+        "kept_cn_file": kept_cn_file,
+    }))
+}
+
+#[tauri::command]
+pub async fn migrate_cn_account_to_region(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    uid: String,
+    target_region: String,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("请在主窗口执行账号迁移。".into());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        migrate_cn_account_to_region_in(&get_app_data_dir()?, uid.trim(), target_region.trim())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let _ = app.emit("account-state-changed", ());
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,5 +734,77 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(index_after["active_game_account"], "ASIA:400002");
+    }
+
+    #[test]
+    fn migrate_cn_account_merges_local_sections_and_protects_pearpal_and_resonance() {
+        let root = TestDir::new("migrate-cn");
+        update_role_in(root.path(), "CN:400555", |role| {
+            role["tasks"]["crown"] = json!({"period": "2026-12-16", "stars": 24});
+            role["blessing"]["inventory"] = json!({"catalog_version": 5});
+            role["wardrobe"] = json!({"inventory": {"scanned_count": 42}});
+            role["observations"]["eureka_rolls"] = json!({"total": 10});
+            role["observations"]["pearpal_notebook"] = json!({"uid": "400555", "region": "CN"});
+            Ok(())
+        })
+        .unwrap();
+        update_role_in(root.path(), "ASIA:400555", |role| {
+            role["observations"]["pearpal_notebook"] = json!({
+                "uid": "400555",
+                "region": "ASIA",
+                "five_star_colors": [{"name": "A", "slot": "头部", "color": "红"}]
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        let res = migrate_cn_account_to_region_in(root.path(), "400555", "ASIA").unwrap();
+        assert_eq!(res["account_key"], "ASIA:400555");
+        assert_eq!(res["kept_cn_file"], false);
+
+        // Old pure-local CN archive was archived to .bak so it no longer duplicates.
+        assert!(!account_path_in(root.path(), "CN:400555").unwrap().exists());
+        assert!(account_path_in(root.path(), "CN:400555")
+            .unwrap()
+            .with_extension("migrated-to-ASIA.bak")
+            .is_file());
+
+        let asia = read_role_in(root.path(), "ASIA:400555").unwrap();
+        assert_eq!(asia["tasks"]["crown"]["stars"], 24);
+        assert_eq!(asia["blessing"]["inventory"]["catalog_version"], 5);
+        assert_eq!(asia["wardrobe"]["inventory"]["scanned_count"], 42);
+        assert_eq!(asia["observations"]["eureka_rolls"]["total"], 10);
+        // Existing ASIA pearpal_notebook must be preserved, never overwritten by CN.
+        assert_eq!(asia["observations"]["pearpal_notebook"]["region"], "ASIA");
+        assert_eq!(asia["migration"]["claimed_from_cn"]["from"], "CN:400555");
+
+        let index = read_json(&root.path().join("config/accounts/index.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(index["active_game_account"], "ASIA:400555");
+
+        // Reject invalid target regions (including CN).
+        assert!(migrate_cn_account_to_region_in(root.path(), "400555", "CN").is_err());
+        assert!(migrate_cn_account_to_region_in(root.path(), "400555", "JP").is_err());
+    }
+
+    #[test]
+    fn migrate_cn_account_keeps_cn_file_when_cn_resonance_exists() {
+        let root = TestDir::new("migrate-cn-keep");
+        update_role_in(root.path(), "CN:400777", |role| {
+            role["tasks"]["crown"] = json!({"period": "2026-12-16", "stars": 18});
+            role["resonance"] = json!({"schema_version": 2, "account_key": "CN:400777", "uid": "400777", "region": "CN", "banners": {}});
+            Ok(())
+        })
+        .unwrap();
+
+        let res = migrate_cn_account_to_region_in(root.path(), "400777", "NA").unwrap();
+        assert_eq!(res["kept_cn_file"], true);
+        assert!(account_path_in(root.path(), "CN:400777").unwrap().is_file());
+
+        let na = read_role_in(root.path(), "NA:400777").unwrap();
+        assert_eq!(na["tasks"]["crown"]["stars"], 18);
+        // CN resonance history must never be copied into NA.
+        assert!(na.get("resonance").is_none());
     }
 }

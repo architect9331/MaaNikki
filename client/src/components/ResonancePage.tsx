@@ -47,6 +47,16 @@ function bannerKindLabel(kind: number | undefined) {
   if (kind === 5) return '星冕限定池';
   return '共鸣池';
 }
+function regionDisplayLabel(region: string | undefined) {
+  switch (region) {
+    case 'CN': return '国服';
+    case 'ASIA': return '亚服';
+    case 'EU': return '欧服';
+    case 'NA': return '美服';
+    case 'TW': return '港澳台';
+    default: return region || '国服';
+  }
+}
 const selectStyle = 'max-w-full rounded-lg border border-border bg-bg-secondary px-3 py-2 text-xs outline-none focus:border-accent';
 
 export function ResonancePage({ onClose }: { onClose: () => void }) {
@@ -214,7 +224,8 @@ export function ResonancePage({ onClose }: { onClose: () => void }) {
     setAction(true);
     try {
       const { save } = await import('@tauri-apps/plugin-dialog');
-      const path = await save({ defaultPath: 'MaaNikki-共鸣记录-CN-' + current.history.uid + '-' + new Date().toISOString().slice(0, 10) + '.json',
+      const regionTag = current.history.region || 'CN';
+      const path = await save({ defaultPath: 'MaaNikki-共鸣记录-' + regionTag + '-' + current.history.uid + '-' + new Date().toISOString().slice(0, 10) + '.json',
         filters: [{ name: 'JSON', extensions: ['json'] }] });
       if (!path) return;
       const content = await invoke<string>('resonance_export', { accountKey });
@@ -226,11 +237,18 @@ export function ResonancePage({ onClose }: { onClose: () => void }) {
   }
 
   const best = [...distribution].sort((a, b) => b.count - a.count)[0];
+  const hasMultipleRegions = new Set(status.accounts.map((item) => item.region || 'CN')).size > 1;
   return <FeaturePage icon={BookOpen} title="共鸣记录" onBack={onClose} actions={<>
       <PearpalStatusPill />
       <select value={accountKey} onChange={(event) => setSelected(event.target.value)} aria-label="记录账号" className={clsx(selectStyle, '!py-1.5')}>
         {!status.accounts.length && <option value="">尚无账号记录</option>}
-        {status.accounts.map((item) => <option key={item.key} value={item.key}>UID {item.uid}</option>)}
+        {status.accounts.map((item) => (
+          <option key={item.key} value={item.key}>
+            {hasMultipleRegions || (item.region && item.region !== 'CN')
+              ? `${regionDisplayLabel(item.region)} · UID ${item.uid}`
+              : `UID ${item.uid}`}
+          </option>
+        ))}
       </select>
       <button disabled={!current || action} onClick={() => void exportHistory()} title="导出 JSON" aria-label="导出 JSON" className="rounded-lg p-2 hover:bg-bg-hover disabled:opacity-40"><Download className="h-4 w-4" /></button>
     </>}>
@@ -702,6 +720,6 @@ export function ResonancePage({ onClose }: { onClose: () => void }) {
               {count > size && <div className="flex items-center gap-3 text-xs text-text-secondary"><span className="mr-auto">{count} {view === 'records' ? '条记录' : '套'} · {currentPage + 1}/{pages} 页</span><button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} className="rounded-lg border border-border px-2.5 py-1 hover:bg-bg-hover disabled:opacity-30">上一页</button><button disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)} className="rounded-lg border border-border px-2.5 py-1 hover:bg-bg-hover disabled:opacity-30">下一页</button></div>}
             </>}
         </section>
-        <p className="px-1 text-[11px] leading-5 text-text-muted">套装和抽数来自美鸭梨手账，逐条记录来自游戏内共鸣历史。卡池最后一件四星之后的抽数看不到，所以累计和“距上次五星”都是下限。本地存档：config/accounts/CN/{current?.history.uid || '<UID>'}.json · 目录更新：{status.catalog_updated_at || '—'}</p>
+        <p className="px-1 text-[11px] leading-5 text-text-muted">套装和抽数来自美鸭梨手账，逐条记录来自游戏内共鸣历史。卡池最后一件四星之后的抽数看不到，所以累计和“距上次五星”都是下限。本地存档：config/accounts/{current?.history.region || '<大区>'}/{current?.history.uid || '<UID>'}.json · 目录更新：{status.catalog_updated_at || '—'}</p>
   </FeaturePage>;
 }

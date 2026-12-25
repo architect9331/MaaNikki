@@ -262,6 +262,7 @@ pub fn run() {
             commands::resonance::resonance_export,
             commands::account_state::get_account_state,
             commands::account_state::get_account_state_if_changed,
+            commands::account_state::migrate_cn_account_to_region,
             commands::adventure_report::get_adventure_report,
             commands::task_stats::get_task_statistics,
             commands::user_routes::list_routes,

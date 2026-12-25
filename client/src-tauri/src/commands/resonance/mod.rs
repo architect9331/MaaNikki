@@ -1,7 +1,14 @@
-//! Read-only CN resonance history. Credentials remain inside the pearpal module.
+//! Read-only CN and Global resonance history. Credentials remain inside the pearpal module.
 //! API/catalog reference: dastrokes/gongeo.us-nikki-tracker (MIT).
+mod notebook;
+
+use super::pearpal::{GameRegion, PearpalServer};
 use chrono::{NaiveDateTime, Utc};
-use futures_util::StreamExt;
+use notebook::{
+    auth_error, failure, fetch_notebook, fetch_notebook_response, merge_notebook,
+    parse_notebook_pulls, require_success, response_json, save_pearpal_notebook_observations,
+    Notebook, SyncError,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -14,9 +21,17 @@ use tauri::{Emitter, Manager, WebviewWindow};
 use tokio::sync::watch;
 
 const INTERVAL: i64 = 30 * 60;
-const API: &str = "https://x6cn-clickhouse.nuanpaper.com/v1/tlog";
-const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 type Pull = (String, String);
+
+fn tlog_api_for_region(region: GameRegion) -> &'static str {
+    match region {
+        GameRegion::Cn => "https://x6cn-clickhouse.nuanpaper.com/v1/tlog",
+        GameRegion::Eu => "https://x6en-clickhouse.infoldgames.com/v1/tlog",
+        GameRegion::Asia => "https://x6asia-clickhouse.infoldgames.com/v1/tlog",
+        GameRegion::Na => "https://x6us-clickhouse.infoldgames.com/v1/tlog",
+        GameRegion::Tw => "https://x6tw-clickhouse.infoldgames.com/v1/tlog",
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, Default)]
 struct Settings {
@@ -42,22 +57,6 @@ struct Catalog {
     items: BTreeMap<String, Value>,
     #[serde(default)]
     outfits: BTreeMap<String, Value>,
-}
-
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-struct NotebookPull {
-    card_pool_id: String,
-    pool_cnt: u64,
-    result: String,
-    rarity: u8,
-    times_from_last_five_stars: u64,
-    times_from_last_four_stars: u64,
-}
-
-#[derive(Clone, Deserialize, Serialize, Default)]
-struct Notebook {
-    pulls: BTreeMap<String, BTreeMap<u64, NotebookPull>>,
-    updated_at: Option<i64>,
 }
 
 #[derive(Clone, Deserialize, Serialize, Default)]
@@ -137,7 +136,7 @@ fn load_catalog() -> Arc<Catalog> {
         }
     }
     Arc::new(
-        serde_json::from_str(include_str!("../data/resonance_catalog.json"))
+        serde_json::from_str(include_str!("../../data/resonance_catalog.json"))
             .expect("embedded resonance catalog"),
     )
 }
@@ -156,13 +155,15 @@ fn valid_key(key: &str) -> bool {
 }
 
 fn load_history(key: &str) -> Result<History, String> {
+    let (expected_region, expected_uid) =
+        super::account_state::parse_account_key(key).ok_or("共鸣记录账号无效。")?;
     let role = super::account_state::read_role(key)?;
     let history: History = serde_json::from_value(role["resonance"].clone())
         .map_err(|_| "无法读取账号的共鸣记录。")?;
     if history.schema_version != 2
         || history.account_key != key
-        || format!("CN:{}", history.uid) != key
-        || history.region != "CN"
+        || history.uid != expected_uid
+        || history.region != expected_region
     {
         return Err("共鸣记录版本或账号不匹配。".into());
     }
@@ -170,7 +171,12 @@ fn load_history(key: &str) -> Result<History, String> {
 }
 
 fn save_history(history: &History) -> Result<(), String> {
-    if !valid_key(&history.account_key) || history.account_key != format!("CN:{}", history.uid) {
+    let Some((expected_region, expected_uid)) =
+        super::account_state::parse_account_key(&history.account_key)
+    else {
+        return Err("共鸣记录账号无效。".into());
+    };
+    if history.uid != expected_uid || history.region != expected_region {
         return Err("共鸣记录账号无效。".into());
     }
     super::account_state::update_role(&history.account_key, |role| {
@@ -656,20 +662,28 @@ fn map_sync_error(app: &tauri::AppHandle, err: SyncError) -> String {
         err.auth,
         err.message
     );
-    if err.auth
-        && super::pearpal::merge_status(json!({
-            "authenticated": false,
-            "error": err.message,
-            "updated_at": Utc::now().timestamp(),
-        }))
-    {
+    let patch = json!({
+        "authenticated": false,
+        "error": err.message,
+        "updated_at": Utc::now().timestamp(),
+    });
+    let merged = match err.pearpal_generation {
+        Some(gen) => super::pearpal::merge_status_if_current(gen, patch),
+        None => super::pearpal::merge_status(patch),
+    };
+    if err.auth && merged {
         let _ = app.emit_to("main", "pearpal-login-changed", false);
     }
     err.message
 }
 
-fn extract_cn_role_uid(info: &Value) -> Result<String, SyncError> {
-    let uid = match &info["data"]["role"]["uid"] {
+fn extract_role_identity(
+    info: &Value,
+    server: PearpalServer,
+    known_uid: Option<&str>,
+) -> Result<(String, GameRegion, u64), SyncError> {
+    let role = &info["data"]["role"];
+    let uid = match &role["uid"] {
         Value::String(uid) => uid.trim().to_string(),
         Value::Number(uid) => uid.to_string(),
         _ => String::new(),
@@ -678,7 +692,7 @@ fn extract_cn_role_uid(info: &Value) -> Result<String, SyncError> {
         // When a PearPal session is half-expired, user/info/get may still return code 0
         // with an empty role object. If this logged-in session previously resolved a UID,
         // treat the sudden disappearance as expired auth so silent keep-alive can recover.
-        if super::pearpal::known_uid().is_some() {
+        if known_uid.is_some() {
             log::warn!(
                 "PearPal user/info/get returned empty role UID for a previously bound session; treating as expired auth"
             );
@@ -686,12 +700,25 @@ fn extract_cn_role_uid(info: &Value) -> Result<String, SyncError> {
         }
         return Err(failure("美鸭梨尚未绑定游戏角色，请在美鸭梨完成绑定。"));
     }
-    if !uid.bytes().all(|c| c.is_ascii_digit())
-        || info["data"]["role"]["zone_id"].as_u64() != Some(1)
-    {
-        return Err(failure("请登录美鸭梨国服角色。"));
+    if uid.len() > 32 || !uid.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(failure("美鸭梨角色 UID 格式无效。"));
     }
-    Ok(uid)
+    let zone_id = role["zone_id"]
+        .as_u64()
+        .or_else(|| role["zone_id"].as_str().and_then(|s| s.parse().ok()));
+    let Some(zone_id) = zone_id else {
+        return Err(failure("美鸭梨角色大区信息缺失，请重新登录。"));
+    };
+    if !server.allows_zone_id(zone_id) {
+        return Err(failure(match server {
+            PearpalServer::Cn => "请登录美鸭梨国服角色。",
+            PearpalServer::Global => "当前国际服美鸭梨绑定角色大区暂不支持。",
+        }));
+    }
+    let Some(region) = GameRegion::from_zone_id(zone_id) else {
+        return Err(failure("当前美鸭梨绑定角色大区暂不支持。"));
+    };
+    Ok((uid, region, zone_id))
 }
 
 #[tauri::command]
@@ -708,29 +735,32 @@ pub async fn pearpal_sync_notebook(
         .map_err(|_| "无法创建美鸭梨连接。".to_string())?;
 
     let mut attempt = 0;
-    let (uid, notebook_response) = loop {
-        let credentials = super::pearpal::credentials()?;
-        let token = credentials["token"]
-            .as_str()
-            .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
-        let openid = credentials["openid"]
-            .as_str()
-            .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
+    let (creds, uid, region, zone_id, notebook_response) = loop {
+        let creds = super::pearpal::credentials_v2()?;
+        let known_uid = super::pearpal::known_uid();
 
-        let uid_result = async {
+        let identity_result = async {
             let info = response_json(
                 client
-                    .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
-                    .json(&json!({"client_id": 1106, "token": token, "openid": openid})),
+                    .post(format!(
+                        "{}/v1/strategy/user/info/get",
+                        creds.server.api_base()
+                    ))
+                    .json(&json!({
+                        "client_id": creds.server.client_id(),
+                        "token": creds.token,
+                        "openid": creds.openid
+                    })),
             )
             .await?;
             require_success(&info, "美鸭梨账号获取")?;
-            extract_cn_role_uid(&info)
+            extract_role_identity(&info, creds.server, known_uid.as_deref())
         }
-        .await;
+        .await
+        .map_err(|err| err.with_generation(creds.generation));
 
-        let uid = match uid_result {
-            Ok(uid) => uid,
+        let (uid, region, zone_id) = match identity_result {
+            Ok(identity) => identity,
             Err(err) => {
                 if err.auth && attempt == 0 && super::pearpal::try_silent_keepalive(&app).await {
                     attempt += 1;
@@ -740,8 +770,11 @@ pub async fn pearpal_sync_notebook(
             }
         };
 
-        match fetch_notebook_response(&client, token, openid).await {
-            Ok(response) => break (uid, response),
+        match fetch_notebook_response(&client, creds.server, &creds.token, &creds.openid)
+            .await
+            .map_err(|err| err.with_generation(creds.generation))
+        {
+            Ok(response) => break (creds, uid, region, zone_id, response),
             Err(err) => {
                 if err.auth && attempt == 0 && super::pearpal::try_silent_keepalive(&app).await {
                     attempt += 1;
@@ -752,12 +785,18 @@ pub async fn pearpal_sync_notebook(
         }
     };
 
-    super::pearpal::merge_status(json!({
-        "uid": uid,
-        "authenticated": true,
-        "error": "",
-    }));
-    let account_key = format!("CN:{uid}");
+    super::pearpal::merge_status_if_current(
+        creds.generation,
+        json!({
+            "server": creds.server.as_str(),
+            "uid": uid,
+            "zone_id": zone_id,
+            "region": region.as_str(),
+            "authenticated": true,
+            "error": "",
+        }),
+    );
+    let account_key = format!("{}:{uid}", region.as_str());
     let role = super::account_state::read_role(&account_key)?;
     let mut history = if role["resonance"].is_object() {
         load_history(&account_key)?
@@ -766,15 +805,22 @@ pub async fn pearpal_sync_notebook(
             schema_version: 2,
             account_key: account_key.clone(),
             uid,
-            region: "CN".into(),
+            region: region.as_str().into(),
             last_success: None,
             banners: BTreeMap::new(),
             notebook: Notebook::default(),
         }
     };
-    save_pearpal_notebook_observations(&client, &account_key, &notebook_response, Some(&app), true)
-        .await
-        .map_err(|e| map_sync_error(&app, e))?;
+    save_pearpal_notebook_observations(
+        &client,
+        creds.server,
+        &account_key,
+        &notebook_response,
+        Some(&app),
+        true,
+    )
+    .await
+    .map_err(|e| map_sync_error(&app, e.with_generation(creds.generation)))?;
     let rows = parse_notebook_pulls(&notebook_response).ok();
     if let Some(rows) = rows {
         if merge_notebook(&mut history.notebook, rows).is_ok() {
@@ -814,480 +860,6 @@ pub fn resonance_export(window: WebviewWindow, account_key: String) -> Result<St
         "region": history.region, "exported_at": Utc::now().to_rfc3339(), "pulls": pulls, "pearpal": pearpal,
     }))
     .map_err(|_| "共鸣记录导出失败。".into())
-}
-
-#[derive(Debug)]
-struct SyncError {
-    message: String,
-    auth: bool,
-}
-impl From<String> for SyncError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            auth: false,
-        }
-    }
-}
-fn failure(message: &str) -> SyncError {
-    message.to_string().into()
-}
-fn auth_error() -> SyncError {
-    SyncError {
-        message: "美鸭梨登录已过期，请重新登录。".into(),
-        auth: true,
-    }
-}
-
-fn require_success(response: &Value, operation: &str) -> Result<(), SyncError> {
-    let code = response["code"]
-        .as_i64()
-        .ok_or_else(|| failure("共鸣记录接口格式发生变化。"))?;
-    if code == 0 {
-        return Ok(());
-    }
-    if super::pearpal::is_auth_failure(response) {
-        return Err(auth_error());
-    }
-    Err(failure(&format!(
-        "{operation}失败（代码 {code}），稍后重试。"
-    )))
-}
-
-// Do not propagate reqwest errors: verify URLs contain authentication query parameters.
-async fn response_json(request: reqwest::RequestBuilder) -> Result<Value, SyncError> {
-    response_value(request, false).await
-}
-
-async fn response_value(
-    request: reqwest::RequestBuilder,
-    compressed: bool,
-) -> Result<Value, SyncError> {
-    let response = request
-        .send()
-        .await
-        .map_err(|_| failure("共鸣记录连接失败，稍后自动重试。"))?;
-    if matches!(response.status().as_u16(), 401 | 403) {
-        return Err(auth_error());
-    }
-    let response = response
-        .error_for_status()
-        .map_err(|_| failure("共鸣记录服务暂不可用。"))?;
-    let mut stream = response.bytes_stream();
-    let mut raw = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| failure("共鸣记录下载中断。"))?;
-        if raw.len() + chunk.len() > RESPONSE_LIMIT {
-            return Err(failure("共鸣记录响应过大。"));
-        }
-        raw.extend_from_slice(&chunk);
-    }
-    if compressed
-        && !matches!(
-            raw.iter().find(|b| !b.is_ascii_whitespace()),
-            Some(b'{') | Some(b'[')
-        )
-    {
-        let length =
-            snap::raw::decompress_len(&raw).map_err(|_| failure("美鸭梨手账压缩格式发生变化。"))?;
-        if length > RESPONSE_LIMIT {
-            return Err(failure("美鸭梨手账解压数据过大。"));
-        }
-        raw = snap::raw::Decoder::new()
-            .decompress_vec(&raw)
-            .map_err(|_| failure("美鸭梨手账解压失败。"))?;
-    }
-    serde_json::from_slice(&raw).map_err(|_| failure("共鸣记录接口格式发生变化。"))
-}
-
-fn normalize_color_name(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.contains('彩') {
-        "彩".into()
-    } else {
-        trimmed.trim_end_matches('色').to_string()
-    }
-}
-
-fn load_blessing_suit_rarities() -> BTreeMap<String, u64> {
-    let mut rarities = BTreeMap::new();
-    let Ok(path) = super::data_update::resolve_data_file("resource/data/blessing_catalog.json")
-    else {
-        return rarities;
-    };
-    let Ok(Some(catalog)) = super::utils::read_json(&path) else {
-        return rarities;
-    };
-    if let Some(sets) = catalog["sets"].as_array() {
-        for set in sets {
-            if let (Some(name), Some(rarity)) = (set["name"].as_str(), set["rarity"].as_u64()) {
-                rarities.insert(name.to_owned(), rarity);
-            }
-        }
-    }
-    rarities
-}
-
-async fn save_pearpal_notebook_observations(
-    client: &reqwest::Client,
-    account_key: &str,
-    notebook_response: &Value,
-    app: Option<&tauri::AppHandle>,
-    require_catalog: bool,
-) -> Result<Value, SyncError> {
-    let suit_res = match response_json(
-        client
-            .post("https://myl-api.nuanpaper.com/v1/strategy/main/suit/list")
-            .json(&json!({"client_id": 1106})),
-    )
-    .await
-    {
-        Ok(res) => match require_success(&res, "美鸭梨祝福闪光图鉴目录获取") {
-            Ok(()) => Some(res),
-            Err(err) if require_catalog => return Err(err),
-            Err(_) => None,
-        },
-        Err(err) if require_catalog => return Err(err),
-        Err(_) => None,
-    };
-
-    let catalog_rarities = load_blessing_suit_rarities();
-    let mut suits = BTreeMap::<String, (String, u64)>::new();
-    let mut items = BTreeMap::<String, (String, String, u64)>::new();
-    let mut colors = BTreeMap::<String, String>::new();
-
-    if let Some(data) = suit_res.as_ref().and_then(|v| v.get("data")) {
-        if let Some(list) = data["magic_ball_suit_list"].as_array() {
-            for entry in list {
-                let flag = entry["flag"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| entry["flag"].as_u64().map(|n| n.to_string()));
-                let name = entry["name"]
-                    .as_array()
-                    .and_then(|arr| {
-                        arr.iter()
-                            .find(|n| n["lang"].as_str() == Some("zh-cn"))
-                            .or_else(|| arr.first())
-                    })
-                    .and_then(|n| n["text"].as_str())
-                    .map(str::to_owned);
-                // Pear-Pal suit/list uses suit_level=2 for 5-star Eurekas and suit_level=1 for 4-star Eurekas.
-                let raw_level = entry["suit_level"]
-                    .as_u64()
-                    .or_else(|| entry["suit_level"].as_str().and_then(|s| s.parse().ok()))
-                    .unwrap_or(0);
-                if let (Some(flag), Some(name)) = (flag, name) {
-                    let rarity = catalog_rarities
-                        .get(&name)
-                        .copied()
-                        .unwrap_or(match raw_level {
-                            2 => 5,
-                            1 => 4,
-                            _ => 0,
-                        });
-                    suits.insert(flag, (name, rarity));
-                }
-            }
-        }
-        if let Some(list) = data["magic_ball_item_list"].as_array() {
-            for entry in list {
-                let flag = entry["flag"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| entry["flag"].as_u64().map(|n| n.to_string()));
-                let suit_flag = entry["suit_flag"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| entry["suit_flag"].as_u64().map(|n| n.to_string()));
-                let pos = entry["position_type"].as_u64().unwrap_or(0);
-                let slot = match pos {
-                    1 => Some("头部"),
-                    2 => Some("手部"),
-                    3 => Some("脚部"),
-                    _ => None,
-                };
-                if let (Some(flag), Some(suit_flag), Some(slot)) = (flag, suit_flag, slot) {
-                    if let Some((suit_name, rarity)) = suits.get(&suit_flag) {
-                        items.insert(flag, (suit_name.clone(), slot.to_owned(), *rarity));
-                    }
-                }
-            }
-        }
-        if let Some(list) = data["magic_ball_color_list"].as_array() {
-            for entry in list {
-                let flag = entry["flag"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| entry["flag"].as_u64().map(|n| n.to_string()));
-                let color_text = entry["color_type"]
-                    .as_str()
-                    .or_else(|| {
-                        entry["name"]
-                            .as_array()
-                            .and_then(|arr| arr.first())
-                            .and_then(|n| n["text"].as_str())
-                    })
-                    .map(normalize_color_name);
-                if let (Some(flag), Some(color)) = (flag, color_text) {
-                    if !color.is_empty() {
-                        colors.insert(flag, color);
-                    }
-                }
-            }
-        }
-    }
-
-    let catalog_ready = !items.is_empty() && !colors.is_empty();
-    if require_catalog && !catalog_ready {
-        return Err(failure("美鸭梨祝福闪光图鉴目录格式发生变化。"));
-    }
-    let self_info = &notebook_response["info_from_self"];
-    if require_catalog
-        && (!self_info.is_object()
-            || (!self_info["magic_ball_list"].is_array()
-                && !self_info["magic_ball_list"].is_null()))
-    {
-        return Err(failure("美鸭梨手账祝福闪光图鉴格式发生变化。"));
-    }
-
-    let mut five_star_colors = Vec::new();
-    let mut four_star_colors = Vec::new();
-    if catalog_ready {
-        if let Some(ball_list) = self_info["magic_ball_list"].as_array() {
-            for row in ball_list {
-                let item_id = row["magic_ball_id"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| row["magic_ball_id"].as_u64().map(|n| n.to_string()));
-                let color_id = row["magic_ball_color"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| row["magic_ball_color"].as_u64().map(|n| n.to_string()));
-                if let (Some(item_id), Some(color_id)) = (item_id, color_id) {
-                    if let (Some((suit_name, slot, rarity)), Some(color)) =
-                        (items.get(&item_id), colors.get(&color_id))
-                    {
-                        let item = json!({
-                            "name": suit_name,
-                            "slot": slot,
-                            "color": color,
-                        });
-                        if *rarity == 5 {
-                            five_star_colors.push(item);
-                        } else if *rarity == 4 {
-                            four_star_colors.push(item);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let gm = &notebook_response["info_from_gm"];
-    let dispatch = gm["dispatch"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|d| {
-                    let text = d["text"].as_str()?.trim();
-                    if text.is_empty() {
-                        return None;
-                    }
-                    Some(json!({
-                        "reward_id": d["reward_id"],
-                        "text": text,
-                        "spend_time": d["spend_time"],
-                        "start_time": d["start_time"],
-                    }))
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    let uid = account_key.strip_prefix("CN:").unwrap_or("");
-    let updated_at = Utc::now().to_rfc3339();
-    let summary_json = json!({
-        "login_days": self_info["login_days"],
-        "total_play_time": self_info["total_play_time"],
-        "cloth_num": gm["cloth_num"],
-        "achievement_num": gm["achievement_num"],
-        "box_num": gm["box_num"],
-        "designdrawing_num": gm["designdrawing_num"],
-        "permanent_tower": gm["permanent_tower"],
-        "periodic_tower": gm["periodic_tower"],
-        "energy": gm["energy"],
-        "daily_task": gm["daily_task"],
-    });
-
-    let mut saved_payload = Value::Null;
-    super::account_state::update_role(account_key, |role| {
-        let prev = role["observations"]["pearpal_notebook"].clone();
-        let payload = if catalog_ready {
-            json!({
-                "schema_version": 2,
-                "uid": uid,
-                "updated_at": updated_at,
-                "five_star_colors": five_star_colors,
-                "four_star_colors": four_star_colors,
-                "dispatch": dispatch,
-                "summary": summary_json,
-            })
-        } else {
-            let mut next = json!({
-                "uid": uid,
-                "updated_at": updated_at,
-                "dispatch": dispatch,
-                "summary": summary_json,
-            });
-            if let Some(obj) = next.as_object_mut() {
-                if let Some(ver) = prev.get("schema_version") {
-                    obj.insert("schema_version".into(), ver.clone());
-                }
-                if let Some(five) = prev.get("five_star_colors") {
-                    obj.insert("five_star_colors".into(), five.clone());
-                }
-                if let Some(four) = prev.get("four_star_colors") {
-                    obj.insert("four_star_colors".into(), four.clone());
-                }
-            }
-            next
-        };
-        if let Some(obs) = role["observations"].as_object_mut() {
-            obs.insert("pearpal_notebook".into(), payload.clone());
-        }
-        saved_payload = payload;
-        Ok(())
-    })
-    .map_err(|e| failure(&e))?;
-
-    if let Some(app) = app {
-        let _ = app.emit("account-state-changed", ());
-    }
-    Ok(saved_payload)
-}
-
-async fn fetch_notebook_response(
-    client: &reqwest::Client,
-    token: &str,
-    openid: &str,
-) -> Result<Value, SyncError> {
-    let response = response_value(
-        client
-            .post("https://myl-api.nuanpaper.com/v1/strategy/user/note/book/info")
-            .json(&json!({"client_id": 1106, "token": token, "openid": openid})),
-        true,
-    )
-    .await?;
-    if response.get("code").is_some() {
-        require_success(&response, "美鸭梨手账获取")?;
-    }
-    Ok(response)
-}
-
-fn parse_notebook_pulls(response: &Value) -> Result<Vec<NotebookPull>, SyncError> {
-    let empty = Vec::new();
-    let gacha_val = &response["info_from_self"]["gacha_list"];
-    let rows = if response["info_from_self"].is_object() && gacha_val.is_null() {
-        &empty
-    } else {
-        gacha_val
-            .as_array()
-            .ok_or_else(|| failure("美鸭梨手账记录格式发生变化。"))?
-    };
-    let number = |value: &Value| {
-        value
-            .as_u64()
-            .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
-            .ok_or_else(|| failure("美鸭梨手账抽数格式发生变化。"))
-    };
-    rows.iter()
-        .map(|row| {
-            let card_pool_id = row["card_pool_id"]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
-                .ok_or_else(|| failure("美鸭梨手账卡池编号无效。"))?
-                .to_owned();
-            let result = row["result"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| failure("美鸭梨手账物品编号无效。"))?
-                .to_owned();
-            let rarity = u8::try_from(number(&row["rarity"])?)
-                .map_err(|_| failure("美鸭梨手账星级无效。"))?;
-            if !(1..=8).contains(&rarity) {
-                return Err(failure("美鸭梨手账星级无效。"));
-            }
-            Ok(NotebookPull {
-                card_pool_id,
-                result,
-                rarity,
-                pool_cnt: number(&row["pool_cnt"])?,
-                times_from_last_five_stars: number(&row["times_from_last_five_stars"])?,
-                times_from_last_four_stars: number(&row["times_from_last_four_stars"])?,
-            })
-        })
-        .collect()
-}
-
-async fn fetch_notebook(
-    client: &reqwest::Client,
-    token: &str,
-    openid: &str,
-    account_key: Option<&str>,
-    app: Option<&tauri::AppHandle>,
-) -> Result<Vec<NotebookPull>, SyncError> {
-    // This endpoint returns one compressed snapshot. Observed records are
-    // grouped by pool with increasing pool_cnt; the sequence is an identity,
-    // not a pagination cursor. Keep this independent of paged resonance history.
-    let response = fetch_notebook_response(client, token, openid).await?;
-    if let Some(account_key) = account_key {
-        let _ =
-            save_pearpal_notebook_observations(client, account_key, &response, app, false).await;
-    }
-    parse_notebook_pulls(&response)
-}
-
-fn merge_notebook(previous: &mut Notebook, fetched: Vec<NotebookPull>) -> Result<usize, SyncError> {
-    let snapshot_rows = fetched.len();
-    let mut additions = BTreeMap::<String, BTreeMap<u64, NotebookPull>>::new();
-    for pull in fetched {
-        let saved = previous
-            .pulls
-            .get(&pull.card_pool_id)
-            .and_then(|rows| rows.get(&pull.pool_cnt))
-            .or_else(|| {
-                additions
-                    .get(&pull.card_pool_id)
-                    .and_then(|rows| rows.get(&pull.pool_cnt))
-            });
-        if let Some(saved) = saved {
-            // The API's per-pool pull ordinal is the stable identity. Preserve
-            // the previous snapshot on conflict instead of adding both drops.
-            if saved != &pull {
-                return Err(failure("美鸭梨手账同一抽数的记录发生冲突，已保留原记录。"));
-            }
-        } else {
-            additions
-                .entry(pull.card_pool_id.clone())
-                .or_default()
-                .insert(pull.pool_cnt, pull);
-        }
-    }
-    // Validate the complete snapshot before mutating the archive. Repeated
-    // snapshots allocate only new records instead of cloning all saved pulls;
-    // conflicts, including duplicates within the response, leave it untouched.
-    let added = additions.values().map(|rows| rows.len()).sum();
-    for (pool, rows) in additions {
-        previous.pulls.entry(pool).or_default().extend(rows);
-    }
-    previous.updated_at = Some(Utc::now().timestamp());
-    log::debug!(
-        "Resonance notebook: single snapshot, {} records, {} added",
-        snapshot_rows,
-        added
-    );
-    Ok(added)
 }
 
 fn timestamp(value: &str) -> Option<i64> {
@@ -1444,7 +1016,8 @@ async fn worker(app: tauri::AppHandle, state: Arc<ResonanceState>) {
                                 error.message
                             );
                             if error.auth {
-                                auth_expired_msg = Some(error.message.clone());
+                                auth_expired_msg =
+                                    Some((error.pearpal_generation, error.message.clone()));
                                 message = Some(error.message);
                             }
                         }
@@ -1468,12 +1041,17 @@ async fn worker(app: tauri::AppHandle, state: Arc<ResonanceState>) {
                     });
                 }
             }
-            if let Some(err_msg) = auth_expired_msg {
-                if super::pearpal::merge_status(json!({
+            if let Some((pearpal_gen, err_msg)) = auth_expired_msg {
+                let patch = json!({
                     "authenticated": false,
                     "error": err_msg,
                     "updated_at": Utc::now().timestamp(),
-                })) {
+                });
+                let merged = match pearpal_gen {
+                    Some(gen) => super::pearpal::merge_status_if_current(gen, patch),
+                    None => super::pearpal::merge_status(patch),
+                };
+                if merged {
                     let _ = app.emit_to("main", "pearpal-login-changed", false);
                 }
             }
@@ -1496,12 +1074,11 @@ async fn synchronize(
     state: &ResonanceState,
     generation: u64,
 ) -> Result<usize, SyncError> {
-    let credentials = super::pearpal::credentials().map_err(|message| SyncError {
+    let creds = super::pearpal::credentials_v2().map_err(|message| SyncError {
         message,
         auth: true,
+        pearpal_generation: None,
     })?;
-    let token = credentials["token"].as_str().ok_or_else(auth_error)?;
-    let openid = credentials["openid"].as_str().ok_or_else(auth_error)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(25))
@@ -1509,14 +1086,34 @@ async fn synchronize(
         .map_err(|_| failure("无法创建共鸣记录连接。"))?;
     let info = response_json(
         client
-            .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
-            .json(&json!({"client_id":1106,"token":token,"openid":openid})),
+            .post(format!(
+                "{}/v1/strategy/user/info/get",
+                creds.server.api_base()
+            ))
+            .json(&json!({
+                "client_id": creds.server.client_id(),
+                "token": creds.token,
+                "openid": creds.openid
+            })),
     )
-    .await?;
-    require_success(&info, "美鸭梨账号获取")?;
-    let uid = extract_cn_role_uid(&info)?;
-    super::pearpal::merge_status(json!({ "uid": uid }));
-    let account_key = format!("CN:{uid}");
+    .await
+    .map_err(|err| err.with_generation(creds.generation))?;
+    require_success(&info, "美鸭梨账号获取")
+        .map_err(|err| err.with_generation(creds.generation))?;
+    let known_uid = super::pearpal::known_uid();
+    let (uid, region, zone_id) = extract_role_identity(&info, creds.server, known_uid.as_deref())
+        .map_err(|err| err.with_generation(creds.generation))?;
+    super::pearpal::merge_status_if_current(
+        creds.generation,
+        json!({
+            "server": creds.server.as_str(),
+            "uid": uid,
+            "zone_id": zone_id,
+            "region": region.as_str(),
+        }),
+    );
+    let account_key = format!("{}:{uid}", region.as_str());
+    let tlog_api = tlog_api_for_region(region);
     let role = super::account_state::read_role(&account_key)?;
     let mut history = if role["resonance"].is_object() {
         load_history(&account_key)?
@@ -1525,7 +1122,7 @@ async fn synchronize(
             schema_version: 2,
             account_key: account_key.clone(),
             uid,
-            region: "CN".into(),
+            region: region.as_str().into(),
             last_success: None,
             banners: BTreeMap::new(),
             notebook: Notebook::default(),
@@ -1552,9 +1149,16 @@ async fn synchronize(
         inner.page = 0;
     }
     state.publish(app);
-    match fetch_notebook(&client, token, openid, Some(&account_key), Some(app))
-        .await
-        .and_then(|rows| merge_notebook(&mut history.notebook, rows))
+    match fetch_notebook(
+        &client,
+        creds.server,
+        &creds.token,
+        &creds.openid,
+        Some(&account_key),
+        Some(app),
+    )
+    .await
+    .and_then(|rows| merge_notebook(&mut history.notebook, rows))
     {
         Ok(count) => {
             notebook_added = count;
@@ -1563,13 +1167,13 @@ async fn synchronize(
                 last_commit = Instant::now();
             }
         }
-        Err(error) => errors.push(error),
+        Err(error) => errors.push(error.with_generation(creds.generation)),
     }
     let authorization = async {
-        let verification = response_json(client.get(format!("{API}/verify")).query(&[
-            ("token", token),
+        let verification = response_json(client.get(format!("{tlog_api}/verify")).query(&[
+            ("token", creds.token.as_str()),
             ("roleid", history.uid.as_str()),
-            ("id", openid),
+            ("id", creds.openid.as_str()),
         ]))
         .await?;
         require_success(&verification, "共鸣记录授权")?;
@@ -1591,7 +1195,7 @@ async fn synchronize(
             let prev_since = entry.incremental_since;
             let prev_gap = entry.possible_gap;
             let fetched = fetch_banner(
-                &client, authority, &end_time, banner, &entry, app, state, completed,
+                &client, tlog_api, authority, &end_time, banner, &entry, app, state, completed,
             )
             .await;
             match fetched {
@@ -1615,7 +1219,7 @@ async fn synchronize(
                 Err(error) => {
                     log::warn!("Resonance banner {}: {}", banner.id, error.message);
                     let auth = error.auth;
-                    errors.push(error);
+                    errors.push(error.with_generation(creds.generation));
                     if auth {
                         break;
                     }
@@ -1624,7 +1228,7 @@ async fn synchronize(
             state.inner.lock().unwrap().completed = completed + 1;
         }
     } else if let Err(error) = authorization {
-        errors.push(error);
+        errors.push(error.with_generation(creds.generation));
     }
     if !errors.is_empty() {
         if dirty {
@@ -1632,6 +1236,7 @@ async fn synchronize(
         }
         return Err(SyncError {
             auth: errors.iter().any(|e| e.auth),
+            pearpal_generation: Some(creds.generation),
             message: format!(
                 "{} 项同步未完成：{} 已保存成功获取的记录。",
                 errors.len(),
@@ -1670,6 +1275,7 @@ fn commit_history(
 
 async fn fetch_banner(
     client: &reqwest::Client,
+    tlog_api: &str,
     authority: &str,
     end_time: &str,
     banner: &Banner,
@@ -1702,7 +1308,7 @@ async fn fetch_banner(
         state.progress(app, banner, page, completed);
         let response = response_json(
             client
-                .get(format!("{API}/query"))
+                .get(format!("{tlog_api}/query"))
                 .header("X-Authority", authority)
                 .query(&[
                     ("page", page.to_string()),
@@ -1842,4 +1448,75 @@ fn parse_page(data: &Value) -> Result<Vec<Pull>, SyncError> {
             Ok((time.to_owned(), item.to_owned()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tlog_api_maps_all_five_regions() {
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Cn),
+            "https://x6cn-clickhouse.nuanpaper.com/v1/tlog"
+        );
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Eu),
+            "https://x6en-clickhouse.infoldgames.com/v1/tlog"
+        );
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Asia),
+            "https://x6asia-clickhouse.infoldgames.com/v1/tlog"
+        );
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Na),
+            "https://x6us-clickhouse.infoldgames.com/v1/tlog"
+        );
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Tw),
+            "https://x6tw-clickhouse.infoldgames.com/v1/tlog"
+        );
+    }
+
+    #[test]
+    fn extract_role_identity_validates_server_and_region_boundaries() {
+        let cn = json!({"data": {"role": {"uid": "100123", "zone_id": 1}}});
+        assert_eq!(
+            extract_role_identity(&cn, PearpalServer::Cn, None).unwrap(),
+            ("100123".to_string(), GameRegion::Cn, 1)
+        );
+        assert!(extract_role_identity(&cn, PearpalServer::Global, None).is_err());
+
+        for (zone_id, expected) in [
+            (2u64, GameRegion::Eu),
+            (4u64, GameRegion::Asia),
+            (6u64, GameRegion::Na),
+            (8u64, GameRegion::Tw),
+        ] {
+            let global = json!({"data": {"role": {"uid": 400123456u64, "zone_id": zone_id}}});
+            assert_eq!(
+                extract_role_identity(&global, PearpalServer::Global, None).unwrap(),
+                ("400123456".to_string(), expected, zone_id)
+            );
+            assert!(extract_role_identity(&global, PearpalServer::Cn, None).is_err());
+        }
+
+        // String zone_id is accepted too.
+        let str_zone = json!({"data": {"role": {"uid": "400999", "zone_id": "4"}}});
+        assert_eq!(
+            extract_role_identity(&str_zone, PearpalServer::Global, None).unwrap(),
+            ("400999".to_string(), GameRegion::Asia, 4)
+        );
+
+        // Unknown zone_id or bad UID must fail.
+        let bad_zone = json!({"data": {"role": {"uid": "400999", "zone_id": 99}}});
+        assert!(extract_role_identity(&bad_zone, PearpalServer::Global, None).is_err());
+
+        // Previously known UID disappearing indicates expired auth.
+        let empty = json!({"data": {"role": {"uid": ""}}});
+        let err_known = extract_role_identity(&empty, PearpalServer::Global, Some("400999")).unwrap_err();
+        assert!(err_known.auth);
+        let err_unbound = extract_role_identity(&empty, PearpalServer::Global, None).unwrap_err();
+        assert!(!err_unbound.auth);
+    }
 }
