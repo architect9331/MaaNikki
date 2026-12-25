@@ -46,6 +46,7 @@ from .ability import (
     Ability,
     HUD_WHITE,
     SLOTS,
+    VALID_ABILITY_PLANS,
     WHITE,
     deselect_wheel_slot,
     find_ability_in_list,
@@ -281,8 +282,8 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
     """
     if not groups:
         return {}
-    if type(plan) is not int or plan not in (1, 2, 3):
-        raise NavigationError("常驻能力方案设置无效，请选择方案一、二或三。")
+    if type(plan) is not int or plan not in VALID_ABILITY_PLANS:
+        raise NavigationError("常驻能力方案设置无效，请选择方案一至五。")
     if not runtime.main():
         raise NavigationError("未能回到游戏主界面，尚未开启常驻能力。")
     if len(groups) == 1 and hud_ability_matches(runtime, groups[0], runtime.capture()):
@@ -608,11 +609,13 @@ def _activate_forest_light(runtime, group: WheelGroupSpec, event) -> None:
 
 
 def _parse_plan(value, fallback: int = 3) -> int:
+    if isinstance(value, bool):
+        return 0
     try:
         parsed = int(value)
     except (TypeError, ValueError):
         return fallback
-    return parsed if parsed in (1, 2, 3) else 0
+    return parsed if parsed in VALID_ABILITY_PLANS else 0
 
 
 def ensure_persistent_abilities(runtime, options: dict, *, events: list[dict] | None = None) -> bool:
@@ -632,14 +635,14 @@ def ensure_persistent_abilities(runtime, options: dict, *, events: list[dict] | 
     def plan_for_group(group_key: str) -> int:
         if per_ability_plan and group_key in group_plan_map:
             return _parse_plan(group_plan_map.get(group_key), fallback=0)
-        return default_plan if default_plan in (1, 2, 3) else 3
+        return default_plan
 
     batches_by_plan: dict[int, list[PersistentToggleSpec]] = {}
     plan_order: list[int] = []
     for spec in selected:
         target_plan = plan_for_group(spec.group_key)
-        if target_plan not in (1, 2, 3):
-            raise NavigationError(f"「{GROUPS[spec.group_key].label}」的能力方案设置无效，请选择方案一、二或三。")
+        if target_plan not in VALID_ABILITY_PLANS:
+            raise NavigationError(f"「{GROUPS[spec.group_key].label}」的能力方案设置无效，请选择方案一至五。")
         if target_plan not in batches_by_plan:
             batches_by_plan[target_plan] = []
             plan_order.append(target_plan)

@@ -546,7 +546,9 @@ class GameUI:
         gray = gray or gray_limit or definition.get("gray_limit")
         template_path = definition.get("template", data["template"])
         if isinstance(template_path, list):
-            template_path = template_path[0]
+            template_path = template_path[0] if template_path else None
+        if not template_path:
+            return []
         if template_path.startswith("nikki/"):
             scale = 1  # These crops already use the 720p baseline.
         frame = self.rt.frame() if image is None else image

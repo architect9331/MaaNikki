@@ -53,6 +53,28 @@
               }
             }
           }
+        },
+        {
+          "name": "Plan4",
+          "label": "自定义方案四",
+          "pipeline_override": {
+            "MaaNikki_Home_DailyAbilityPlan": {
+              "custom_action_param": {
+                "value": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "自定义方案五（需开通半载心约）",
+          "pipeline_override": {
+            "MaaNikki_Home_DailyAbilityPlan": {
+              "custom_action_param": {
+                "value": 5
+              }
+            }
+          }
         }
       ]
     }
