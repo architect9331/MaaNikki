@@ -8,8 +8,11 @@ import { useAccountStateStore } from '@/stores/accountStateStore';
 
 export interface PearpalStatus {
   has_login: boolean;
+  server?: 'cn' | 'global';
   authenticated?: boolean;
   uid?: string;
+  zone_id?: number;
+  region?: string;
   star_collected?: number;
   dewdrop_collected?: number;
   box_collected?: number;

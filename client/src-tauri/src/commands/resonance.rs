@@ -1,5 +1,6 @@
-//! Read-only CN resonance history. Credentials remain inside the pearpal module.
+//! Read-only CN and Global resonance history. Credentials remain inside the pearpal module.
 //! API/catalog reference: dastrokes/gongeo.us-nikki-tracker (MIT).
+use super::pearpal::{GameRegion, PearpalServer};
 use chrono::{NaiveDateTime, Utc};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -14,9 +15,18 @@ use tauri::{Emitter, Manager, WebviewWindow};
 use tokio::sync::watch;
 
 const INTERVAL: i64 = 30 * 60;
-const API: &str = "https://x6cn-clickhouse.nuanpaper.com/v1/tlog";
 const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 type Pull = (String, String);
+
+fn tlog_api_for_region(region: GameRegion) -> &'static str {
+    match region {
+        GameRegion::Cn => "https://x6cn-clickhouse.nuanpaper.com/v1/tlog",
+        GameRegion::Eu => "https://x6en-clickhouse.infoldgames.com/v1/tlog",
+        GameRegion::Asia => "https://x6asia-clickhouse.infoldgames.com/v1/tlog",
+        GameRegion::Na => "https://x6us-clickhouse.infoldgames.com/v1/tlog",
+        GameRegion::Tw => "https://x6tw-clickhouse.infoldgames.com/v1/tlog",
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, Default)]
 struct Settings {
@@ -156,13 +166,15 @@ fn valid_key(key: &str) -> bool {
 }
 
 fn load_history(key: &str) -> Result<History, String> {
+    let (expected_region, expected_uid) =
+        super::account_state::parse_account_key(key).ok_or("共鸣记录账号无效。")?;
     let role = super::account_state::read_role(key)?;
     let history: History = serde_json::from_value(role["resonance"].clone())
         .map_err(|_| "无法读取账号的共鸣记录。")?;
     if history.schema_version != 2
         || history.account_key != key
-        || format!("CN:{}", history.uid) != key
-        || history.region != "CN"
+        || history.uid != expected_uid
+        || history.region != expected_region
     {
         return Err("共鸣记录版本或账号不匹配。".into());
     }
@@ -170,7 +182,12 @@ fn load_history(key: &str) -> Result<History, String> {
 }
 
 fn save_history(history: &History) -> Result<(), String> {
-    if !valid_key(&history.account_key) || history.account_key != format!("CN:{}", history.uid) {
+    let Some((expected_region, expected_uid)) =
+        super::account_state::parse_account_key(&history.account_key)
+    else {
+        return Err("共鸣记录账号无效。".into());
+    };
+    if history.uid != expected_uid || history.region != expected_region {
         return Err("共鸣记录账号无效。".into());
     }
     super::account_state::update_role(&history.account_key, |role| {
@@ -656,20 +673,28 @@ fn map_sync_error(app: &tauri::AppHandle, err: SyncError) -> String {
         err.auth,
         err.message
     );
-    if err.auth
-        && super::pearpal::merge_status(json!({
-            "authenticated": false,
-            "error": err.message,
-            "updated_at": Utc::now().timestamp(),
-        }))
-    {
+    let patch = json!({
+        "authenticated": false,
+        "error": err.message,
+        "updated_at": Utc::now().timestamp(),
+    });
+    let merged = match err.pearpal_generation {
+        Some(gen) => super::pearpal::merge_status_if_current(gen, patch),
+        None => super::pearpal::merge_status(patch),
+    };
+    if err.auth && merged {
         let _ = app.emit_to("main", "pearpal-login-changed", false);
     }
     err.message
 }
 
-fn extract_cn_role_uid(info: &Value) -> Result<String, SyncError> {
-    let uid = match &info["data"]["role"]["uid"] {
+fn extract_role_identity(
+    info: &Value,
+    server: PearpalServer,
+    known_uid: Option<&str>,
+) -> Result<(String, GameRegion, u64), SyncError> {
+    let role = &info["data"]["role"];
+    let uid = match &role["uid"] {
         Value::String(uid) => uid.trim().to_string(),
         Value::Number(uid) => uid.to_string(),
         _ => String::new(),
@@ -678,7 +703,7 @@ fn extract_cn_role_uid(info: &Value) -> Result<String, SyncError> {
         // When a PearPal session is half-expired, user/info/get may still return code 0
         // with an empty role object. If this logged-in session previously resolved a UID,
         // treat the sudden disappearance as expired auth so silent keep-alive can recover.
-        if super::pearpal::known_uid().is_some() {
+        if known_uid.is_some() {
             log::warn!(
                 "PearPal user/info/get returned empty role UID for a previously bound session; treating as expired auth"
             );
@@ -686,12 +711,25 @@ fn extract_cn_role_uid(info: &Value) -> Result<String, SyncError> {
         }
         return Err(failure("美鸭梨尚未绑定游戏角色，请在美鸭梨完成绑定。"));
     }
-    if !uid.bytes().all(|c| c.is_ascii_digit())
-        || info["data"]["role"]["zone_id"].as_u64() != Some(1)
-    {
-        return Err(failure("请登录美鸭梨国服角色。"));
+    if uid.len() > 32 || !uid.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(failure("美鸭梨角色 UID 格式无效。"));
     }
-    Ok(uid)
+    let zone_id = role["zone_id"]
+        .as_u64()
+        .or_else(|| role["zone_id"].as_str().and_then(|s| s.parse().ok()));
+    let Some(zone_id) = zone_id else {
+        return Err(failure("美鸭梨角色大区信息缺失，请重新登录。"));
+    };
+    if !server.allows_zone_id(zone_id) {
+        return Err(failure(match server {
+            PearpalServer::Cn => "请登录美鸭梨国服角色。",
+            PearpalServer::Global => "当前国际服美鸭梨绑定角色大区暂不支持。",
+        }));
+    }
+    let Some(region) = GameRegion::from_zone_id(zone_id) else {
+        return Err(failure("当前美鸭梨绑定角色大区暂不支持。"));
+    };
+    Ok((uid, region, zone_id))
 }
 
 #[tauri::command]
@@ -708,29 +746,32 @@ pub async fn pearpal_sync_notebook(
         .map_err(|_| "无法创建美鸭梨连接。".to_string())?;
 
     let mut attempt = 0;
-    let (uid, notebook_response) = loop {
-        let credentials = super::pearpal::credentials()?;
-        let token = credentials["token"]
-            .as_str()
-            .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
-        let openid = credentials["openid"]
-            .as_str()
-            .ok_or_else(|| "美鸭梨登录已过期，请重新登录。".to_string())?;
+    let (creds, uid, region, zone_id, notebook_response) = loop {
+        let creds = super::pearpal::credentials_v2()?;
+        let known_uid = super::pearpal::known_uid();
 
-        let uid_result = async {
+        let identity_result = async {
             let info = response_json(
                 client
-                    .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
-                    .json(&json!({"client_id": 1106, "token": token, "openid": openid})),
+                    .post(format!(
+                        "{}/v1/strategy/user/info/get",
+                        creds.server.api_base()
+                    ))
+                    .json(&json!({
+                        "client_id": creds.server.client_id(),
+                        "token": creds.token,
+                        "openid": creds.openid
+                    })),
             )
             .await?;
             require_success(&info, "美鸭梨账号获取")?;
-            extract_cn_role_uid(&info)
+            extract_role_identity(&info, creds.server, known_uid.as_deref())
         }
-        .await;
+        .await
+        .map_err(|err| err.with_generation(creds.generation));
 
-        let uid = match uid_result {
-            Ok(uid) => uid,
+        let (uid, region, zone_id) = match identity_result {
+            Ok(identity) => identity,
             Err(err) => {
                 if err.auth && attempt == 0 && super::pearpal::try_silent_keepalive(&app).await {
                     attempt += 1;
@@ -740,8 +781,11 @@ pub async fn pearpal_sync_notebook(
             }
         };
 
-        match fetch_notebook_response(&client, token, openid).await {
-            Ok(response) => break (uid, response),
+        match fetch_notebook_response(&client, creds.server, &creds.token, &creds.openid)
+            .await
+            .map_err(|err| err.with_generation(creds.generation))
+        {
+            Ok(response) => break (creds, uid, region, zone_id, response),
             Err(err) => {
                 if err.auth && attempt == 0 && super::pearpal::try_silent_keepalive(&app).await {
                     attempt += 1;
@@ -752,12 +796,18 @@ pub async fn pearpal_sync_notebook(
         }
     };
 
-    super::pearpal::merge_status(json!({
-        "uid": uid,
-        "authenticated": true,
-        "error": "",
-    }));
-    let account_key = format!("CN:{uid}");
+    super::pearpal::merge_status_if_current(
+        creds.generation,
+        json!({
+            "server": creds.server.as_str(),
+            "uid": uid,
+            "zone_id": zone_id,
+            "region": region.as_str(),
+            "authenticated": true,
+            "error": "",
+        }),
+    );
+    let account_key = format!("{}:{uid}", region.as_str());
     let role = super::account_state::read_role(&account_key)?;
     let mut history = if role["resonance"].is_object() {
         load_history(&account_key)?
@@ -766,15 +816,22 @@ pub async fn pearpal_sync_notebook(
             schema_version: 2,
             account_key: account_key.clone(),
             uid,
-            region: "CN".into(),
+            region: region.as_str().into(),
             last_success: None,
             banners: BTreeMap::new(),
             notebook: Notebook::default(),
         }
     };
-    save_pearpal_notebook_observations(&client, &account_key, &notebook_response, Some(&app), true)
-        .await
-        .map_err(|e| map_sync_error(&app, e))?;
+    save_pearpal_notebook_observations(
+        &client,
+        creds.server,
+        &account_key,
+        &notebook_response,
+        Some(&app),
+        true,
+    )
+    .await
+    .map_err(|e| map_sync_error(&app, e.with_generation(creds.generation)))?;
     let rows = parse_notebook_pulls(&notebook_response).ok();
     if let Some(rows) = rows {
         if merge_notebook(&mut history.notebook, rows).is_ok() {
@@ -820,12 +877,22 @@ pub fn resonance_export(window: WebviewWindow, account_key: String) -> Result<St
 struct SyncError {
     message: String,
     auth: bool,
+    pearpal_generation: Option<u64>,
+}
+impl SyncError {
+    fn with_generation(mut self, generation: u64) -> Self {
+        if self.pearpal_generation.is_none() {
+            self.pearpal_generation = Some(generation);
+        }
+        self
+    }
 }
 impl From<String> for SyncError {
     fn from(message: String) -> Self {
         Self {
             message,
             auth: false,
+            pearpal_generation: None,
         }
     }
 }
@@ -836,6 +903,7 @@ fn auth_error() -> SyncError {
     SyncError {
         message: "美鸭梨登录已过期，请重新登录。".into(),
         auth: true,
+        pearpal_generation: None,
     }
 }
 
@@ -930,6 +998,7 @@ fn load_blessing_suit_rarities() -> BTreeMap<String, u64> {
 
 async fn save_pearpal_notebook_observations(
     client: &reqwest::Client,
+    server: PearpalServer,
     account_key: &str,
     notebook_response: &Value,
     app: Option<&tauri::AppHandle>,
@@ -937,8 +1006,8 @@ async fn save_pearpal_notebook_observations(
 ) -> Result<Value, SyncError> {
     let suit_res = match response_json(
         client
-            .post("https://myl-api.nuanpaper.com/v1/strategy/main/suit/list")
-            .json(&json!({"client_id": 1106})),
+            .post(format!("{}/v1/strategy/main/suit/list", server.api_base()))
+            .json(&json!({"client_id": server.client_id()})),
     )
     .await
     {
@@ -1105,7 +1174,7 @@ async fn save_pearpal_notebook_observations(
         })
         .unwrap_or_default();
 
-    let uid = account_key.strip_prefix("CN:").unwrap_or("");
+    let (region, uid) = super::account_state::parse_account_key(account_key).unwrap_or(("CN", ""));
     let updated_at = Utc::now().to_rfc3339();
     let summary_json = json!({
         "login_days": self_info["login_days"],
@@ -1126,6 +1195,8 @@ async fn save_pearpal_notebook_observations(
         let payload = if catalog_ready {
             json!({
                 "schema_version": 2,
+                "account_key": account_key,
+                "region": region,
                 "uid": uid,
                 "updated_at": updated_at,
                 "five_star_colors": five_star_colors,
@@ -1135,6 +1206,8 @@ async fn save_pearpal_notebook_observations(
             })
         } else {
             let mut next = json!({
+                "account_key": account_key,
+                "region": region,
                 "uid": uid,
                 "updated_at": updated_at,
                 "dispatch": dispatch,
@@ -1169,13 +1242,21 @@ async fn save_pearpal_notebook_observations(
 
 async fn fetch_notebook_response(
     client: &reqwest::Client,
+    server: PearpalServer,
     token: &str,
     openid: &str,
 ) -> Result<Value, SyncError> {
     let response = response_value(
         client
-            .post("https://myl-api.nuanpaper.com/v1/strategy/user/note/book/info")
-            .json(&json!({"client_id": 1106, "token": token, "openid": openid})),
+            .post(format!(
+                "{}/v1/strategy/user/note/book/info",
+                server.api_base()
+            ))
+            .json(&json!({
+                "client_id": server.client_id(),
+                "token": token,
+                "openid": openid
+            })),
         true,
     )
     .await?;
@@ -1232,6 +1313,7 @@ fn parse_notebook_pulls(response: &Value) -> Result<Vec<NotebookPull>, SyncError
 
 async fn fetch_notebook(
     client: &reqwest::Client,
+    server: PearpalServer,
     token: &str,
     openid: &str,
     account_key: Option<&str>,
@@ -1240,10 +1322,17 @@ async fn fetch_notebook(
     // This endpoint returns one compressed snapshot. Observed records are
     // grouped by pool with increasing pool_cnt; the sequence is an identity,
     // not a pagination cursor. Keep this independent of paged resonance history.
-    let response = fetch_notebook_response(client, token, openid).await?;
+    let response = fetch_notebook_response(client, server, token, openid).await?;
     if let Some(account_key) = account_key {
-        let _ =
-            save_pearpal_notebook_observations(client, account_key, &response, app, false).await;
+        let _ = save_pearpal_notebook_observations(
+            client,
+            server,
+            account_key,
+            &response,
+            app,
+            false,
+        )
+        .await;
     }
     parse_notebook_pulls(&response)
 }
@@ -1444,7 +1533,8 @@ async fn worker(app: tauri::AppHandle, state: Arc<ResonanceState>) {
                                 error.message
                             );
                             if error.auth {
-                                auth_expired_msg = Some(error.message.clone());
+                                auth_expired_msg =
+                                    Some((error.pearpal_generation, error.message.clone()));
                                 message = Some(error.message);
                             }
                         }
@@ -1468,12 +1558,17 @@ async fn worker(app: tauri::AppHandle, state: Arc<ResonanceState>) {
                     });
                 }
             }
-            if let Some(err_msg) = auth_expired_msg {
-                if super::pearpal::merge_status(json!({
+            if let Some((pearpal_gen, err_msg)) = auth_expired_msg {
+                let patch = json!({
                     "authenticated": false,
                     "error": err_msg,
                     "updated_at": Utc::now().timestamp(),
-                })) {
+                });
+                let merged = match pearpal_gen {
+                    Some(gen) => super::pearpal::merge_status_if_current(gen, patch),
+                    None => super::pearpal::merge_status(patch),
+                };
+                if merged {
                     let _ = app.emit_to("main", "pearpal-login-changed", false);
                 }
             }
@@ -1496,12 +1591,11 @@ async fn synchronize(
     state: &ResonanceState,
     generation: u64,
 ) -> Result<usize, SyncError> {
-    let credentials = super::pearpal::credentials().map_err(|message| SyncError {
+    let creds = super::pearpal::credentials_v2().map_err(|message| SyncError {
         message,
         auth: true,
+        pearpal_generation: None,
     })?;
-    let token = credentials["token"].as_str().ok_or_else(auth_error)?;
-    let openid = credentials["openid"].as_str().ok_or_else(auth_error)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(25))
@@ -1509,14 +1603,34 @@ async fn synchronize(
         .map_err(|_| failure("无法创建共鸣记录连接。"))?;
     let info = response_json(
         client
-            .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
-            .json(&json!({"client_id":1106,"token":token,"openid":openid})),
+            .post(format!(
+                "{}/v1/strategy/user/info/get",
+                creds.server.api_base()
+            ))
+            .json(&json!({
+                "client_id": creds.server.client_id(),
+                "token": creds.token,
+                "openid": creds.openid
+            })),
     )
-    .await?;
-    require_success(&info, "美鸭梨账号获取")?;
-    let uid = extract_cn_role_uid(&info)?;
-    super::pearpal::merge_status(json!({ "uid": uid }));
-    let account_key = format!("CN:{uid}");
+    .await
+    .map_err(|err| err.with_generation(creds.generation))?;
+    require_success(&info, "美鸭梨账号获取")
+        .map_err(|err| err.with_generation(creds.generation))?;
+    let known_uid = super::pearpal::known_uid();
+    let (uid, region, zone_id) = extract_role_identity(&info, creds.server, known_uid.as_deref())
+        .map_err(|err| err.with_generation(creds.generation))?;
+    super::pearpal::merge_status_if_current(
+        creds.generation,
+        json!({
+            "server": creds.server.as_str(),
+            "uid": uid,
+            "zone_id": zone_id,
+            "region": region.as_str(),
+        }),
+    );
+    let account_key = format!("{}:{uid}", region.as_str());
+    let tlog_api = tlog_api_for_region(region);
     let role = super::account_state::read_role(&account_key)?;
     let mut history = if role["resonance"].is_object() {
         load_history(&account_key)?
@@ -1525,7 +1639,7 @@ async fn synchronize(
             schema_version: 2,
             account_key: account_key.clone(),
             uid,
-            region: "CN".into(),
+            region: region.as_str().into(),
             last_success: None,
             banners: BTreeMap::new(),
             notebook: Notebook::default(),
@@ -1552,9 +1666,16 @@ async fn synchronize(
         inner.page = 0;
     }
     state.publish(app);
-    match fetch_notebook(&client, token, openid, Some(&account_key), Some(app))
-        .await
-        .and_then(|rows| merge_notebook(&mut history.notebook, rows))
+    match fetch_notebook(
+        &client,
+        creds.server,
+        &creds.token,
+        &creds.openid,
+        Some(&account_key),
+        Some(app),
+    )
+    .await
+    .and_then(|rows| merge_notebook(&mut history.notebook, rows))
     {
         Ok(count) => {
             notebook_added = count;
@@ -1563,13 +1684,13 @@ async fn synchronize(
                 last_commit = Instant::now();
             }
         }
-        Err(error) => errors.push(error),
+        Err(error) => errors.push(error.with_generation(creds.generation)),
     }
     let authorization = async {
-        let verification = response_json(client.get(format!("{API}/verify")).query(&[
-            ("token", token),
+        let verification = response_json(client.get(format!("{tlog_api}/verify")).query(&[
+            ("token", creds.token.as_str()),
             ("roleid", history.uid.as_str()),
-            ("id", openid),
+            ("id", creds.openid.as_str()),
         ]))
         .await?;
         require_success(&verification, "共鸣记录授权")?;
@@ -1591,7 +1712,7 @@ async fn synchronize(
             let prev_since = entry.incremental_since;
             let prev_gap = entry.possible_gap;
             let fetched = fetch_banner(
-                &client, authority, &end_time, banner, &entry, app, state, completed,
+                &client, tlog_api, authority, &end_time, banner, &entry, app, state, completed,
             )
             .await;
             match fetched {
@@ -1615,7 +1736,7 @@ async fn synchronize(
                 Err(error) => {
                     log::warn!("Resonance banner {}: {}", banner.id, error.message);
                     let auth = error.auth;
-                    errors.push(error);
+                    errors.push(error.with_generation(creds.generation));
                     if auth {
                         break;
                     }
@@ -1624,7 +1745,7 @@ async fn synchronize(
             state.inner.lock().unwrap().completed = completed + 1;
         }
     } else if let Err(error) = authorization {
-        errors.push(error);
+        errors.push(error.with_generation(creds.generation));
     }
     if !errors.is_empty() {
         if dirty {
@@ -1632,6 +1753,7 @@ async fn synchronize(
         }
         return Err(SyncError {
             auth: errors.iter().any(|e| e.auth),
+            pearpal_generation: Some(creds.generation),
             message: format!(
                 "{} 项同步未完成：{} 已保存成功获取的记录。",
                 errors.len(),
@@ -1670,6 +1792,7 @@ fn commit_history(
 
 async fn fetch_banner(
     client: &reqwest::Client,
+    tlog_api: &str,
     authority: &str,
     end_time: &str,
     banner: &Banner,
@@ -1702,7 +1825,7 @@ async fn fetch_banner(
         state.progress(app, banner, page, completed);
         let response = response_json(
             client
-                .get(format!("{API}/query"))
+                .get(format!("{tlog_api}/query"))
                 .header("X-Authority", authority)
                 .query(&[
                     ("page", page.to_string()),
@@ -1842,4 +1965,75 @@ fn parse_page(data: &Value) -> Result<Vec<Pull>, SyncError> {
             Ok((time.to_owned(), item.to_owned()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tlog_api_maps_all_five_regions() {
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Cn),
+            "https://x6cn-clickhouse.nuanpaper.com/v1/tlog"
+        );
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Eu),
+            "https://x6en-clickhouse.infoldgames.com/v1/tlog"
+        );
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Asia),
+            "https://x6asia-clickhouse.infoldgames.com/v1/tlog"
+        );
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Na),
+            "https://x6us-clickhouse.infoldgames.com/v1/tlog"
+        );
+        assert_eq!(
+            tlog_api_for_region(GameRegion::Tw),
+            "https://x6tw-clickhouse.infoldgames.com/v1/tlog"
+        );
+    }
+
+    #[test]
+    fn extract_role_identity_validates_server_and_region_boundaries() {
+        let cn = json!({"data": {"role": {"uid": "100123", "zone_id": 1}}});
+        assert_eq!(
+            extract_role_identity(&cn, PearpalServer::Cn, None).unwrap(),
+            ("100123".to_string(), GameRegion::Cn, 1)
+        );
+        assert!(extract_role_identity(&cn, PearpalServer::Global, None).is_err());
+
+        for (zone_id, expected) in [
+            (2u64, GameRegion::Eu),
+            (4u64, GameRegion::Asia),
+            (6u64, GameRegion::Na),
+            (8u64, GameRegion::Tw),
+        ] {
+            let global = json!({"data": {"role": {"uid": 400123456u64, "zone_id": zone_id}}});
+            assert_eq!(
+                extract_role_identity(&global, PearpalServer::Global, None).unwrap(),
+                ("400123456".to_string(), expected, zone_id)
+            );
+            assert!(extract_role_identity(&global, PearpalServer::Cn, None).is_err());
+        }
+
+        // String zone_id is accepted too.
+        let str_zone = json!({"data": {"role": {"uid": "400999", "zone_id": "4"}}});
+        assert_eq!(
+            extract_role_identity(&str_zone, PearpalServer::Global, None).unwrap(),
+            ("400999".to_string(), GameRegion::Asia, 4)
+        );
+
+        // Unknown zone_id or bad UID must fail.
+        let bad_zone = json!({"data": {"role": {"uid": "400999", "zone_id": 99}}});
+        assert!(extract_role_identity(&bad_zone, PearpalServer::Global, None).is_err());
+
+        // Previously known UID disappearing indicates expired auth.
+        let empty = json!({"data": {"role": {"uid": ""}}});
+        let err_known = extract_role_identity(&empty, PearpalServer::Global, Some("400999")).unwrap_err();
+        assert!(err_known.auth);
+        let err_unbound = extract_role_identity(&empty, PearpalServer::Global, None).unwrap_err();
+        assert!(!err_unbound.auth);
+    }
 }

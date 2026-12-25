@@ -126,11 +126,28 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
   const [filter, setFilter] = useState('missing');
   const [listRegion, setListRegion] = useState<'all' | CollectionRegion>('all');
   const [syncingPearpal, setSyncingPearpal] = useState(false);
+  const [migratingRegion, setMigratingRegion] = useState(false);
   const pearpalStatus = usePearpalStore((s) => s.status);
   const pearpalBusy = usePearpalStore((s) => s.busy);
   const pearpalState = getPearpalLoginState(pearpalStatus);
+  const localRegion = data?.region || data?.account_key?.split(':')[0] || 'CN';
+  const pearpalRegion = pearpalStatus.region || (pearpalStatus.server === 'global' ? undefined : 'CN');
+  const canClaimLegacyCn = Boolean(
+    isTauri() &&
+      pearpalState === 'logged_in' &&
+      pearpalStatus.uid &&
+      data?.uid &&
+      pearpalStatus.uid === data.uid &&
+      localRegion === 'CN' &&
+      pearpalRegion &&
+      pearpalRegion !== 'CN',
+  );
   const pearpalUidMismatch = Boolean(
-    pearpalState === 'logged_in' && pearpalStatus.uid && data?.uid && pearpalStatus.uid !== data.uid,
+    pearpalState === 'logged_in' &&
+      pearpalStatus.uid &&
+      data?.uid &&
+      !canClaimLegacyCn &&
+      (pearpalStatus.uid !== data.uid || (pearpalRegion && pearpalRegion !== localRegion)),
   );
   const [extraBling, setExtraBling] = useState(0);
   const [extraParticles, setExtraParticles] = useState(0);
@@ -181,17 +198,45 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
   const queueRank = glowIdx < 0 ? null : glowIdx + 1;
   const precedingNames = glowIdx > 0 ? enabledGoals.slice(0, glowIdx).map((g) => REALM_GOAL_LABELS[g]) : [];
 
+  const migrateLegacyCnAccount = async () => {
+    if (!isTauri() || migratingRegion || !data?.uid || !pearpalRegion || pearpalRegion === 'CN') return;
+    setMigratingRegion(true);
+    try {
+      await invoke('migrate_cn_account_to_region', {
+        uid: data.uid,
+        targetRegion: pearpalRegion,
+      });
+      await refresh();
+      toast.success(`已将本地历史存档迁移并切换至 ${pearpalRegion}:${data.uid}`);
+    } catch (reason) {
+      toast.error(String(reason));
+    } finally {
+      setMigratingRegion(false);
+    }
+  };
+
   const syncPearpal = async () => {
     if (!isTauri() || syncingPearpal) return;
     setSyncingPearpal(true);
     try {
-      const synced = await invoke<{ uid?: string; five_star_colors?: CollectionKey[] }>('pearpal_sync_notebook');
+      const synced = await invoke<{ uid?: string; region?: string; five_star_colors?: CollectionKey[] }>('pearpal_sync_notebook');
       await refresh();
       void refreshPearpalStatus({ silent: true });
-      const currentUid = useAccountStateStore.getState().data?.uid;
-      if (synced?.uid && currentUid && synced.uid !== currentUid) {
+      const latestData = useAccountStateStore.getState().data;
+      const currentUid = latestData?.uid;
+      const currentRegion = latestData?.region || latestData?.account_key?.split(':')[0] || 'CN';
+      const syncedRegion = synced?.region || pearpalRegion || 'CN';
+      if (synced?.uid && currentUid && synced.uid === currentUid && currentRegion === 'CN' && syncedRegion !== 'CN') {
+        toast.info(
+          `已同步国际服（${syncedRegion}）美鸭梨手账；如需将旧本地记录合并到该大区，请点击页面提示中的迁移按钮`,
+        );
+      } else if (
+        synced?.uid &&
+        currentUid &&
+        (synced.uid !== currentUid || syncedRegion !== currentRegion)
+      ) {
         toast.warning(
-          `已同步美鸭梨账号（UID ${synced.uid}），但当前页面显示的是游戏账号 UID ${currentUid}；请切换美鸭梨账号以核对当前角色`,
+          `已同步美鸭梨账号（${syncedRegion}:${synced.uid}），但当前页面显示的是游戏账号 ${currentRegion}:${currentUid}；请切换美鸭梨账号以核对当前角色`,
         );
       } else {
         const unlockedCount = Array.isArray(synced?.five_star_colors) ? synced.five_star_colors.length : 0;
@@ -328,12 +373,30 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
         </>
       ),
     });
+  if (canClaimLegacyCn && pearpalRegion)
+    notices.push({
+      tone: 'warn',
+      text: (
+        <>
+          检测到同 UID（{data?.uid}）的历史本地存档保存在旧国服目录（CN），而当前登录的美鸭梨角色为国际服（{pearpalRegion}）。如果你此前在国际服游玩时积累了本地扫描记录，可确认合并迁移（原文件会自动保留备份）；若不是同一角色请忽略。
+          <button
+            type="button"
+            disabled={migratingRegion}
+            onClick={() => void migrateLegacyCnAccount()}
+            className="ml-1.5 font-medium underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
+          >
+            {migratingRegion ? '迁移中…' : `迁移本地记录到 ${pearpalRegion}`}
+          </button>
+        </>
+      ),
+    });
   if (pearpalUidMismatch)
     notices.push({
       tone: 'warn',
       text: (
         <>
-          当前登录的美鸭梨账号（UID {pearpalStatus.uid}）与本页角色（UID {data?.uid}）不一致。
+          当前登录的美鸭梨账号（{pearpalRegion ? `${pearpalRegion}:` : 'UID '}
+          {pearpalStatus.uid}）与本页角色（{localRegion}:{data?.uid}）不一致。
           <button
             type="button"
             onClick={() => void openPearpalLogin({ switchAccount: true })}
@@ -449,7 +512,7 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
                   title={
                     pearpalState === 'expired'
                       ? '美鸭梨登录已过期，重新登录后可核对图鉴'
-                      : '登录美鸭梨国服账号后，可一键核对祝福闪光图鉴'
+                      : '登录美鸭梨账号后，可一键核对祝福闪光图鉴'
                   }
                 >
                   <PearPalIcon className="h-3.5 w-3.5" />

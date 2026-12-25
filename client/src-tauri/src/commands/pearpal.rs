@@ -525,15 +525,6 @@ pub(super) fn credentials_v2() -> Result<PearpalCredentials, String> {
     parse_credentials_payload(&raw, generation)
 }
 
-// Legacy CN-only credentials accessor kept for unadapted callers until PR3/PR4 migrate to credentials_v2.
-pub(super) fn credentials() -> Result<Value, String> {
-    let creds = credentials_v2()?;
-    if creds.server != PearpalServer::Cn {
-        return Err("当前已登录国际服美鸭梨，此功能尚未适配国际服。".into());
-    }
-    Ok(json!({ "token": creds.token, "openid": creds.openid }))
-}
-
 fn credentials_unlocked() -> Result<Value, String> {
     let encrypted =
         std::fs::read(directory()?.join("login.dat")).map_err(|_| "请先登录美鸭梨。")?;
