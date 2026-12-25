@@ -1,7 +1,7 @@
 // What to check after a task fails. Task-level messages above it name the failed
 // step; these lines list the preconditions users can act on, from docs/manual.md.
 const HINTS: Record<string, string> = {
-  __MXU_PRETASK__start_game: '可在任务选项中填写官方启动器 launcher.exe 的路径，并确认启动器能手动打开游戏。',
+  __MXU_PRETASK__start_game: '可在任务选项中切换启动方式（官方启动器或跳过启动器），或填写 launcher.exe / InfinityNikki.exe 的路径，并确认游戏能手动打开。',
   dig: '请确认美鸭梨挖掘已解锁。',
   zhaoxi: '请确认心愿涉及的地图和能力已解锁，并将朝夕心愿排在幻境挑战之前；小游戏和制作服装类心愿需要手动完成。',
   realm_challenge: '请确认关卡、困难难度和快速挑战已解锁，并清除祝福闪光仓库的筛选。',

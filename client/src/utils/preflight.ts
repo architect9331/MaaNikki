@@ -76,8 +76,8 @@ export async function preflightIssues(instance: Instance): Promise<PreflightIssu
   if (path && isTauri()) {
     const exists = await invoke<boolean>('local_file_exists', { filename: path }).catch(() => true);
     if (!exists) {
-      issues.push({ id: 'launcher-missing', title: '找不到填写的官方启动器',
-        detail: `「${path}」不存在。可以重新选择 launcher.exe，或清空让软件自动查找。` });
+      issues.push({ id: 'launcher-missing', title: '找不到填写的启动程序',
+        detail: `「${path}」不存在。可以重新选择 launcher.exe 或 InfinityNikki.exe，或清空让软件自动查找。` });
     }
   }
 

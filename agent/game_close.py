@@ -499,6 +499,42 @@ def _match_launcher_windows(api, resolved):
     return targets
 
 
+def _has_matching_launcher_process(api, resolved):
+    """True if a launcher process matching this install may be running, False only when proven absent.
+
+    Returns True conservatively when process enumeration or image path inspection fails
+    (e.g. elevated launcher process), so skipping the appear wait never races a real launcher.
+    """
+    if not hasattr(api, "list_processes"):
+        return True
+    root = str(resolved.parent).lower().rstrip("\\") + "\\"
+    resolved_low = str(resolved).lower()
+    try:
+        procs = api.list_processes()
+    except OSError:
+        return True
+    for pid, name in procs:
+        if (name or "").lower() not in (LAUNCHER_IMAGE, LAUNCHER_HELPER_IMAGE):
+            continue
+        try:
+            handle = api.open_process(pid, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)
+        except OSError:
+            return True
+        try:
+            image_path = api.process_image(handle)
+        except OSError:
+            return True
+        finally:
+            try:
+                api.close_handle(handle)
+            except OSError:
+                pass
+        image_low = str(PureWindowsPath(image_path)).lower()
+        if image_low == resolved_low or image_low.startswith(root):
+            return True
+    return False
+
+
 def close_launcher(api, *, launcher_path, stopped=lambda: False,
                    grace_seconds=LAUNCHER_GRACE_SECONDS, clock=time.monotonic,
                    sleep=time.sleep, appear_seconds=LAUNCHER_APPEAR_SECONDS):
@@ -517,6 +553,9 @@ def close_launcher(api, *, launcher_path, stopped=lambda: False,
     details = {"launcher_path": str(resolved)}
     handles = []
     try:
+        if not _has_matching_launcher_process(api, resolved):
+            details.update(waited_seconds=0.0, launcher_running=False)
+            return CloseResult("already_stopped", "未检测到运行中的官方启动器，跳过关闭。", details)
         deadline = clock() + max(0.0, float(appear_seconds))
         targets = []
         while True:

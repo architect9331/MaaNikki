@@ -5,12 +5,14 @@ import configparser
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from threading import Timer
@@ -35,6 +37,74 @@ for _stream in (sys.stdout, sys.stderr):
             pass
 
 PROGRAMS = ("InfinityNikki.exe", "X6Game.exe", "X6Game-Win64-Shipping.exe")
+DIRECT_LAUNCH_ARG = "-SkipLauncherTokenCheck"
+DIRECT_LAUNCH_WINDOW_TIMEOUT = 120.0
+DIRECT_RESTART_SELF_RELAUNCH_WAIT = 12.0
+DIRECT_LAUNCH_RESOLUTIONS: dict[str, tuple[int, int]] = {
+    "1280x720": (1280, 720),
+    "1600x900": (1600, 900),
+    "1920x1080": (1920, 1080),
+    "2560x1440": (2560, 1440),
+}
+LAUNCHER_INSTALL_NAMES = (
+    "InfinityNikki Launcher",
+    "InfinityNikkiBili Launcher",
+    "InfinityNikkiGlobal Launcher",
+)
+
+
+@dataclass(frozen=True)
+class LaunchTargets:
+    launcher: Path | None = None
+    direct_exe: Path | None = None
+
+
+class _LauncherFallbackRequested(RuntimeError):
+    def __init__(self, reason: str, hwnd: int | None, remaining: float):
+        super().__init__(reason)
+        self.reason = reason
+        self.hwnd = hwnd
+        self.remaining = remaining
+
+
+def resolve_start_game_mode(options=None) -> str:
+    """Read StartGameMode ('launcher' | 'skip_launcher'), defaulting to 'launcher'."""
+    if not isinstance(options, dict):
+        return "launcher"
+    raw = options.get("StartGameMode")
+    if isinstance(raw, dict):
+        raw = raw.get("caseName")
+    if isinstance(raw, str) and raw.strip().lower() in {"skiplauncher", "skip_launcher"}:
+        return "skip_launcher"
+    return "launcher"
+
+
+def resolve_launcher_fallback(options=None) -> bool:
+    """Read StartGameFallback (bool), defaulting to True."""
+    if not isinstance(options, dict):
+        return True
+    raw = options.get("StartGameFallback")
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, dict):
+        if isinstance(raw.get("value"), bool):
+            return raw["value"]
+        raw = raw.get("caseName")
+    if isinstance(raw, str):
+        return raw.strip().lower() not in {"no", "false", "0", "off"}
+    return True
+
+
+def resolve_start_game_resolution(options=None) -> tuple[int, int] | None:
+    """Read StartGameResolution as a validated 16:9 (width, height) pair, or None for default."""
+    if not isinstance(options, dict):
+        return None
+    raw = options.get("StartGameResolution")
+    if isinstance(raw, dict):
+        raw = raw.get("caseName")
+    if isinstance(raw, str):
+        return DIRECT_LAUNCH_RESOLUTIONS.get(raw.strip().lower())
+    return None
 
 
 def resolve_focus_lost_mode(options=None) -> str:
@@ -244,48 +314,203 @@ def game_window():
     return found[0] if found else None
 
 
-def resolve_program(value):
-    """Accept the official launcher, including migration from old client paths."""
-    if value:
-        path = Path(os.path.expandvars(value.strip().strip('"'))).expanduser()
-        if path.is_file():
-            if path.name.lower() == "launcher.exe":
-                return path.resolve()
-            if path.name.lower() in {name.lower() for name in PROGRAMS}:
-                for folder in path.resolve().parents:
-                    candidate = folder / "launcher.exe"
-                    if candidate.is_file():
-                        return candidate
-        raise ValueError("请选择官方启动器 launcher.exe；不能直接运行游戏客户端。")
+def _find_direct_exe_under(folder: Path) -> Path | None:
+    """Locate InfinityNikki.exe under a launcher root or game install directory."""
+    if not folder or not folder.is_dir():
+        return None
+    direct_candidates = [
+        folder / "InfinityNikki.exe",
+        folder / "InfinityNikki" / "InfinityNikki.exe",
+        folder / "InfinityNikkiGlobal" / "InfinityNikki.exe",
+        folder / "InfinityNikkiBili" / "InfinityNikki.exe",
+    ]
+    for candidate in direct_candidates:
+        try:
+            if candidate.is_file():
+                return candidate.resolve()
+        except OSError:
+            pass
+    try:
+        for child in folder.iterdir():
+            if not child.is_dir():
+                continue
+            candidate = child / "InfinityNikki.exe"
+            if candidate.is_file() and (child / "X6Game").is_dir():
+                return candidate.resolve()
+    except OSError:
+        pass
+    return None
+
+
+def _iter_official_installs():
+    """Yield (launcher_exe | None, game_dir | None) from official registry and config.ini."""
     import winreg
-    launcher_names = (
-        "InfinityNikki Launcher",
-        "InfinityNikkiBili Launcher",
-        "InfinityNikkiGlobal Launcher",
-    )
-    for launcher_name in launcher_names:
+
+    local_app_data = Path(os.environ.get("LOCALAPPDATA", ""))
+    for launcher_name in LAUNCHER_INSTALL_NAMES:
+        reg_launcher = None
         reg_key = rf"Software\{launcher_name}"
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_key) as key:
                 folder = Path(winreg.QueryValueEx(key, "")[0])
                 candidate = folder / "launcher.exe"
                 if candidate.is_file():
-                    return candidate.resolve()
+                    reg_launcher = candidate.resolve()
         except OSError:
             pass
-    local_app_data = Path(os.environ.get("LOCALAPPDATA", ""))
-    for launcher_dir in launcher_names:
-        config_path = local_app_data / launcher_dir / "config.ini"
-        config = configparser.ConfigParser(interpolation=None)
+
+        cfg_game_dir = None
+        cfg_launcher = None
+        config_path = local_app_data / launcher_name / "config.ini"
         if config_path.is_file():
-            config.read(config_path, encoding="utf-8-sig")
-            directory = config.get("Download", "gameDir", fallback="").strip().strip('"')
-            if directory:
-                folder = Path(directory)
-                for base in (folder, folder.parent):
-                    candidate = base / "launcher.exe"
-                    if candidate.is_file():
-                        return candidate.resolve()
+            config = configparser.ConfigParser(interpolation=None)
+            try:
+                config.read(config_path, encoding="utf-8-sig")
+            except configparser.Error:
+                config = None
+            if config is not None:
+                directory = config.get("Download", "gameDir", fallback="").strip().strip('"')
+                if directory:
+                    folder = Path(directory)
+                    if folder.is_dir():
+                        cfg_game_dir = folder.resolve()
+                    for base in (folder, folder.parent):
+                        candidate = base / "launcher.exe"
+                        if candidate.is_file():
+                            cfg_launcher = candidate.resolve()
+                            break
+
+        launcher = reg_launcher or cfg_launcher
+        if launcher is not None or cfg_game_dir is not None:
+            yield launcher, cfg_game_dir
+
+
+def _find_steam_direct_exe() -> Path | None:
+    """Fallback discovery for Steam installs when no official launcher is registered."""
+    import winreg
+
+    steam_roots = []
+    for key_path, value_name in (
+        (r"Software\Valve\Steam", "SteamPath"),
+        (r"Software\Valve\Steam", "SteamExe"),
+    ):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+                raw = winreg.QueryValueEx(key, value_name)[0]
+                if raw:
+                    p = Path(raw)
+                    root = p.parent if p.suffix.lower() == ".exe" else p
+                    if root.is_dir():
+                        steam_roots.append(root.resolve())
+        except OSError:
+            pass
+
+    libraries = []
+    seen = set()
+
+    def add_lib(path: Path):
+        try:
+            resolved = path.resolve()
+            key = str(resolved).lower()
+            if key not in seen and resolved.is_dir():
+                seen.add(key)
+                libraries.append(resolved)
+        except OSError:
+            pass
+
+    for root in steam_roots:
+        add_lib(root)
+        vdf = root / "steamapps" / "libraryfolders.vdf"
+        if vdf.is_file():
+            try:
+                text = vdf.read_text(encoding="utf-8", errors="ignore")
+                for match in re.finditer(r'"path"\s+"([^"]+)"', text):
+                    add_lib(Path(match.group(1).replace("\\\\", "\\")))
+            except OSError:
+                pass
+
+    for lib in libraries:
+        for game_folder in ("Infinity Nikki", "InfinityNikki", "InfinityNikkiGlobal"):
+            found = _find_direct_exe_under(lib / "steamapps" / "common" / game_folder)
+            if found is not None:
+                return found
+    return None
+
+
+def resolve_launch_targets(value) -> LaunchTargets:
+    """Resolve both official launcher.exe and direct InfinityNikki.exe for one install."""
+    if value:
+        path = Path(os.path.expandvars(value.strip().strip('"'))).expanduser()
+        if not path.is_file():
+            raise ValueError("找不到填写的启动程序，请重新选择 launcher.exe 或 InfinityNikki.exe，或留空自动查找。")
+        resolved = path.resolve()
+        low_name = resolved.name.lower()
+        if low_name == "launcher.exe":
+            direct = None
+            for inst_launcher, inst_game_dir in _iter_official_installs():
+                if inst_launcher is not None and inst_launcher == resolved and inst_game_dir is not None:
+                    direct = _find_direct_exe_under(inst_game_dir)
+                    if direct is not None:
+                        break
+            if direct is None:
+                direct = _find_direct_exe_under(resolved.parent)
+            return LaunchTargets(launcher=resolved, direct_exe=direct)
+
+        if low_name in {name.lower() for name in PROGRAMS}:
+            direct = resolved if low_name == "infinitynikki.exe" else None
+            launcher = None
+            for folder in resolved.parents:
+                if direct is None:
+                    cand_direct = folder / "InfinityNikki.exe"
+                    if cand_direct.is_file():
+                        direct = cand_direct.resolve()
+                if launcher is None:
+                    cand_launcher = folder / "launcher.exe"
+                    if cand_launcher.is_file():
+                        launcher = cand_launcher.resolve()
+                if direct is not None and launcher is not None:
+                    break
+            if launcher is None:
+                for inst_launcher, inst_game_dir in _iter_official_installs():
+                    if inst_launcher is not None and inst_game_dir is not None:
+                        try:
+                            if resolved.is_relative_to(inst_game_dir):
+                                launcher = inst_launcher
+                                break
+                        except ValueError:
+                            pass
+            return LaunchTargets(launcher=launcher, direct_exe=direct)
+
+        raise ValueError("请选择官方启动器 launcher.exe 或游戏引导程序 InfinityNikki.exe。")
+
+    first_launcher = None
+    first_direct = None
+    for inst_launcher, inst_game_dir in _iter_official_installs():
+        direct = _find_direct_exe_under(inst_game_dir) if inst_game_dir is not None else None
+        if direct is None and inst_launcher is not None:
+            direct = _find_direct_exe_under(inst_launcher.parent)
+        if inst_launcher is not None and direct is not None:
+            return LaunchTargets(launcher=inst_launcher, direct_exe=direct)
+        if first_launcher is None and inst_launcher is not None:
+            first_launcher = inst_launcher
+        if first_direct is None and direct is not None:
+            first_direct = direct
+
+    if first_launcher is not None or first_direct is not None:
+        return LaunchTargets(launcher=first_launcher, direct_exe=first_direct)
+
+    steam_direct = _find_steam_direct_exe()
+    if steam_direct is not None:
+        return LaunchTargets(launcher=None, direct_exe=steam_direct)
+
+    raise ValueError("未找到官方启动器或游戏程序，请在启动游戏任务中选择 launcher.exe 或 InfinityNikki.exe。")
+
+
+def resolve_program(value):
+    """Accept the official launcher, including migration from old client paths."""
+    targets = resolve_launch_targets(value)
+    if targets.launcher is not None:
+        return targets.launcher
     raise ValueError("未找到官方启动器，请在启动游戏任务中选择 launcher.exe。")
 
 
@@ -872,7 +1097,156 @@ def _connect_game_controller(hwnd, background: bool):
     raise RuntimeError("无法连接进入游戏所需的窗口。")
 
 
-def prepare_game(timeout, record, options=None):
+def _warn_if_launch_resolution_exceeds_work_area(
+    hwnd: int,
+    resolution: tuple[int, int] | None,
+    *,
+    auto_adjust_enabled: bool,
+) -> None:
+    """Log an actionable hint if a requested windowed size exceeds the monitor work area."""
+    if resolution is None or auto_adjust_enabled or not hwnd:
+        return
+    try:
+        from tall_window import _monitor_info, _per_monitor_dpi, _user32
+
+        u32 = _user32()
+        with _per_monitor_dpi(u32):
+            mi = _monitor_info(u32, int(hwnd))
+        if mi is None:
+            return
+        work_w = int(mi.rcWork.right - mi.rcWork.left)
+        work_h = int(mi.rcWork.bottom - mi.rcWork.top)
+        req_w, req_h = int(resolution[0]), int(resolution[1])
+        if work_w > 0 and work_h > 0 and (req_w >= work_w or req_h >= work_h):
+            from message_log import write_message
+
+            msg = (
+                f"当前启动窗口分辨率 {req_w}×{req_h} 接近或超出显示器可用区域（{work_w}×{work_h}），"
+                "且未开启「自动调整游戏分辨率」；若后续出现窗口被任务栏遮挡或尺寸不符，"
+                "建议改选更小的 16:9 启动分辨率或在设置中开启「自动调整游戏分辨率」。"
+            )
+            write_message(msg, msg)
+    except Exception:
+        pass
+
+
+def launch_game_direct(
+    direct_exe: Path,
+    timeout: float,
+    record: dict,
+    *,
+    resolution: tuple[int, int] | None = None,
+) -> tuple[str, str | None]:
+    """Launch InfinityNikki.exe with -SkipLauncherTokenCheck (and optional 16:9 windowed size).
+
+    Returns ``(status, reason)`` where ``status`` is:
+    - ``"ok"``: game window appeared (record updated with game_hwnd & remaining_seconds)
+    - ``"cancelled"``: user declined UAC elevation (do not silently retry)
+    - ``"exit_nonzero"`` | ``"error"`` | ``"timeout"``: eligible for launcher fallback
+    """
+    started = time.monotonic()
+    cmd = [str(direct_exe), DIRECT_LAUNCH_ARG]
+    res_label = None
+    if resolution is not None:
+        res_w, res_h = int(resolution[0]), int(resolution[1])
+        cmd.extend(["-WINDOWED", f"-ResX={res_w}", f"-ResY={res_h}"])
+        res_label = f"{res_w}x{res_h}"
+    record.update(
+        stage="direct_launch",
+        launch_method="skip_launcher",
+        direct_exe=str(direct_exe),
+        applied_launch_resolution=res_label,
+    )
+    save_record(record)
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(direct_exe.parent))
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1223:
+            return "cancelled", "已取消启动游戏的权限确认。"
+        return "error", f"跳过启动器拉起游戏失败：{error}"
+
+    record["direct_pid"] = proc.pid
+    save_record(record)
+    wait_limit = min(float(timeout), DIRECT_LAUNCH_WINDOW_TIMEOUT)
+    deadline = started + wait_limit
+    while time.monotonic() < deadline:
+        hwnd = game_window()
+        if hwnd:
+            elapsed = time.monotonic() - started
+            record.update(
+                success=True,
+                stage="game_window",
+                game_hwnd=hwnd,
+                game_class="UnrealWindow",
+                direct_launch_seconds=round(elapsed, 2),
+                remaining_seconds=max(0.0, float(timeout) - elapsed),
+            )
+            save_record(record)
+            return "ok", None
+        rc = proc.poll()
+        # A zero exit code is normal: InfinityNikki.exe hands off to X6Game-Win64-Shipping.exe
+        # and exits ~30-45s before UnrealWindow is created. Only non-zero exits signal failure.
+        if rc is not None and rc != 0:
+            grace_end = min(deadline, time.monotonic() + 1.5)
+            while time.monotonic() < grace_end:
+                hwnd = game_window()
+                if hwnd:
+                    elapsed = time.monotonic() - started
+                    record.update(
+                        success=True,
+                        stage="game_window",
+                        game_hwnd=hwnd,
+                        game_class="UnrealWindow",
+                        direct_launch_seconds=round(elapsed, 2),
+                        remaining_seconds=max(0.0, float(timeout) - elapsed),
+                    )
+                    save_record(record)
+                    return "ok", None
+                time.sleep(0.25)
+            record["direct_exit_code"] = rc
+            save_record(record)
+            return "exit_nonzero", f"跳过启动器时游戏引导程序异常退出（退出码 {rc}）。"
+        time.sleep(0.25)
+
+    elapsed = time.monotonic() - started
+    record["remaining_seconds"] = max(0.0, float(timeout) - elapsed)
+    save_record(record)
+    return "timeout", f"跳过启动器后 {wait_limit:g} 秒内未检测到游戏窗口。"
+
+
+def _close_direct_window_for_fallback(hwnd: int | None, record: dict) -> None:
+    """Close a directly launched game window before handing over to the official launcher."""
+    if not hwnd:
+        return
+    try:
+        from game_close import Win32Api, close_connected_game
+
+        api = Win32Api()
+        res = close_connected_game(
+            api,
+            hwnd,
+            force_on_timeout=False,
+            countdown_seconds=0,
+            grace_seconds=12.0,
+            window_gone_extra_grace_seconds=10.0,
+        )
+        record["fallback_close_status"] = res.status
+        record["fallback_close_message"] = res.message
+        save_record(record)
+    except Exception as error:
+        record["fallback_close_error"] = f"{type(error).__name__}: {error}"
+        save_record(record)
+
+
+def prepare_game(
+    timeout,
+    record,
+    options=None,
+    *,
+    direct_exe: Path | None = None,
+    direct_resolution: tuple[int, int] | None = None,
+    allow_launcher_fallback: bool = False,
+):
     """Keep the batch disconnected until hot updates and restarts are complete."""
     os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
     from maa.library import Library
@@ -931,6 +1305,7 @@ def prepare_game(timeout, record, options=None):
                     "timeout": action_timeout, "bootstrap": True,
                     "allow_restart": restarts < 3,
                     "already_running": bool(record.get("already_running")) and restarts == 0,
+                    "allow_launcher_fallback": bool(allow_launcher_fallback),
                 }},
                 "MaaNikki_AutoAdjustResolution": {"custom_action_param": {
                     "value": is_auto_adjust_resolution_enabled(options=options),
@@ -947,6 +1322,9 @@ def prepare_game(timeout, record, options=None):
                 tasker.post_stop().wait()
             record["stage"] = "enter_game"
         remaining -= action.elapsed_seconds
+        fallback_reason = getattr(action, "launcher_fallback_reason", None)
+        if fallback_reason and allow_launcher_fallback:
+            raise _LauncherFallbackRequested(fallback_reason, hwnd, max(0.0, remaining))
         if not action.restart_requested:
             if result and result.status.succeeded:
                 record.update(success=True, stage="ready", restarts=restarts,
@@ -992,16 +1370,43 @@ def prepare_game(timeout, record, options=None):
         user32.IsWindow.argtypes = [wintypes.HWND]
         user32.IsWindow.restype = wintypes.BOOL
         previous_hwnd, disappeared = hwnd, False
+        disappeared_at = None
+        relaunched_direct = False
         waiting_at = time.monotonic()
         deadline = waiting_at+remaining
         while time.monotonic() < deadline:
-            disappeared = disappeared or not user32.IsWindow(previous_hwnd)
+            if not disappeared and not user32.IsWindow(previous_hwnd):
+                disappeared = True
+                disappeared_at = time.monotonic()
             candidate = game_window()
             if candidate and (candidate != previous_hwnd or disappeared):
                 hwnd = candidate
                 remaining -= time.monotonic()-waiting_at
                 record.update(stage="enter_game", game_hwnd=hwnd)
                 break
+            if (
+                direct_exe is not None
+                and disappeared
+                and not relaunched_direct
+                and disappeared_at is not None
+                and time.monotonic() - disappeared_at >= DIRECT_RESTART_SELF_RELAUNCH_WAIT
+            ):
+                # Without the official launcher watching, hot-update restart may exit
+                # without re-spawning the game process. Re-launch directly once.
+                relaunched_direct = True
+                remaining_now = max(0.0, deadline - time.monotonic())
+                status, reason = launch_game_direct(
+                    direct_exe,
+                    remaining_now,
+                    record,
+                    resolution=direct_resolution,
+                )
+                if status == "ok":
+                    hwnd = record.get("game_hwnd") or game_window()
+                    remaining = float(record.get("remaining_seconds", remaining_now))
+                    record.update(stage="enter_game", game_hwnd=hwnd)
+                    break
+                raise RuntimeError(reason or "热更新重启后重新直接启动游戏失败。")
             if not disappeared and time.monotonic()-waiting_at >= 15:
                 raise RuntimeError("重启确认后原游戏窗口仍未关闭，请检查游戏提示。")
             time.sleep(.25)
@@ -1060,19 +1465,128 @@ def main():
         if not 30 <= timeout <= 900:
             raise ValueError("启动等待上限应在30至900秒之间。")
         window = game_window()
+        mode = resolve_start_game_mode(options)
+        fallback_enabled = resolve_launcher_fallback(options)
+        launch_resolution = resolve_start_game_resolution(options) if mode == "skip_launcher" else None
+        background = resolve_focus_lost_mode(options) == "background"
+        record.update(
+            requested_mode=mode,
+            fallback_enabled=fallback_enabled,
+            requested_resolution=(
+                f"{launch_resolution[0]}x{launch_resolution[1]}" if launch_resolution else "default"
+            ),
+        )
+        targets = None
+        active_direct_exe = None
+        fallback_used = False
+
         if window:
-            record.update(success=True, already_running=True,
+            record.update(success=True, already_running=True, launch_method="already_running",
                           game_hwnd=window, game_class="UnrealWindow")
         else:
             raw_path = (options.get("StartGameProgram") or {}).get("path")
-            program = resolve_program(raw_path if isinstance(raw_path, str) else "")
-            launch_game(
-                program,
+            targets = resolve_launch_targets(raw_path if isinstance(raw_path, str) else "")
+            if mode == "skip_launcher":
+                if targets.direct_exe is not None:
+                    status, reason = launch_game_direct(
+                        targets.direct_exe,
+                        timeout,
+                        record,
+                        resolution=launch_resolution,
+                    )
+                    if status == "ok":
+                        active_direct_exe = targets.direct_exe
+                        from tall_window import is_auto_adjust_resolution_enabled
+                        _warn_if_launch_resolution_exceeds_work_area(
+                            record.get("game_hwnd"),
+                            launch_resolution,
+                            auto_adjust_enabled=is_auto_adjust_resolution_enabled(options=options),
+                        )
+                    elif status == "cancelled":
+                        raise RuntimeError(reason or "已取消启动游戏的权限确认。")
+                    elif fallback_enabled and targets.launcher is not None:
+                        fallback_used = True
+                        record.update(
+                            fallback_used=True,
+                            fallback_reason=reason,
+                            launch_method="launcher_fallback",
+                            applied_launch_resolution=None,
+                        )
+                        save_record(record)
+                        remaining = float(record.get("remaining_seconds", timeout))
+                        if remaining < 15.0:
+                            raise RuntimeError(f"{reason} 剩余启动时间不足，无法继续回退至官方启动器。")
+                        launch_game(targets.launcher, remaining, record, background=background)
+                    else:
+                        hint = (
+                            "；如需自动处理，请开启「异常或需大版本更新时自动回退官方启动器」或切回官方启动器模式。"
+                            if targets.launcher is not None
+                            else "；未找到可用的官方启动器 launcher.exe，无法自动回退。"
+                        )
+                        raise RuntimeError(f"{reason}{hint}")
+                elif fallback_enabled and targets.launcher is not None:
+                    fallback_used = True
+                    record.update(
+                        fallback_used=True,
+                        fallback_reason="未找到游戏引导程序 InfinityNikki.exe，已自动回退至官方启动器。",
+                        launch_method="launcher_fallback",
+                        applied_launch_resolution=None,
+                    )
+                    save_record(record)
+                    launch_game(targets.launcher, timeout, record, background=background)
+                else:
+                    raise ValueError(
+                        "未找到游戏引导程序 InfinityNikki.exe，请重新选择 launcher.exe 或 InfinityNikki.exe，或切换为官方启动器模式。"
+                    )
+            else:
+                if targets.launcher is None:
+                    raise ValueError(
+                        "未找到官方启动器 launcher.exe；请重新选择 launcher.exe，或将启动方式切换为「跳过启动器直接启动」。"
+                    )
+                record["launch_method"] = "launcher"
+                launch_game(targets.launcher, timeout, record, background=background)
+
+        can_runtime_fallback = bool(
+            active_direct_exe is not None
+            and not fallback_used
+            and fallback_enabled
+            and targets is not None
+            and targets.launcher is not None
+        )
+        try:
+            prepare_game(
                 timeout,
                 record,
-                background=(resolve_focus_lost_mode(options) == "background"),
+                options=options,
+                direct_exe=active_direct_exe,
+                direct_resolution=launch_resolution,
+                allow_launcher_fallback=can_runtime_fallback,
             )
-        prepare_game(timeout, record, options=options)
+        except _LauncherFallbackRequested as req:
+            fallback_used = True
+            record.update(
+                success=False,
+                fallback_used=True,
+                fallback_reason=req.reason,
+                launch_method="launcher_fallback",
+                applied_launch_resolution=None,
+                stage="fallback_close_game",
+                remaining_seconds=req.remaining,
+            )
+            save_record(record)
+            _close_direct_window_for_fallback(req.hwnd, record)
+            remaining = max(0.0, req.remaining)
+            if remaining < 15.0:
+                raise RuntimeError(f"{req.reason}；剩余启动时间不足，请先手动打开官方启动器完成更新。")
+            launch_game(targets.launcher, remaining, record, background=background)
+            prepare_game(
+                remaining,
+                record,
+                options=options,
+                direct_exe=None,
+                direct_resolution=None,
+                allow_launcher_fallback=False,
+            )
         from tall_window import persist_session_16_9_handoff
         persist_session_16_9_handoff()
         code = 0
