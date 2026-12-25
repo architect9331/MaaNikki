@@ -16,6 +16,9 @@ const defaultLevel: LogLevel = isDev ? 'trace' : 'debug';
 // 文件日志配置
 let logsDir: string | null = null;
 let logFileName: string | null = null;
+let appendText: typeof import('@tauri-apps/plugin-fs').writeTextFile | null = null;
+let pendingLines: string[] = [];
+let flushScheduled = false;
 
 /**
  * 初始化文件日志（自动获取数据目录，确定当次启动的日志文件名）
@@ -28,7 +31,7 @@ async function initFileLogger(): Promise<void> {
   try {
     logsDir = await getDebugDir();
 
-    const { mkdir, exists, readDir } = await import('@tauri-apps/plugin-fs');
+    const { mkdir, exists, readDir, writeTextFile } = await import('@tauri-apps/plugin-fs');
     if (!(await exists(logsDir))) {
       await mkdir(logsDir, { recursive: true });
     }
@@ -52,6 +55,7 @@ async function initFileLogger(): Promise<void> {
     }
 
     logFileName = `${today}-${maxIndex + 1}.log`;
+    appendText = writeTextFile;
     console.log('[Logger] File logger initialized, logs dir:', logsDir);
   } catch (err) {
     console.warn('[Logger] Failed to initialize file logger:', err);
@@ -80,21 +84,27 @@ function formatLocalDateTime(
   return `${datePart} ${timePart}`;
 }
 
-/**
- * 直接写入日志到文件
- */
-async function writeLogToFile(line: string): Promise<void> {
-  if (!logsDir || !logFileName) return;
+// 同一轮事件合并一次写入，写入期间的新日志等上一次 IPC 结束后再追加。
+function writeLogToFile(line: string): void {
+  if (!logsDir || !logFileName || !appendText) return;
+  pendingLines.push(line + '\n');
+  if (flushScheduled) return;
+  flushScheduled = true;
+  queueMicrotask(flushLogFile);
+}
 
-  // 日志文件名：YYYY-MM-DD-<n>.log（按当日启动次数递增）
+async function flushLogFile(): Promise<void> {
   const logFile = `${logsDir}/${logFileName}`;
-
-  try {
-    const { writeTextFile } = await import('@tauri-apps/plugin-fs');
-    await writeTextFile(logFile, line + '\n', { append: true });
-  } catch {
-    // 写入失败时静默处理
+  while (pendingLines.length) {
+    const batch = pendingLines.join('');
+    pendingLines = [];
+    try {
+      await appendText!(logFile, batch, { append: true });
+    } catch {
+      // 单批写入失败不阻塞后续日志。
+    }
   }
+  flushScheduled = false;
 }
 
 // 配置根日志器

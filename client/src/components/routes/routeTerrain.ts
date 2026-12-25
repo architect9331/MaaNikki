@@ -56,7 +56,8 @@ export function loadMaterialCatalog() {
       }
       return { catalogs, spawnersByMap };
     });
-    catalogPromise.catch(() => { catalogPromise = null; });
+    const pending = catalogPromise;
+    pending.catch(() => { if (catalogPromise === pending) catalogPromise = null; });
   }
   return catalogPromise;
 }
@@ -72,30 +73,47 @@ export interface TerrainGrid {
   validMask: Uint8Array;
 }
 
-const terrainCache = new Map<string, Promise<TerrainGrid>>();
+let terrainCache: { mapId: string; promise: Promise<TerrainGrid>; controller: AbortController } | null = null;
+
+export function releaseRouteCaches() {
+  terrainCache?.controller.abort();
+  terrainCache = null;
+  catalogPromise = null;
+}
 
 export function loadTerrainGrid(mapId: string): Promise<TerrainGrid> {
-  const existing = terrainCache.get(mapId);
-  if (existing) return existing;
+  if (terrainCache?.mapId === mapId) return terrainCache.promise;
+  terrainCache?.controller.abort();
+  const controller = new AbortController();
+  const { signal } = controller;
   const promise = (async () => {
     const manifest = JSON.parse((await readLocalFile('resource/navigation/terrain/manifest.json')).replace(/^\uFEFF/, ''));
+    signal.throwIfAborted();
     const info = manifest[mapId];
     if (!info) throw new Error(`没有 ${mapId} 的地形数据`);
     const b64 = await invoke<string>('read_local_file_base64', { filename: `resource/navigation/${info.image}` });
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = reject;
-      el.src = `data:image/png;base64,${b64}`;
-    });
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
+    signal.throwIfAborted();
+    const img = new Image();
     const cvs = document.createElement('canvas');
-    cvs.width = w;
-    cvs.height = h;
-    const ctx = cvs.getContext('2d', { willReadFrequently: true })!;
-    ctx.drawImage(img, 0, 0);
-    const rgba = ctx.getImageData(0, 0, w, h).data;
+    const releaseImage = () => { img.src = ''; };
+    signal.addEventListener('abort', releaseImage);
+    let pixels: ImageData;
+    try {
+      img.src = 'data:image/png;base64,' + b64;
+      await img.decode();
+      signal.throwIfAborted();
+      cvs.width = img.naturalWidth;
+      cvs.height = img.naturalHeight;
+      const ctx = cvs.getContext('2d', { willReadFrequently: true })!;
+      ctx.drawImage(img, 0, 0);
+      pixels = ctx.getImageData(0, 0, cvs.width, cvs.height);
+    } finally {
+      cvs.width = 0;
+      cvs.height = 0;
+      signal.removeEventListener('abort', releaseImage);
+      releaseImage();
+    }
+    const { width: w, height: h, data: rgba } = pixels;
     const total = w * h;
     const zMap = new Float32Array(total);
     const slopeDeg = new Uint8Array(total);
@@ -116,8 +134,8 @@ export function loadTerrainGrid(mapId: string): Promise<TerrainGrid> {
       zMap, slopeDeg, validMask,
     };
   })();
-  terrainCache.set(mapId, promise);
-  promise.catch(() => terrainCache.delete(mapId));
+  terrainCache = { mapId, promise, controller };
+  promise.catch(() => { if (terrainCache?.promise === promise) terrainCache = null; });
   return promise;
 }
 

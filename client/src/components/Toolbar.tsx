@@ -1227,9 +1227,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
           // 注册 res_id 与资源名的映射
           const resDisplayName = resolveI18nText(resource.label, translations) || resource.name;
-          registerResBatch(resIds);
+          registerResBatch(resIds, targetId);
           resIds.forEach((resId) => {
-            registerResIdName(resId, resDisplayName);
+            registerResIdName(resId, resDisplayName, targetId);
           });
 
           // 等待资源加载完成（通过 callbackCache 缓存机制，避免竞态丢失回调）
@@ -1384,7 +1384,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               ? t(taskDef.label)
               : resolveI18nText(taskDef.label, translations)) ||
             selectedTask.taskName;
-          registerTaskIdName(maaTaskId, taskDisplayName);
+          registerTaskIdName(maaTaskId, taskDisplayName, targetId);
         });
 
         log.info(`实例 ${targetInstance.name}: 任务已提交, task_ids:`, startedTaskIds);

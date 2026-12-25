@@ -416,10 +416,24 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app_handle, event| {
+        .run(|app_handle, event| {
             // 退出前收尾遥测（结束 Session 与悬挂 Transaction 并 flush）并卸载鼠标守护线程
             if matches!(event, tauri::RunEvent::Exit) {
                 mouse_guard::shutdown_server();
+                if let Some(state) = app_handle.try_state::<Arc<MaaState>>() {
+                    // 与控制器更新使用相同锁顺序，避免持锁等待框架回调或子进程退出。
+                    let (instances, pool) = {
+                        let mut instances =
+                            state.instances.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut pool = state
+                            .controller_pool
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        (std::mem::take(&mut *instances), std::mem::take(&mut *pool))
+                    };
+                    drop(instances);
+                    drop(pool);
+                }
                 commands::telemetry::on_app_exit();
             }
         });

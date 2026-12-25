@@ -147,6 +147,7 @@ pub fn handle_task_callback(
                 }
                 state.overall_status = Some("Failed".to_string());
                 instance.task_ids.clear();
+                super::task_stats::clear_instance(instance_id);
                 true
             }
         };
@@ -186,7 +187,11 @@ pub fn handle_task_callback(
             }
             false // 未完成
         } else {
-            // 任务成功或失败
+            // 仅保留轻量终态，框架清缓存后仍能查询最近的任务结果。
+            if instance.recent_results.len() >= 200 {
+                instance.recent_results.pop_front();
+            }
+            instance.recent_results.push_back((task_id, is_succeeded));
             let status_str = if is_succeeded { "succeeded" } else { "failed" };
             if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
                 state.statuses.insert(selected_id, status_str.to_string());

@@ -337,6 +337,7 @@ export function AddTaskPanel() {
         registerTaskIdName(
           maaTaskId,
           addedTask.customName || t(specialTask.taskDef.label || specialTask.taskName),
+          instance.id,
         );
       } catch (err) {
         log.error(`追加特殊任务失败:`, err);
@@ -400,7 +401,7 @@ export function AddTaskPanel() {
         // 注册 task_id 与任务名的映射（用于日志显示）
         const taskDisplayName =
           addedTask.customName || resolveI18nText(task.label, langKey) || addedTask.taskName;
-        registerTaskIdName(maaTaskId, taskDisplayName);
+        registerTaskIdName(maaTaskId, taskDisplayName, instance.id);
       } catch (err) {
         log.error('追加任务失败:', err);
       }

@@ -264,7 +264,15 @@ export function useMaaCallbackLogger() {
     for (const inst of useAppStore.getState().instances) {
       prevRunning.set(inst.id, Boolean(inst.isRunning));
     }
-    const unsub = useAppStore.subscribe((state) => {
+    const unsub = useAppStore.subscribe((state, previous) => {
+      if (state.instances === previous.instances) return;
+      const liveIds = new Set(state.instances.map((inst) => inst.id));
+      for (const id of prevRunning.keys()) {
+        if (!liveIds.has(id)) {
+          prevRunning.delete(id);
+          queueRunTrackers.delete(id);
+        }
+      }
       for (const inst of state.instances) {
         const was = prevRunning.get(inst.id) ?? false;
         const now = Boolean(inst.isRunning);

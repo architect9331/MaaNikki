@@ -77,7 +77,6 @@ export function UpdateSection() {
   const [proxyError, setProxyError] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
   const [dataStatus, setDataStatus] = useState<DataUpdateStatusPayload | null>(null);
-  const [, setDebugLog] = useState<string[]>([]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -94,10 +93,6 @@ export function UpdateSection() {
       disposed = true;
       void unlistenPromise.then((fn) => fn());
     };
-  }, []);
-
-  const addDebugLog = useCallback((msg: string) => {
-    setDebugLog((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
   }, []);
 
   const langKey = getInterfaceLangKey(language);
@@ -232,19 +227,7 @@ export function UpdateSection() {
           noUpdateInfoYet);
 
       if (shouldTryMirrorChyan) {
-        if (isDownloadingFromGitHub) {
-          addDebugLog('检测到填入 CDK，正在停止 GitHub 下载并切换到 Mirror酱...');
-          await cancelDownload();
-        } else if (isDownloadFailed) {
-          addDebugLog('检测到填入 CDK，下载之前失败，尝试使用 Mirror酱 重新下载...');
-        } else if (isPendingGitHubDownload) {
-          addDebugLog('检测到填入 CDK，GitHub 下载等待中，切换到 Mirror酱...');
-        } else if (noUpdateInfoYet) {
-          addDebugLog('检测到填入 CDK，尚未获取到更新信息，使用 Mirror酱 检查更新...');
-        } else {
-          addDebugLog('检测到填入 CDK，尝试获取 Mirror酱 下载链接...');
-        }
-
+        if (isDownloadingFromGitHub) await cancelDownload();
         resetDownloadState();
 
         setUpdateCheckLoading(true);
@@ -263,18 +246,10 @@ export function UpdateSection() {
 
           if (result) {
             setUpdateInfo(result);
-            if (result.hasUpdate && result.downloadUrl && result.downloadSource === 'mirrorchyan') {
-              addDebugLog(`已切换到 Mirror酱 下载: ${result.versionName}`);
-              await startDownload(result);
-            } else if (result.hasUpdate && result.downloadUrl) {
-              addDebugLog(`CDK 无效或不匹配，继续使用 ${result.downloadSource} 下载`);
-              await startDownload(result);
-            } else {
-              addDebugLog('无法获取 Mirror酱 下载链接，请检查 CDK');
-            }
+            if (result.hasUpdate && result.downloadUrl) await startDownload(result);
           }
-        } catch (err) {
-          addDebugLog(`切换下载源失败: ${err}`);
+        } catch {
+          loggers.ui.debug('切换下载源失败');
         } finally {
           setUpdateCheckLoading(false);
         }
@@ -294,7 +269,6 @@ export function UpdateSection() {
       setUpdateCheckLoading,
       setUpdateInfo,
       startDownload,
-      addDebugLog,
     ],
   );
 
@@ -345,18 +319,15 @@ export function UpdateSection() {
   // 检查更新
   const handleCheckUpdate = async () => {
     if (!(projectInterface?.mirrorchyan_rid || projectInterface?.github) || !projectInterface?.version) {
-      addDebugLog('未配置更新来源或 version，无法检查更新');
       return;
     }
 
     if (import.meta.env.DEV) {
-      addDebugLog('MXU 开发模式，跳过检查更新');
       return;
     }
 
     setCheckFailed(false);
     setUpdateCheckLoading(true);
-    addDebugLog(`开始检查更新... (频道: ${mirrorChyanSettings.channel})`);
     if (isTauri()) {
       void invoke<DataUpdateStatusPayload>('trigger_data_update_check')
         .then((res) => setDataStatus(res))
@@ -379,25 +350,13 @@ export function UpdateSection() {
       if (result) {
         setUpdateInfo(result);
         if (result.hasUpdate) {
-          addDebugLog(`发现新版本: ${result.versionName}`);
-          if (result.downloadUrl) {
-            addDebugLog(
-              `下载来源: ${result.downloadSource === 'github' ? 'GitHub' : 'Mirror酱 CDN'}`,
-            );
-            startDownload(result);
-          } else {
-            addDebugLog('无可用下载链接');
-          }
+          if (result.downloadUrl) startDownload(result);
           setShowUpdateDialog(true);
-        } else {
-          addDebugLog(`当前已是最新版本: ${result.versionName}`);
         }
       } else {
-        addDebugLog('检查更新失败');
         setCheckFailed(true);
       }
-    } catch (err) {
-      addDebugLog(`检查更新出错: ${err}`);
+    } catch {
       setCheckFailed(true);
     } finally {
       setUpdateCheckLoading(false);

@@ -220,6 +220,8 @@ pub struct InstanceRuntime {
     pub agent_children: Vec<Child>,
     /// 当前运行的任务 ID 列表（用于刷新后恢复状态）
     pub task_ids: Vec<i64>,
+    /// 未关联前端任务的单次调用也需要在框架缓存清理后查询最近的结果。
+    pub recent_results: VecDeque<(i64, bool)>,
     /// 启动批次代数（用于识别 Agent 启动期间穿插的 stop/重启请求）
     pub start_generation: u64,
     /// 是否正在停止任务（用于防重复 stop）
@@ -312,9 +314,7 @@ impl LogBuffer {
     }
 
     pub fn clear_instance(&mut self, instance_id: &str) {
-        if let Some(entries) = self.logs.get_mut(instance_id) {
-            entries.clear();
-        }
+        self.logs.remove(instance_id);
     }
 
     pub fn set_max(&mut self, max: usize) {

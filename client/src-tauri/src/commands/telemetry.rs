@@ -1164,6 +1164,13 @@ fn mark_step_start(instance_id: &str, task_id: i64, node_id: i64) {
     let Some(run) = runs.get_mut(instance_id) else {
         return;
     };
+    // 嵌套任务可能没有对应的结束事件，只保留最近的步骤起点。
+    const MAX_STEP_STARTS: usize = 64;
+    if run.last_steps.len() >= MAX_STEP_STARTS && !run.last_steps.contains_key(&task_id) {
+        if let Some((&oldest, _)) = run.last_steps.iter().min_by_key(|(_, (_, start))| *start) {
+            run.last_steps.remove(&oldest);
+        }
+    }
     run.last_steps.insert(task_id, (node_id, Instant::now()));
 }
 
@@ -1328,7 +1335,7 @@ pub fn on_task_finished(instance_id: &str, maa_task_id: i64, success: bool) {
             }
             let task = run.metas.remove(&maa_task_id).unwrap_or_default();
             let runtime = run.task_runtime.remove(&maa_task_id);
-            run.last_steps.remove(&maa_task_id);
+            run.last_steps.clear();
             let failed_node_count = run.failed_nodes.remove(&maa_task_id).unwrap_or(0);
             run.traced_nodes.remove(&maa_task_id);
             let failure = run.failure_signals.remove(&maa_task_id);
