@@ -142,6 +142,10 @@
     {
       "identifier": "fs:allow-remove",
       "allow": [
+        { "path": "$RESOURCE/config/**" },
+        { "path": "$RESOURCE/cache/**" },
+        { "path": "$RESOURCE/debug/**" },
+        { "path": "$RESOURCE/debug_exports/**" },
         { "path": "$EXE/config/**" },
         { "path": "$EXE/cache/**" },
         { "path": "$EXE/debug/**" },

@@ -314,6 +314,59 @@ def game_window():
     return found[0] if found else None
 
 
+_TH32CS_SNAPPROCESS = 0x00000002
+_PROGRAM_NAMES = frozenset(name.lower() for name in PROGRAMS)
+
+
+class _ProcessEntry32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def running_game_pids() -> set[int] | None:
+    """Return PIDs of running Infinity Nikki bootstrapper/client processes, or None on error."""
+    if os.name != "nt":
+        return None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    invalid_handle = wintypes.HANDLE(-1).value
+    snapshot = kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == invalid_handle:
+        return None
+    pids: set[int] = set()
+    try:
+        entry = _ProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(_ProcessEntry32W)
+        if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            while True:
+                exe_name = entry.szExeFile.lower()
+                if exe_name in _PROGRAM_NAMES:
+                    pids.add(int(entry.th32ProcessID))
+                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return pids
+
+
 def _find_direct_exe_under(folder: Path) -> Path | None:
     """Locate InfinityNikki.exe under a launcher root or game install directory."""
     if not folder or not folder.is_dir():
@@ -1371,6 +1424,7 @@ def prepare_game(
         user32.IsWindow.restype = wintypes.BOOL
         previous_hwnd, disappeared = hwnd, False
         disappeared_at = None
+        no_game_process_since = None
         relaunched_direct = False
         waiting_at = time.monotonic()
         deadline = waiting_at+remaining
@@ -1384,12 +1438,22 @@ def prepare_game(
                 remaining -= time.monotonic()-waiting_at
                 record.update(stage="enter_game", game_hwnd=hwnd)
                 break
+            if direct_exe is not None and disappeared and not relaunched_direct:
+                # Never spawn a second direct instance while either the exiting
+                # game or a self-relaunched InfinityNikki/X6Game process is alive.
+                active_pids = running_game_pids()
+                if active_pids is None:
+                    no_game_process_since = disappeared_at
+                elif active_pids:
+                    no_game_process_since = None
+                elif no_game_process_since is None:
+                    no_game_process_since = time.monotonic()
             if (
                 direct_exe is not None
                 and disappeared
                 and not relaunched_direct
-                and disappeared_at is not None
-                and time.monotonic() - disappeared_at >= DIRECT_RESTART_SELF_RELAUNCH_WAIT
+                and no_game_process_since is not None
+                and time.monotonic() - no_game_process_since >= DIRECT_RESTART_SELF_RELAUNCH_WAIT
             ):
                 # Without the official launcher watching, hot-update restart may exit
                 # without re-spawning the game process. Re-launch directly once.
