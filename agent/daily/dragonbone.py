@@ -101,6 +101,18 @@ def burst_ready(frame):
                for mask in (glow, rim))
 
 
+def landed(frame):
+    """Recognise the jump icon by its pink hair; a feather replaces it until she lands."""
+    hair = frame[-92:-74, 1186:1224, :3]
+    if hair.shape != (18, 38, 3):
+        return False
+    blue, green, red = hair.astype(np.int16).transpose(2, 0, 1)
+    pink = (red > 150) & (red - green > 18) & (blue - green > -8)
+    # The icon reaches about 175 of 684 pixels once faded in; the frames before it have at most 1.
+    # A pink scene would fill far more.
+    return 20 <= int(pink.sum()) <= 320
+
+
 def spirit_visible(rt, frame):
     return _visible(rt, frame, SPIRIT)
 
@@ -174,9 +186,17 @@ def _open_pause_menu(rt):
     raise NavigationError("关闭入场说明后未能确认单人赛场。")
 
 
-def refresh_monsters(rt):
-    """Leave the stage selector once settlement finishes loading."""
-    if not rt.ui.calendar():
+def _open_calendar_now(rt):
+    """Press the calendar key without the usual page checks, which take about 3 s on macOS."""
+    return bool(rt.key("calendar", 0) and rt.ui.wait_page("MaaNikki_CalendarReady", seconds=3))
+
+
+def refresh_monsters(rt, *, just_landed=False):
+    """Leave the stage selector once settlement finishes loading.
+
+    ``just_landed`` means the world HUD was confirmed a moment ago.
+    """
+    if not (just_landed and _open_calendar_now(rt)) and not rt.ui.calendar():
         raise NavigationError("未能打开奇想日历。")
     _open_contest(rt)
     _click(rt, ENTER, guard=CONTEST_PAGE)
