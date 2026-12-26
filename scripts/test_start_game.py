@@ -1,5 +1,4 @@
 """Offline startup tests: python/python.exe -B scripts/test_start_game.py."""
-import os
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -9,8 +8,10 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
-os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+from _test_env import configure_maafw_env
+configure_maafw_env(ROOT)
 from action import start_game
+from task_control import ForegroundChanged
 
 
 class Frame(str):
@@ -22,11 +23,14 @@ class Frame(str):
 class FakeGame:
     """A game whose input lands only after ``stall`` seconds, beside an NPC that F talks to."""
 
-    def __init__(self, page, *, stall=0.0, lines=3, choice="离开", esc_closes=()):
+    def __init__(self, page, *, stall=0.0, lines=3, choice="离开", esc_closes=(),
+                 back_works=True):
         self.page, self.lines, self.choice, self.esc_closes = page, lines, choice, esc_closes
+        self.back_works = back_works
         self.now, self.stall, self.fade_until = 0.0, stall, 0.0
         self.queue, self.sent, self.logs = [], [], []
         self.stopped = False
+        self.mode = "手动"
         self.controller = Mock()
         self.controller.post_screencap.return_value.wait.return_value = SimpleNamespace(
             succeeded=True, get=self._screenshot)
@@ -69,7 +73,7 @@ class FakeGame:
                 self.page = "main"
         elif item == "leave" and self.page == "choice":
             self.page, self.fade_until = "fade", self.now + 1.5
-        elif item == "back" and self.page == "shop":
+        elif item == "back" and self.page == "shop" and self.back_works:
             self.page = "main"
 
     def _send(self, item):
@@ -99,6 +103,9 @@ class FakeGame:
             return "/O跳过"
         if roi == start_game._DIALOGUE_CHOICE_ROI and image == "choice":
             return self.choice
+        if (roi in (start_game._DIALOGUE_MODE_ROI, start_game._PAGE_TITLE_ROI)
+                and image in ("dialogue", "choice")):
+            return self.mode
         if roi == start_game._PAGE_TITLE_ROI and image == "shop":
             return "“心暖暖的”时装店"
         return ""
@@ -126,7 +133,7 @@ class FakeGame:
         return None
 
 
-def start(game):
+def start(game, timeout=120):
     clock = SimpleNamespace(monotonic=game.monotonic)
     action = start_game.StartGameAction.__new__(start_game.StartGameAction)
     action.stop_reason = None
@@ -143,7 +150,7 @@ def start(game):
                 __truediv__=lambda *_: "record"))), \
             patch.dict(sys.modules, {"tall_window": tall}):
         # bootstrap=True finishes on the home page without account binding.
-        return action._run_startup_loop(context, {}, game, 120, True, True)
+        return action._run_startup_loop(context, {}, game, timeout, True, True)
 
 
 class StartupTests(unittest.TestCase):
@@ -173,8 +180,52 @@ class StartupTests(unittest.TestCase):
 
     def test_dialogue_never_picks_an_unknown_choice(self):
         game = FakeGame("choice", choice="开始占卜")
+        for game.mode in ("手动", "自动", "自動"):
+            with self.subTest(mode=game.mode):
+                game.sent.clear()
+                self.assertFalse(start(game))
+                self.assertEqual(game.sent, ["menu"] * 4)
+
+    def test_traditional_choice_is_recognised(self):
+        game = FakeGame("choice", choice="暫時不用")
+        self.assertTrue(start(game))
+        self.assertEqual(game.sent, ["leave"])
+
+    def test_leave_choice_comes_before_skip(self):
+        game = FakeGame("choice")
+        rows = game._rows
+        game._rows = lambda roi, image: (
+            "跳过" if roi == start_game._DIALOGUE_SKIP_ROI and image == "choice" else rows(roi, image))
+        self.assertTrue(start(game))
+        self.assertEqual(game.sent, ["leave"])
+
+    def test_dead_back_button_is_clicked_a_few_times_only(self):
+        game = FakeGame("shop", back_works=False)
         self.assertFalse(start(game))
-        self.assertEqual(set(game.sent), {"menu"})
+        self.assertEqual(game.sent.count("back"), start_game._PAGE_BACK_LIMIT)
+
+    def test_recovery_stops_at_the_startup_deadline(self):
+        game = FakeGame("dialogue", lines=1000)
+        began = game.now
+        self.assertFalse(start(game, timeout=10))
+        self.assertGreater(len(game.sent), 0)
+        self.assertLess(game.now - began, 12)
+
+    def test_click_is_retried_on_a_new_frame_after_window_switch(self):
+        game = FakeGame("choice")
+        send, generations = game.action, []
+
+        def switch_once(name, *, target, focus_generation=None, **fields):
+            generations.append(focus_generation)
+            if len(generations) == 1:
+                game._focus_generation += 1
+                raise ForegroundChanged("switched")
+            return send(name, target=target, **fields)
+
+        game.action = switch_once
+        self.assertTrue(start(game))
+        self.assertEqual(generations, [0, 1])
+        self.assertEqual(game.sent, ["leave"])
 
     def test_shop_uses_back_button_only_after_esc(self):
         game = FakeGame("shop")

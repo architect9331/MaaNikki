@@ -12,7 +12,7 @@ import time as wall_time
 from maa.custom_action import CustomAction
 from client_config import logs_dir, parse_custom_param
 from registration import agent_action
-from task_control import GameWindowClosed, TaskStopped, active_session, task_time as time
+from task_control import ForegroundChanged, GameWindowClosed, TaskStopped, active_session, task_time as time
 from daily.runtime import Executors, ROOT
 from daily.ui import find_expired_notice_confirm_box, find_network_notice_confirm_box
 from game_view import ALLOWED_FRAME_SIZES, GameFrameSizeError, is_clipped_game_frame, require_game_frame
@@ -29,9 +29,16 @@ REWARD_CLOSE_WAIT_SECONDS = 6.0
 _STARTUP_OCR_ROI = [150, 25, 980, 690]
 _DIALOGUE_SKIP_ROI = [1090, 655, 150, 45]
 _DIALOGUE_CHOICE_ROI = [760, 200, 500, 440]
-_DIALOGUE_LEAVE = r"^(?:离开|再见|告辞|下次再|暂时不|不需要|不用了|没什么|没事|算了|先不)"
+_DIALOGUE_LEAVE = (
+    r"^(?:离开|離開|再见|再見|告辞|告辭|下次再|暂时不|暫時不|不需要|不用了|"
+    r"没什么|沒什麼|没事|沒事|算了|先不)"
+)
+# Dialogue keeps its 手动/自动 switch where a full-screen page has its title.
+_DIALOGUE_MODE_ROI = [65, 12, 140, 60]
+_DIALOGUE_MODE = r"手动|手動|自动|自動|隐藏|隱藏|回顾|回顧|剧情|劇情"
 _PAGE_TITLE_ROI = [80, 12, 240, 46]
 _PAGE_BACK_POINT = [46, 34]
+_PAGE_BACK_LIMIT = 3
 _RE_WELCOME = re.compile(r"欢迎[进進]入游[戏戲]|正在[登登][录錄]")
 _RE_UPDATE_TITLE = re.compile(r"发现新版本|發現新版本|资源下载|資源下載")
 _RE_UPDATE_BODY = re.compile(
@@ -179,20 +186,26 @@ def _inspect_startup_screen(runtime, frame) -> dict:
 def _leave_npc_page(runtime, frame, *, back_button=False):
     """Send one input towards leaving an NPC dialogue or shop page that ignores Esc.
 
-    Returns None when the frame shows neither, otherwise whether the input went out.
+    Returns "leave", "skip" or "back" for the input sent, False when it failed,
+    and None when the frame shows nothing to act on. A click raises
+    ForegroundChanged when the window switched after the frame was taken.
     """
-    if runtime.text(_DIALOGUE_SKIP_ROI, r"跳过$", image=frame):
-        return bool(runtime.key("skip", .6))
+    generation = runtime._focus_generation
     result = runtime.recognize(
         "MaaNikki_Daily_OCR", {"roi": _DIALOGUE_CHOICE_ROI, "expected": _DIALOGUE_LEAVE}, image=frame)
     box = getattr(getattr(result, "best_result", None), "box", None) if result and result.hit else None
     if box is not None and len(box) >= 4:
-        return bool(runtime.action("Click", target=[box[0] + box[2] // 2, box[1] + box[3] // 2])
-                    and runtime.pause(.6))
+        point = [box[0] + box[2] // 2, box[1] + box[3] // 2]
+        clicked = runtime.action("Click", target=point, focus_generation=generation)
+        return "leave" if clicked and runtime.pause(.6) else False
+    if runtime.text(_DIALOGUE_SKIP_ROI, r"(?:跳过|跳過)$", image=frame):
+        return "skip" if runtime.key("skip", .6) else False
     # A titled full-screen page has its back button left of the title.
     if (back_button and not runtime.hit("MaaNikki_MenuReady", image=frame)
+            and not runtime.text(_DIALOGUE_MODE_ROI, _DIALOGUE_MODE, image=frame)
             and runtime.text(_PAGE_TITLE_ROI, r"[一-龥]{2,}", image=frame)):
-        return bool(runtime.action("Click", target=list(_PAGE_BACK_POINT)) and runtime.pause(.8))
+        clicked = runtime.action("Click", target=list(_PAGE_BACK_POINT), focus_generation=generation)
+        return "back" if clicked and runtime.pause(.8) else False
     return None
 
 
@@ -997,11 +1010,13 @@ class StartGameAction(CustomAction):
                     if now-unknown_since >= 4:
                         runtime.log("当前为未知页面，正在尝试恢复到游戏主页。")
                         recovered_startup = False
-                        escapes = settling = 0
+                        escapes = backs = settling = 0
                         # Dialogue takes one press per line, so it gets more steps than Esc.
                         for _ in range(40):
                             if runtime.stopped:
                                 return False
+                            if time.monotonic() >= deadline:
+                                break
                             probe_f = runtime.capture()
                             if probe_f is None:
                                 break
@@ -1019,10 +1034,16 @@ class StartGameAction(CustomAction):
                                 unknown_since = None
                                 recovered_startup = True
                                 break
-                            left = _leave_npc_page(runtime, probe_f, back_button=escapes > 0)
+                            try:
+                                left = _leave_npc_page(
+                                    runtime, probe_f,
+                                    back_button=escapes > 0 and backs < _PAGE_BACK_LIMIT)
+                            except ForegroundChanged:
+                                continue
                             if left is False:
                                 break
                             if left:
+                                backs += left == "back"
                                 settling = 4
                                 continue
                             if settling > 0:
