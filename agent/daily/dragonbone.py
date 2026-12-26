@@ -1,4 +1,6 @@
 """Single-player Crown challenge refresh for the Dragonbone farming spot."""
+import numpy as np
+
 from navigation.models import NavigationError
 from task_control import ForegroundChanged, task_time as time
 
@@ -79,6 +81,24 @@ def _click(rt, label, *, guard=None, target=None, fallback_roi=None):
             # dialog title on a fresh frame, even for a retry of the same button.
             rt.invalidate_frame()
     raise NavigationError(f"未能点击「{label[0]}」。")
+
+
+# 720p HUD: the glowing ring is centred at (816, 669), just above Ctrl.
+_y, _x = np.ogrid[-20:20, -20:20]
+_BURST_RING = (14**2 <= _x**2 + _y**2) & (_x**2 + _y**2 <= 19**2)
+
+
+def burst_ready(frame):
+    """Require blue glow and white rim around the icon, independent of key text."""
+    icon = frame[-71:-31, 796:836, :3]
+    if icon.shape != (40, 40, 3):
+        return False
+    blue, green, red = icon.astype(np.int16).transpose(2, 0, 1)
+    glow = _BURST_RING & (blue > 205) & (blue - red > 20)
+    rim = _BURST_RING & (blue > 200) & (green > 200) & (red > 200)
+    # Reject isolated bright scenery and partially charged arcs.
+    return all((mask.reshape(2, 20, 2, 20).sum(axis=(1, 3)) >= 10).all()
+               for mask in (glow, rim))
 
 
 def spirit_visible(rt, frame):
