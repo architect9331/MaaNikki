@@ -191,7 +191,7 @@ class MeteorTests(unittest.TestCase):
             self.assertIsNone(rt.navigation_inputs)
 
     def test_binary_close_template_positive_and_negative(self):
-        node = json.loads((ROOT / "resource/pipeline/meteor.json").read_text())[CLOSE]
+        node = json.loads((ROOT / "resource/pipeline/meteor.json").read_text(encoding="utf-8"))[CLOSE]
         param = node["custom_recognition_param"]
         template = cv2.imread(str(ROOT / "resource/image" / param["template"]))
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
