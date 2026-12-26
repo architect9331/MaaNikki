@@ -1,5 +1,6 @@
 """Automated Jusen Dock (巨森码头) monster farming loop for daily Bling & Thread.
 
+Shadow uses the Goddess route with one charged staff attack per realm exit.
 Dragonbone uses the recorded route by default and refreshes via Crown.
 The default Goddess strategy navigates from the Jusen Dock Warp Spire (巨森码头) in Itzaland's Giant Tree Forest
 (巨木之森) to the northern cliff camp, then loops:
@@ -60,6 +61,7 @@ from navigation.models import GameWindowClosed, NavigationError, maps
 from navigation.vision import Locator
 from task_control import task_time as time
 
+from . import shadow_staff
 from .dragonbone import refresh_monsters, spirit_visible
 from .route_test import RouteTest
 from .runtime import RESOURCE, Runtime
@@ -1148,20 +1150,65 @@ class JusenDockFarmRun(Runtime):
             inputs.wait(0.18, restore=False)
         return False
 
-    def _apply_plan(self, inputs, plan):
+    def _execute_shadow_charge(self, inputs, skill_binding, q_binding, charge_ms, stats):
+        self._toast_tracker.reset()
+        inputs.wait(0.45, restore=False)
+        shadow_staff.ensure_element(self, inputs, skill_binding)
+        if self.stopped:
+            return
+        if not self._face_monsters(inputs):
+            raise NavigationError("未能对准营地怪物，取消影套蓄力。")
+        generation = inputs.generation
+        if stats["completed_rounds"] == 0:
+            self.log("影套首次攻击前长按 Q 1 秒，避免蓄力被打断。", detail=True)
+            self._hold_binding(inputs, q_binding, 1.0)
+            if self.stopped:
+                return
+            if inputs.generation != generation:
+                raise NavigationError("影套首次攻击准备期间前台输入中断，已停止。")
+        start = time.monotonic()
+        inputs.hold("attack", charge_ms / 1000, restore=False)
+        elapsed = (time.monotonic() - start) * 1000
+        if inputs.generation != generation:
+            raise NavigationError("影套蓄力期间前台输入中断，已停止。")
+        self.log(f"影套蓄力设定 {charge_ms} 毫秒，长按调用耗时 {elapsed:.1f} 毫秒。", detail=True)
+        last_poll = [0.0]
+        for _ in range(3):
+            self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
+
+    def _apply_plan(self, inputs, plan, *, shadow=False):
         if not self.ui.ability_page():
             raise NavigationError("未能打开能力配置页面。")
-        actions = SimpleNamespace(rt=self, inputs=inputs, event=lambda _: None)
-        helper = Ability(actions, "刷怪", "", "", "farm", "farm")
-        if not helper.change_plan(plan) or not helper.plan_selected():
-            raise NavigationError(f"未能切换到能力方案 {plan}。")
-        if not self.ui.click_asset("ButtonAbilitySave") or not self.ui.wait_page(
-            lambda: self.ui.ability_page_visible() and helper.plan_selected()
-        ):
-            raise NavigationError(f"未能保存能力方案 {plan}。")
+        if plan:
+            actions = SimpleNamespace(rt=self, inputs=inputs, event=lambda _: None)
+            helper = Ability(actions, "刷怪", "", "", "farm", "farm")
+            if not helper.change_plan(plan) or not helper.plan_selected():
+                raise NavigationError(f"未能切换到能力方案 {plan}。")
+
+        def selected():
+            return (self.ui.ability_page_visible() and (not plan or helper.plan_selected())
+                    and (not shadow or shadow_staff.staff_selected(self)))
+
+        if shadow:
+            self.check_focus()
+            generation = self._focus_generation
+            shadow_staff.select_staff(self)
+            # Never retry a save on a different plan after a focus change.
+            with self.observe(fresh=True):
+                if not selected():
+                    raise NavigationError("保存前未能确认所选能力方案和法杖，取消保存。")
+                save_box = self.ui.asset("ButtonAbilitySave", image=self.frame())
+            saved = save_box and self.ui.click_box(save_box, focus_generation=generation) and self.pause(0.3)
+        else:
+            saved = self.ui.click_asset("ButtonAbilitySave")
+        if not saved or not self.ui.wait_page(selected):
+            raise NavigationError("未能保存能力配置。")
         if not self.main():
             raise NavigationError("切换能力方案后未能返回大世界。")
-        self.log(f"已启用能力方案 {plan}（{helper.plan_label}）。")
+        if plan:
+            self.log(f"已启用能力方案 {plan}（{helper.plan_label}）。")
+        if shadow:
+            self.log("已保存影套法杖配置。")
 
     def _dragon_heading(self):
         """Read the camera cone without treating a local map match as a movement target."""
@@ -1276,7 +1323,7 @@ class JusenDockFarmRun(Runtime):
         self._hold_binding(inputs, follow_key, 0.12)
         # R completes the attack. The banner only gates opening the next calendar.
         if not self._should_stop_on_cap(stats["stop_mode"], stats):
-            self._wait_dragon_spirit(inputs, stats, last_poll)
+            self._wait_dragon_spirit(inputs, stats, last_poll, follow_label)
             if not self.stopped and not self._should_stop_on_cap(stats["stop_mode"], stats):
                 self._wait_and_poll_toasts(
                     inputs, DRAGON_LANDING_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
@@ -1308,7 +1355,7 @@ class JusenDockFarmRun(Runtime):
         if not self.stopped:
             self.log("龙骨大招动画后未确认主界面，仍按收尾键继续。", detail=True)
 
-    def _wait_dragon_spirit(self, inputs, stats, last_poll):
+    def _wait_dragon_spirit(self, inputs, stats, last_poll, follow_label):
         deadline = time.monotonic() + 12
         while not self.stopped and time.monotonic() < deadline:
             frame = self.capture()
@@ -1325,7 +1372,7 @@ class JusenDockFarmRun(Runtime):
                     return
             inputs.wait(0.15, restore=False)
         if not self.stopped:
-            raise NavigationError("按 R 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
+            raise NavigationError(f"按 {follow_label} 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
 
     def _run_batch_reset(
         self,
@@ -1418,8 +1465,13 @@ class JusenDockFarmRun(Runtime):
             stop_mode = "bling_cap"
         suit = settings.get("suit", "goddess")
         plan = settings.get("ability_plan", 0)
-        if suit not in ("goddess", "dragonbone") or type(plan) is not int or plan not in (0, *VALID_ABILITY_PLANS):
+        if suit not in ("goddess", "dragonbone", "shadow") or type(plan) is not int or plan not in (0, *VALID_ABILITY_PLANS):
             self.log("刷怪套装或能力方案设置无效。")
+            return False
+        shadow = suit == "shadow"
+        charge_ms = settings.get("charge_ms", 2500)
+        if shadow and (type(charge_ms) is not int or not 100 <= charge_ms <= 8000):
+            self.log("影套蓄力时长应为 100 至 8000 之间的整数毫秒。")
             return False
         dragon = suit == "dragonbone"
         navigate = bool(settings.get("navigate", True))
@@ -1519,8 +1571,10 @@ class JusenDockFarmRun(Runtime):
                     stats["initial_heading"] = self._prepare_dragon(fg_inputs, navigate)
                     label = "神女营地" if spot_name == "camp" else "录制点位"
                     self.log(f"龙骨已到达{label}，攻击方向 {stats['initial_heading']:.1f}°。")
-                if plan:
-                    self._apply_plan(fg_inputs, plan)
+                if plan or shadow:
+                    self._apply_plan(fg_inputs, plan, shadow=shadow)
+                if shadow:
+                    stats["charge_ms"] = charge_ms
 
                 # Read initial Bling balance via Backpack so Adventure Report records exact gain.
                 self._sync_bling_balance(stats, stage="初始")
@@ -1564,8 +1618,15 @@ class JusenDockFarmRun(Runtime):
                         if math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
                             self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
 
+                    # Home and Sea of Stars lack the combat HUD. Check only after camp arrival.
+                    if shadow:
+                        shadow_staff.ensure_element(self, fg_inputs, skill_binding)
+                        if self.stopped:
+                            return False
+
+                    strategy = f"影套法杖蓄力 {charge_ms} 毫秒" if shadow else "需已装备神女套装「生于无瑕」"
                     self.log(
-                        f"开始巨森码头刷怪（需已装备神女套装「生于无瑕」；目标最多 {max_rounds} 轮，"
+                        f"开始巨森码头刷怪（{strategy}；目标最多 {max_rounds} 轮，"
                         f"每 {batch_size} 轮回退按 Q 并回正站位）…",
                         live=True,
                     )
@@ -1658,12 +1719,15 @@ class JusenDockFarmRun(Runtime):
                             continue
 
                         consecutive_realm_failures = 0
-                        self._execute_combat_burst(
-                            fg_inputs,
-                            skill_binding=skill_binding,
-                            with_batch_tail=is_batch_end,
-                            stats=stats,
-                        )
+                        if shadow:
+                            self._execute_shadow_charge(fg_inputs, skill_binding, q_binding, charge_ms, stats)
+                        else:
+                            self._execute_combat_burst(
+                                fg_inputs,
+                                skill_binding=skill_binding,
+                                with_batch_tail=is_batch_end,
+                                stats=stats,
+                            )
                     if self.stopped:
                         stats["stop_reason"] = "stopped"
                         break
