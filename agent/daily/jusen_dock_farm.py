@@ -39,7 +39,7 @@ from navigation.models import GameWindowClosed, NavigationError, maps
 from navigation.vision import Locator
 from task_control import task_time as time
 
-from .dragonbone import refresh_monsters, spirit_visible
+from .dragonbone import burst_ready, refresh_monsters, spirit_visible
 from .route_test import RouteTest
 from .runtime import RESOURCE, Runtime
 from .settings import ROOT, foreground_inputs as inputs_allowed
@@ -1152,16 +1152,23 @@ class JusenDockFarmRun(Runtime):
             self.pause(0.25)
         raise NavigationError("无法从小地图读取镜头方向，请确认已回到大世界并显示完整小地图。")
 
-    def _dragon_pose(self, radius):
+    def _dragon_pose(self, radius, *, bearing=None):
+        spot = self._dragon_spot
+        reason = "未定位到龙骨站位"
         for _ in range(5):
             if self.stopped:
                 break
-            pose = self._locate_camp(*self._dragon_spot.point, max_radius_px=radius)
-            if pose and pose.heading is not None and pose.heading_confidence >= 0.45:
+            pose = self._locate_camp(*spot.point, max_radius_px=radius)
+            if pose is None:
+                reason = f"龙骨站位未通过复核，允许偏差 {radius:g}px"
+            elif pose.heading is None or pose.heading_confidence < 0.45:
+                reason = "无法可靠读取龙骨镜头方向"
+            elif bearing is not None and abs(heading_difference(bearing, pose.heading)) > spot.tolerance:
+                reason = f"龙骨镜头方向 {pose.heading:.1f}°，目标 {bearing:.1f}°，允许偏差 {spot.tolerance:g}°"
+            else:
                 return pose
             self.pause(0.25)
-        raise NavigationError(f"无法确认龙骨站位或朝向（{self._describe_pose(*self._dragon_spot.point)}），"
-                              f"目标 {self._dragon_spot.point}，请检查小地图和跑图位置。")
+        raise NavigationError(f"{reason}（{self._describe_pose(*spot.point)}），目标点 {spot.point}。")
 
     def _prepare_dragon(self, inputs, navigate):
         spot = self._dragon_spot
@@ -1170,21 +1177,28 @@ class JusenDockFarmRun(Runtime):
             if not self._run_approach_route(self._dragon_spot.route) or self.stopped:
                 raise NavigationError("巨森码头至龙骨刷怪点的跑图未完成。")
             focus_game(self, inputs)
-        self._position_dragon(inputs)
+        self._dragon_pose(SKIP_ROUTE_RADIUS_PX)
         return spot.bearing if spot.bearing is not None else self._dragon_heading()
 
-    def _position_dragon(self, inputs):
-        pose = self._dragon_pose(SKIP_ROUTE_RADIUS_PX)
-        if math.dist((pose.x, pose.y), self._dragon_spot.point) > self._dragon_spot.verify_radius:
-            self._nudge_to_point(inputs, *self._dragon_spot.point, arrive_radius_px=self._dragon_spot.verify_radius)
-            self._dragon_pose(self._dragon_spot.verify_radius)
-
     def _align_dragon(self, inputs, bearing):
-        self._position_dragon(inputs)
         if not self._face_monsters(inputs, bearing=bearing, read_heading=self._dragon_heading,
                                    tolerance=self._dragon_spot.tolerance):
             raise NavigationError("镜头未回到开刷方向，已停止龙骨攻击。")
-        self._dragon_pose(self._dragon_spot.verify_radius)
+        self._dragon_pose(SKIP_ROUTE_RADIUS_PX, bearing=bearing)
+
+    def _face_dragon_character(self, inputs, bearing):
+        # Turn the character toward the camera heading in place, without WASD.
+        inputs.mouse_down(0)
+        try:
+            inputs.wait(0.2, restore=False)
+        finally:
+            if self.stopped:
+                inputs.release()
+            else:
+                inputs.mouse_up(0)
+        if self.stopped:
+            return
+        self._dragon_pose(SKIP_ROUTE_RADIUS_PX, bearing=bearing)
 
     def _wait_dragon_return(self):
         """Ignore the transient HUD between leaving the selector and map loading."""
@@ -1220,17 +1234,44 @@ class JusenDockFarmRun(Runtime):
     def _dragon_round(self, inputs, stats, *, burst_binding: Binding | None = None,
                       follow_binding: Binding | None = None):
         bearing = stats["initial_heading"]
-        burst_key = burst_binding or parse_key("Ctrl")
-        follow_key = follow_binding or parse_key("R")
         self._align_dragon(inputs, bearing)
+        if self.stopped:
+            return
         self.log("正在进入奇迹之冠争锋赛刷新怪物…", detail=True)
         refresh_monsters(self)
         self._wait_dragon_return()
         if self.stopped:
             return
+        self._dragon_attack(inputs, stats, burst_binding, follow_binding)
+
+    def _opening_burst_ready(self):
+        consecutive = 0
+        for attempt in range(4):
+            if attempt:
+                self.pause(0.2)
+            if self.stopped:
+                return False
+            frame = self.capture()
+            if frame is not None and burst_ready(frame) and self.hit("MaaNikki_MainDetected", image=frame):
+                consecutive += 1
+                if consecutive == 2:
+                    self.log("已确认龙骨大招就绪。", detail=True)
+                    return True
+            else:
+                consecutive = 0
+        self.log("开场未确认大招就绪，跳过攻击，进入争锋赛刷新。")
+        return False
+
+    def _dragon_attack(self, inputs, stats, burst_binding, follow_binding):
+        bearing = stats["initial_heading"]
         self._align_dragon(inputs, bearing)
         if self.stopped:
             return
+        self._face_dragon_character(inputs, bearing)
+        if self.stopped:
+            return
+        burst_key = burst_binding or parse_key("Ctrl")
+        follow_key = follow_binding or parse_key("R")
         self._toast_tracker.reset()
         burst_label = stats.get("burst_label", "Ctrl")
         follow_label = stats.get("follow_label", "R")
@@ -1471,7 +1512,12 @@ class JusenDockFarmRun(Runtime):
                 self._sync_bling_balance(stats, stage="初始")
 
                 if dragon:
-                    self.log(f"开始龙骨争锋赛刷怪，最多 {max_rounds} 轮。", live=True)
+                    self.log(f"先检查龙骨大招，就绪时先释放一次，再进行最多 {max_rounds} 轮争锋赛刷怪。", live=True)
+                    if not self.stopped and self._opening_burst_ready():
+                        self._dragon_attack(fg_inputs, stats, dragon_burst_binding, dragon_follow_binding)
+                        if not self.stopped and self._should_stop_on_cap(stop_mode, stats):
+                            stats["stop_reason"] = "daily_cap_reached"
+                            self.log("开场攻击已达到今日获取上限，自动结束。")
                 else:
                     # Step 1: Reach the Jusen Dock camp (or verify player is already there).
                     already_at_camp = self._locate_camp(max_radius_px=SKIP_ROUTE_RADIUS_PX) is not None
@@ -1517,7 +1563,7 @@ class JusenDockFarmRun(Runtime):
 
                 consecutive_realm_failures = 0
                 last_progress_round = 0
-                while stats["completed_rounds"] < max_rounds:
+                while stats["completed_rounds"] < max_rounds and stats["stop_reason"] != "daily_cap_reached":
                     if self.stopped:
                         stats["stop_reason"] = "stopped"
                         break
