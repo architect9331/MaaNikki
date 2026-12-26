@@ -63,6 +63,7 @@ from task_control import task_time as time
 
 from . import shadow_staff
 from .dragonbone import burst_ready, refresh_monsters, spirit_visible
+from .modal_handlers import NetworkNoticeWatch
 from .route_test import RouteTest
 from .runtime import RESOURCE, Runtime
 from .settings import ROOT, foreground_inputs as inputs_allowed
@@ -616,6 +617,7 @@ class JusenDockFarmRun(Runtime):
         retried_click = False
         loading_started_at: float | None = None
         hud_flashed_at: float | None = None
+        notice = NetworkNoticeWatch(self, first_check=0)
 
         while not self.stopped and time.monotonic() < deadline:
             frame = self.capture()
@@ -668,6 +670,12 @@ class JusenDockFarmRun(Runtime):
                                 return "stopped"
                             continue
                 else:
+                    spent = notice.dismiss(frame)
+                    if spent:
+                        deadline += spent
+                        if not notice.loaded(loading_started_at, REALM_ENTER_LOAD_MIN_SECONDS):
+                            loading_started_at = None
+                        continue
                     page_closed = True
                     if loading_started_at is None:
                         loading_started_at = now
@@ -706,6 +714,7 @@ class JusenDockFarmRun(Runtime):
         """Wait for an in-progress exit loading screen to finish and return to MainDetected."""
         deadline = time.monotonic() + REALM_LOAD_TIMEOUT_SECONDS
         modal_clicked = False
+        notice = NetworkNoticeWatch(self, first_check=0)
         while not self.stopped and time.monotonic() < deadline:
             frame = self.capture()
             if frame is None:
@@ -713,6 +722,12 @@ class JusenDockFarmRun(Runtime):
             now = time.monotonic()
             if self.hit("MaaNikki_MainDetected", image=frame):
                 return (now - loading_started_at) >= REALM_EXIT_LOAD_MIN_SECONDS
+            spent = notice.dismiss(frame)
+            if spent:
+                deadline += spent
+                if not notice.loaded(loading_started_at, REALM_EXIT_LOAD_MIN_SECONDS):
+                    loading_started_at = time.monotonic()
+                continue
             if not modal_clicked and (now - loading_started_at) < EXIT_CONFIRM_WAIT_SECONDS:
                 if self._try_click_exit_modal(frame):
                     modal_clicked = True
@@ -1285,6 +1300,7 @@ class JusenDockFarmRun(Runtime):
         self.pause(3.0)
         stable = 0
         last = frame = None
+        notice = NetworkNoticeWatch(self, first_check=0)
         while not self.stopped and time.monotonic() < deadline:
             frame = self.capture()
             pose = self._locate_camp(*self._dragon_spot.point, max_radius_px=SKIP_ROUTE_RADIUS_PX,
@@ -1292,6 +1308,10 @@ class JusenDockFarmRun(Runtime):
             if pose is None or pose.heading is None or pose.heading_confidence < 0.45:
                 last = None
                 stable = 0
+                spent = notice.dismiss(frame)
+                if spent:
+                    deadline += spent
+                    continue
             else:
                 if last is None or math.hypot(pose.x - last.x, pose.y - last.y) > 1.0:
                     stable = 0
@@ -1374,6 +1394,7 @@ class JusenDockFarmRun(Runtime):
         """Wait for the HUD to return: the game drops the follow key during the burst cutscene."""
         deadline = time.monotonic() + DRAGON_BURST_HUD_TIMEOUT_SECONDS
         stable = 0
+        notice = NetworkNoticeWatch(self)
         while not self.stopped and time.monotonic() < deadline:
             frame = self.capture()
             if frame is not None and self.hit("MaaNikki_MainDetected", image=frame):
@@ -1385,6 +1406,10 @@ class JusenDockFarmRun(Runtime):
                     return
             else:
                 stable = 0
+                spent = notice.dismiss(frame)
+                if spent:
+                    deadline += spent
+                    continue
             self.pause(0.2)
         if not self.stopped:
             self.log("龙骨大招动画后未确认主界面，仍按收尾键继续。", detail=True)

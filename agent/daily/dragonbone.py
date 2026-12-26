@@ -4,6 +4,8 @@ import numpy as np
 from navigation.models import NavigationError
 from task_control import ForegroundChanged, task_time as time
 
+from .modal_handlers import NetworkNoticeWatch
+
 # Text crops in Maa's 1280x720 coordinate space. Read only the label to avoid
 # adjacent team challenge buttons and unrelated confirmation dialogs.
 SPIRIT = ("心向万灵", [1094, 86, 77, 25])
@@ -54,6 +56,7 @@ def _locate_label(rt, frame, label, *, fallback_roi=None):
 def _wait(rt, label, *, guard=None, seconds=12, fallback_roi=None):
     """Return ``(focus_generation, matched_box)`` for the frame that verified both labels."""
     deadline = time.monotonic() + seconds
+    notice = NetworkNoticeWatch(rt)
     while not rt.stopped and time.monotonic() < deadline:
         rt.check_focus()
         generation = rt._focus_generation
@@ -64,6 +67,10 @@ def _wait(rt, label, *, guard=None, seconds=12, fallback_roi=None):
                 guard is None or _visible(rt, frame, guard)
             ) and generation == rt._focus_generation:
                 return generation, box
+            spent = notice.dismiss(frame)
+            if spent:
+                deadline += spent
+                continue
         rt.pause(0.22)
     name = f"{guard[0]} → {label[0]}" if guard else label[0]
     raise NavigationError(f"未能确认争锋赛界面「{name}」，停止刷怪。")
@@ -113,11 +120,16 @@ def _open_panel(rt, source, destination, target=None, *, fallback_roi=None):
         _click(rt, source, target=target, fallback_roi=fallback_roi)
         retry_after = time.monotonic() + 2
         deadline = time.monotonic() + 12
+        notice = NetworkNoticeWatch(rt)
         while not rt.stopped and time.monotonic() < deadline:
             frame = rt.capture()
             if frame is not None:
                 if _visible(rt, frame, destination):
                     return
+                spent = notice.dismiss(frame)
+                if spent:
+                    deadline += spent
+                    continue
                 if attempt == 0 and time.monotonic() >= retry_after and (
                     _locate_label(rt, frame, source, fallback_roi=fallback_roi) is not None
                 ):
@@ -144,6 +156,7 @@ def _open_pause_menu(rt):
     arena_frames = 0
     pause_attempts = 0
     intro_retries = 0
+    notice = NetworkNoticeWatch(rt)
     while not rt.stopped and time.monotonic() < deadline:
         frame = rt.capture()
         if frame is None:
@@ -171,6 +184,10 @@ def _open_pause_menu(rt):
                 continue
         else:
             arena_frames = 0
+            spent = notice.dismiss(frame)
+            if spent:
+                deadline += spent
+                continue
         rt.pause(0.3)
     if pause_attempts:
         raise NavigationError("已进入赛场，但按 Esc 后未出现暂停菜单。")
