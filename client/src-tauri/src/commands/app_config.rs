@@ -706,6 +706,43 @@ fn normalize_external_task(value: Option<&serde_json::Value>) -> Vec<serde_json:
     }
 }
 
+/// 读取当前项目配置文件的原始 JSON（供 CLI `--list-instances` 等无 GUI 路径复用）。
+///
+/// 配置文件不存在时返回 `Ok(None)`；文件存在但无法读取或 JSON 无效时返回 `Err`，避免静默吞错。
+pub(crate) fn read_config_json(
+    exe_dir: &Path,
+    data_dir: &Path,
+) -> Result<Option<serde_json::Value>, String> {
+    let interface_path = exe_dir.join("interface.json");
+    let project_name = if interface_path.exists() {
+        let interface_raw = std::fs::read_to_string(&interface_path)
+            .map_err(|err| format!("读取 interface.json 失败: {err}"))?;
+        let interface_json = parse_jsonc(interface_raw.trim_start_matches('\u{feff}'))
+            .map_err(|err| format!("解析 interface.json 失败: {err}"))?;
+        interface_json
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
+
+    let config_filename = make_config_filename(project_name.as_deref());
+    let config_path = data_dir.join("config").join(&config_filename);
+    if !config_path.exists() {
+        return Ok(None);
+    }
+
+    let content = std::fs::read_to_string(&config_path)
+        .map_err(|err| format!("读取配置文件失败 ({}): {err}", config_path.display()))?;
+    if is_corrupt_content(&content) {
+        return Err(format!("配置文件已损坏 ({})", config_path.display()));
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}'))
+        .map_err(|err| format!("解析配置文件失败 ({}): {err}", config_path.display()))?;
+    Ok(Some(parsed))
+}
+
 /// 解析 JSONC（带注释的 JSON），去除 `//` 和 `/* */` 注释后用 serde_json 解析
 pub fn parse_jsonc(content: &str) -> Result<serde_json::Value, serde_json::Error> {
     let stripped = strip_jsonc_comments(content);

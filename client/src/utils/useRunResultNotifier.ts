@@ -5,10 +5,31 @@ import { useConfigStore } from '@/stores/configStore';
 import { useRuntimeStore } from '@/stores/runtimeStore';
 import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
+import {
+  autostartQuitController,
+  classifyRunCompletion,
+  finalizeRunWithWebhook,
+  type FailedTaskSummary,
+} from '@/utils/autostartQuit';
 
 const log = loggers.app;
 
-interface RunResult { succeeded: string[]; failed: string[] }
+interface RunResult {
+  succeeded: string[];
+  failed: FailedTaskSummary[];
+}
+
+const failureDetailKeys = ['error', 'message', 'reason', 'detail'] as const;
+
+function extractFailureDetail(details: Partial<Record<typeof failureDetailKeys[number], unknown>>): string {
+  for (const key of failureDetailKeys) {
+    const value = details[key];
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+  }
+  return '';
+}
 
 export function runResultUrl(template: string, title: string, content: string): string {
   return template.replace(/\{title\}/g, encodeURIComponent(title)).replace(/\{content\}/g, encodeURIComponent(content));
@@ -34,7 +55,11 @@ export function useRunResultNotifier(): void {
         if (!task) continue;
         const label = runtimeState.taskIdToName[details.task_id] ?? task.customName ?? task.taskName;
         const result = results.get(instanceId) ?? { succeeded: [], failed: [] };
-        (message === 'Tasker.Task.Succeeded' ? result.succeeded : result.failed).push(label);
+        if (message === 'Tasker.Task.Succeeded') {
+          result.succeeded.push(label);
+        } else {
+          result.failed.push({ label, detail: extractFailureDetail(details) });
+        }
         results.set(instanceId, result);
       }
     }).then((stop) => {
@@ -43,6 +68,16 @@ export function useRunResultNotifier(): void {
     });
 
     const unsubscribe = useConfigStore.subscribe((state) => state.instances, (instances, previous) => {
+      for (const instance of instances) {
+        const prevInstance = previous.find((item) => item.id === instance.id);
+        if (!prevInstance?.isRunning && instance.isRunning) {
+          autostartQuitController.clearStopRequested(instance.id);
+          if (autostartQuitController.getTargetInstanceId() === instance.id) {
+            autostartQuitController.markRunObserved();
+          }
+        }
+      }
+
       for (const instance of previous) {
         if (!instance.isRunning || instances.find((item) => item.id === instance.id)?.isRunning) continue;
         const result = results.get(instance.id);
@@ -50,12 +85,44 @@ export function useRunResultNotifier(): void {
         const { runResultWebhook } = useConfigStore.getState();
         const { instanceTaskStatus } = useRuntimeStore.getState();
         const url = runResultWebhook.trim();
-        if (!url || !result || instanceTaskStatus[instance.id] === null) continue;
-        const title = result.failed.length ? `MaaNikki：${result.failed.length} 个任务未完成` : 'MaaNikki：任务已完成';
-        const content = [`配置：${instance.name}`, `完成 ${result.succeeded.length} 个`,
-          ...result.failed.length ? [`未完成：${result.failed.join('、')}`] : []].join('\n');
-        void invoke('send_run_webhook', { url: runResultUrl(url, title, content) })
-          .catch((error) => log.warn('运行结果推送失败:', error));
+        const isQuitTarget =
+          autostartQuitController.isArmed() &&
+          autostartQuitController.getTargetInstanceId() === instance.id;
+        const decision = classifyRunCompletion({
+          instanceName: instance.name,
+          succeeded: result?.succeeded ?? [],
+          failed: result?.failed ?? [],
+          instanceTaskStatus: instanceTaskStatus[instance.id],
+          stopRequested: autostartQuitController.isStopRequested(instance.id),
+          webhookUrl: url,
+          hasObservedResult: Boolean(result),
+        });
+        autostartQuitController.clearStopRequested(instance.id);
+
+        if (!decision.webhookPayload && !isQuitTarget) continue;
+
+        void finalizeRunWithWebhook({
+          shouldSendWebhook: Boolean(decision.webhookPayload && url),
+          sendWebhook: async () => {
+            if (!decision.webhookPayload) return;
+            await invoke('send_run_webhook', {
+              url: runResultUrl(url, decision.webhookPayload.title, decision.webhookPayload.content),
+            });
+          },
+          onWebhookError: (error) => log.warn('运行结果推送失败:', error),
+          finalize: isQuitTarget
+            ? () =>
+                autostartQuitController.finalize(
+                  {
+                    outcome: decision.outcome,
+                    message: decision.message,
+                    instanceName: instance.name,
+                    failedTasks: decision.failedTasks,
+                  },
+                  (request) => invoke('finalize_autostart_run', { request }),
+                )
+            : undefined,
+        });
       }
     });
 
