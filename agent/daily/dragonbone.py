@@ -24,6 +24,8 @@ CONTINUE = ("继续", [1073, 548, 53, 38])
 ABANDON = ("放弃", [1073, 612, 53, 38])
 SETTLE = ("确认结算", [588, 216, 104, 38])
 CONTEST_PAGE = ("奇迹之冠争锋赛", [73, 15, 161, 38])
+# The intro page sometimes ignores Esc for several seconds after it appears.
+INTRO_RETRIES = 5
 
 
 def _visible(rt, frame, label):
@@ -141,7 +143,7 @@ def _open_pause_menu(rt):
     deadline = time.monotonic() + 15
     arena_frames = 0
     pause_attempts = 0
-    retried_intro = False
+    intro_retries = 0
     while not rt.stopped and time.monotonic() < deadline:
         frame = rt.capture()
         if frame is None:
@@ -152,8 +154,9 @@ def _open_pause_menu(rt):
             return
         elif _visible(rt, frame, INTRO):
             arena_frames = 0
-            if not retried_intro and not pause_attempts:
-                retried_intro = True
+            if intro_retries < INTRO_RETRIES and not pause_attempts:
+                intro_retries += 1
+                rt.log(f"入场说明仍未关闭，重按 Esc（第 {intro_retries} 次）。", detail=True)
                 if not rt.key("menu", 1.5):
                     break
                 continue

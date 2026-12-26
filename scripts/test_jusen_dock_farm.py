@@ -654,6 +654,23 @@ class FarmingTests(unittest.TestCase):
                 db._open_pause_menu(rt)
         rt.key.assert_called_once_with("menu", 1.5)
 
+    def test_intro_page_ignoring_esc_is_retried(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.side_effect = [db.INTRO] * 5 + [db.ARENA, db.ARENA, db.ABANDON]
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: frame == label):
+            db._open_pause_menu(rt)
+        self.assertEqual(rt.key.call_args_list, [call("menu", 1.5)] * 5 + [call("menu", 2.0)])
+
+    def test_intro_page_retries_are_bounded(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.return_value = db.INTRO
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: frame == label), \
+             patch.object(db, "time") as clock:
+            clock.monotonic.side_effect = range(100)
+            with self.assertRaisesRegex(NavigationError, "入场说明"):
+                db._open_pause_menu(rt)
+        self.assertEqual(rt.key.call_count, 1 + db.INTRO_RETRIES)
+
     def test_settlement_waits_for_selector_before_final_escape(self):
         rt = Mock(stopped=False, _focus_generation=0)
         rt.capture.side_effect = [None, [db.SETTLE], [db.SOLO, db.CONTEST_PAGE]]
