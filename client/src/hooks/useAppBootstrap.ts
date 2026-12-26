@@ -29,6 +29,7 @@ import {
   downloadUpdate,
   getPendingUpdateInfo,
   getUpdateSavePath,
+  isUpdateInstalledPendingRestart,
   savePendingUpdateInfo,
 } from '@/services/updateService';
 import * as wsService from '@/services/wsService';
@@ -39,6 +40,11 @@ import type { DownloadProgress, LogEntry, LogType } from '@/stores/types';
 import { applyTheme, clearCustomAccents, registerCustomAccent, resolveThemeMode } from '@/themes';
 import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/config';
 import { getApiBase, getWebAuthHeaders, setBackendPort } from '@/utils/backendApi';
+import {
+  autostartQuitController,
+  formatLocalIsoTimestamp,
+  type FinalizeParams,
+} from '@/utils/autostartQuit';
 import { loggers } from '@/utils/logger';
 import { getAllLogsFromBackend, type LogEntryDto } from '@/utils/logStdout';
 import {
@@ -59,6 +65,32 @@ import {
 } from '@/utils/windowUtils';
 
 const log = loggers.app;
+
+function finishAutostart(params: FinalizeParams) {
+  return autostartQuitController.finalize(params, (request) =>
+    invoke('finalize_autostart_run', { request }),
+  );
+}
+
+// 路径检查和配置加载可能早于实例选择，此时只能从命令行确认是否应退出。
+async function finishBootstrapFailure(message: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    if (!autostartQuitController.isArmed()) {
+      if (!(await invoke<boolean>('is_autostart'))) return false;
+      if (!(await invoke<boolean>('has_quit_after_run_flag'))) return false;
+      autostartQuitController.arm({
+        instanceId: null,
+        instanceName: await invoke<string | null>('get_start_instance'),
+        startedAt: formatLocalIsoTimestamp(),
+      });
+    }
+    return await finishAutostart({ outcome: 'failed', message });
+  } catch (err) {
+    log.warn('自动执行失败收口异常:', err);
+    return false;
+  }
+}
 
 export type LoadingState = 'loading' | 'success' | 'error';
 
@@ -237,6 +269,7 @@ export function useAppBootstrap() {
   const autoTaskLaunchPendingRef = useRef(false);
 
   const tryAutoInstallUpdate = useCallback(() => {
+    if (autostartQuitController.isArmed()) return;
     const runtime = useRuntimeStore.getState();
     const config = useConfigStore.getState();
     if (runtime.downloadStatus !== 'completed') return;
@@ -746,6 +779,18 @@ export function useAppBootstrap() {
             autoStartInstanceId,
           );
           const shouldAutoRun = isAutoStart || autoRunOnLaunch;
+          const shouldQuit = shouldAutoRun && (await invoke<boolean>('has_quit_after_run_flag'));
+          const targetInstance =
+            startupSelection.kind === 'cli' || startupSelection.kind === 'config'
+              ? instances.find((i) => i.id === startupSelection.instanceId)
+              : undefined;
+          if (shouldQuit) {
+            autostartQuitController.arm({
+              instanceId: targetInstance?.id ?? null,
+              instanceName: targetInstance?.name ?? cliInstanceName,
+              startedAt: formatLocalIsoTimestamp(),
+            });
+          }
           if (startupSelection.kind === 'invalid') {
             const reason =
               startupSelection.reason === 'ambiguous'
@@ -753,39 +798,28 @@ export function useAppBootstrap() {
                 : `未找到名为「${startupSelection.name}」的实例`;
             const message = `命令行 --instance 参数：${reason}，跳过自动执行（不回退到默认实例）`;
             log.error(message);
+            if (shouldQuit) {
+              await finishAutostart({ outcome: 'failed', message });
+              return;
+            }
             void showWindow();
             void focusWindow();
             toast.error(message);
-          } else if (shouldAutoRun && startupSelection.kind !== 'none') {
-            const targetInstanceId = startupSelection.instanceId;
-            const targetInstance = useConfigStore
-              .getState()
-              .instances.find((i) => i.id === targetInstanceId);
-            if (targetInstance) {
-              const source = isAutoStart ? '开机自启动' : '手动启动';
-              log.info(`${source}：激活配置并启动任务:`, targetInstance.name);
-              if (!isAutoStart) isAutoRunOnLaunchMode = true;
-              useConfigStore.getState().setActiveInstance(targetInstanceId);
-
-              const shouldQuit = await invoke<boolean>('has_quit_after_run_flag');
-              if (shouldQuit) {
-                log.info('命令行 --quit-after-run 参数：任务完成后将关闭自身');
-                const unsub = useConfigStore.subscribe(
-                  (state) => state.instances.find((i) => i.id === targetInstanceId)?.isRunning,
-                  (isRunning, prevIsRunning) => {
-                    if (prevIsRunning && !isRunning) {
-                      log.info('自动执行任务完成，关闭自身');
-                      unsub();
-                      import('@tauri-apps/plugin-process').then(({ exit }) => exit(0));
-                    }
-                  },
-                );
-              }
-
-              autoStartTasksPending = true;
-              autoRunTargetInstanceIdRef.current = targetInstanceId;
-            } else {
-              log.warn('自动执行：目标实例不存在，跳过自动执行');
+          } else if (shouldAutoRun && targetInstance) {
+            const source = isAutoStart ? '开机自启动' : '手动启动';
+            log.info(`${source}：激活配置并启动任务:`, targetInstance.name);
+            if (!isAutoStart) isAutoRunOnLaunchMode = true;
+            useConfigStore.getState().setActiveInstance(targetInstance.id);
+            autoStartTasksPending = true;
+            autoRunTargetInstanceIdRef.current = targetInstance.id;
+          } else if (shouldAutoRun && (shouldQuit || startupSelection.kind !== 'none')) {
+            const message = startupSelection.kind === 'none'
+              ? '未指定 --instance 且未配置默认自动执行实例'
+              : '自动执行：目标实例不存在，跳过自动执行';
+            log.warn(message);
+            if (shouldQuit) {
+              await finishAutostart({ outcome: 'failed', message });
+              return;
             }
           }
         } catch (err) {
@@ -803,8 +837,20 @@ export function useAppBootstrap() {
               detail: {
                 source: 'autostart',
                 instanceId: autoRunTargetInstanceIdRef.current ?? undefined,
-                onSettled: () => {
+                onSettled: (started: boolean) => {
                   autoTaskLaunchPendingRef.current = false;
+                  if (!started && autostartQuitController.isArmed() &&
+                      !autostartQuitController.hasRunObserved()) {
+                    const id = autostartQuitController.getTargetInstanceId();
+                    if (id && autostartQuitController.isStopRequested(id)) {
+                      void finishAutostart({ outcome: 'cancelled', message: '任务已在启动阶段被主动停止' });
+                    } else if (isUpdateInstalledPendingRestart()) {
+                      void finishAutostart({ outcome: 'restart_required', message: '软件更新已安装完成，需重启客户端后再运行任务' });
+                    } else {
+                      void finishAutostart({ outcome: 'failed', message: '自动执行启动失败或前置任务失败' });
+                    }
+                    return;
+                  }
                   tryAutoInstallUpdate();
                 },
               },
@@ -866,6 +912,13 @@ export function useAppBootstrap() {
         const pendingUpdate = await getPendingUpdateInfo(result.interface.version);
         if (pendingUpdate) {
           log.info('检测到待安装更新:', pendingUpdate.versionName);
+          if (autoStartTasksPending && autostartQuitController.isArmed()) {
+            await finishAutostart({
+              outcome: 'restart_required',
+              message: `检测到待安装更新 ${pendingUpdate.versionName}，需重启客户端后继续`,
+            });
+            return;
+          }
           const rt = useRuntimeStore.getState();
           rt.setUpdateInfo({
             hasUpdate: true,
@@ -893,9 +946,11 @@ export function useAppBootstrap() {
       dispatchPendingAutoStartTasks();
     } catch (err) {
       log.error('加载 interface.json 失败:', err);
-      setErrorMessage(err instanceof Error ? err.message : '加载失败');
+      const message = err instanceof Error ? err.message : '加载失败';
+      setErrorMessage(message);
       setLoadingState('error');
       useConfigStore.getState().setConfigPersistenceReady(false);
+      if (await finishBootstrapFailure(message)) return;
       showWindow();
     }
   }, [checkAutomaticUpdate, checkVCRedistMissing, t, tryAutoInstallUpdate]);
@@ -942,6 +997,7 @@ export function useAppBootstrap() {
           const pathIssue = await invoke<string | null>('check_exe_path');
           if (pathIssue) {
             log.warn('检测到程序路径问题:', pathIssue);
+            if (await finishBootstrapFailure(`检测到程序路径问题: ${pathIssue}`)) return;
             setBadPathType(pathIssue as BadPathType);
             setShowBadPathModal(true);
             showWindow();

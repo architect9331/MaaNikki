@@ -1,3 +1,4 @@
+pub mod automation_contract;
 pub mod commands;
 #[cfg(target_os = "macos")]
 pub mod macos_window_controller;
@@ -133,9 +134,37 @@ pub fn run() {
                 }
             }
 
-            // 尽早初始化遥测，使后续启动流程中的崩溃也能上报
+            // 尽早初始化遥测与自动化报告契约，使启动/失败退出路径均能写出完整元数据
             commands::telemetry::init_at_startup(&app_config);
             commands::data_update::init_on_startup();
+            {
+                let cli = commands::system::init_cli();
+                automation_contract::init_process_started_at(
+                    chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+                );
+                automation_contract::configure_run_report(cli.run_report.clone());
+                automation_contract::configure_cli_instance_name(cli.instance.clone());
+                automation_contract::set_report_snapshot_provider(Arc::new(|| {
+                    let root = commands::utils::get_app_data_dir().ok();
+                    let adventure_report = root.as_deref().and_then(|dir| {
+                        commands::adventure_report::load_active_adventure_report(dir)
+                            .map_err(|err| log::warn!("读取冒险日报快照失败: {err}"))
+                            .ok()
+                            .flatten()
+                    });
+                    let giant_meteor = root.as_deref().and_then(|dir| {
+                        commands::account_state::load_active_giant_meteor_observation(dir)
+                            .map_err(|err| log::warn!("读取巨陨星观测快照失败: {err}"))
+                            .ok()
+                            .flatten()
+                    });
+                    automation_contract::ReportDataSnapshot {
+                        adventure_report,
+                        giant_meteor,
+                        game_day: automation_contract::game_day_for_utc(chrono::Utc::now()),
+                    }
+                }));
+            }
 
             // 先注册共享状态，再启动依赖这些状态的后台任务，避免启动竞态
             app.manage(ws_broadcast.clone());
@@ -175,11 +204,35 @@ pub fn run() {
                     .filter(|&p| p > 0)
                     .unwrap_or(web_server::DEFAULT_PORT);
 
-                web_server::set_web_server_enabled(web_server_enabled);
+                let cli = commands::system::init_cli();
+                let control_session = if let Some(control_path) = cli.control_file.clone() {
+                    let (instance_id, instance_name) =
+                        automation_contract::resolve_control_instance(
+                            &settings,
+                            cli.instance.as_deref(),
+                        );
+                    match automation_contract::ControlSession::new(
+                        control_path,
+                        instance_id,
+                        instance_name,
+                    ) {
+                        Ok(session) => Some(Arc::new(session)),
+                        Err(err) => {
+                            log::error!("初始化控制文件会话失败: {err}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let should_start_web_server = web_server_enabled || control_session.is_some();
+
+                web_server::set_web_server_enabled(should_start_web_server);
 
                 drop(settings);
 
-                if web_server_enabled {
+                if should_start_web_server {
                     tauri::async_runtime::spawn(async move {
                         web_server::start_web_server(
                             cfg_clone,
@@ -188,6 +241,7 @@ pub fn run() {
                             ws_clone,
                             web_port,
                             allow_lan_access,
+                            control_session,
                         )
                         .await;
                     });
@@ -359,6 +413,7 @@ pub fn run() {
             commands::download::cancel_download,
             // 系统相关命令
             commands::system::send_run_webhook,
+            automation_contract::finalize_autostart_run,
             commands::system::is_elevated,
             commands::system::is_workstation_locked,
             commands::system::is_autostart,
@@ -440,6 +495,7 @@ pub fn run() {
                     drop(instances);
                     drop(pool);
                 }
+                automation_contract::cleanup_control_file();
                 commands::telemetry::on_app_exit();
             }
         });

@@ -437,6 +437,22 @@ fn read_account_state() -> Result<Value, String> {
     Ok(value.unwrap_or(Value::Null))
 }
 
+/// 读取当前激活账号（或旧版 `account_state.json`）中的 `giant_meteor` 观测记录。
+pub(crate) fn load_active_giant_meteor_observation(root: &Path) -> Result<Option<Value>, String> {
+    let index_path = root.join("config/accounts/index.json");
+    let index = read_json(&index_path)?.unwrap_or(json!({}));
+    let doc = match index["active_game_account"]
+        .as_str()
+        .filter(|key| valid_account_key(key))
+    {
+        Some(key) => read_json(&account_path_in(root, key)?)?,
+        None => read_json(&root.join("config/account_state.json"))?,
+    };
+    Ok(doc
+        .and_then(|value| value.get("observations").cloned())
+        .and_then(|obs| obs.get("giant_meteor").cloned()))
+}
+
 #[tauri::command]
 pub async fn get_account_state() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(read_account_state)
