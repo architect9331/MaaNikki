@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 
 from daily import dragonbone as db
 from daily import jusen_dock_farm as farm
+from daily import modal_handlers
 from game_keys import parse_key
 from navigation.models import NavigationError
 
@@ -653,6 +654,147 @@ class FarmingTests(unittest.TestCase):
             with self.assertRaises(NavigationError):
                 db._open_pause_menu(rt)
         rt.key.assert_called_once_with("menu", 1.5)
+
+    def test_intro_page_ignoring_esc_is_retried(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.side_effect = [db.INTRO] * 5 + [db.ARENA, db.ARENA, db.ABANDON]
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: frame == label):
+            db._open_pause_menu(rt)
+        self.assertEqual(rt.key.call_args_list, [call("menu", 1.5)] * 5 + [call("menu", 2.0)])
+
+    def test_intro_page_retries_are_bounded(self):
+        rt = Mock(stopped=False, _focus_generation=0)
+        rt.capture.return_value = db.INTRO
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: frame == label), \
+             patch.object(db, "time") as clock:
+            clock.monotonic.side_effect = range(100)
+            with self.assertRaisesRegex(NavigationError, "入场说明"):
+                db._open_pause_menu(rt)
+        self.assertEqual(rt.key.call_count, 1 + db.INTRO_RETRIES)
+
+    def _simulate(self, rt, screen):
+        """Drive every wait loop from one clock. ``screen(now, dismissals)`` names the page."""
+        now, dismissals = [0.0], []
+
+        def advance(seconds=0.0, *args, **kwargs):
+            now[0] += seconds
+            return True
+
+        def capture():
+            advance(0.05)
+            return screen(now[0], dismissals)
+
+        def dismiss(*, box):
+            dismissals.append(now[0])
+            advance(1.0)
+            return True
+
+        clock = Mock()
+        clock.monotonic.side_effect = lambda: now[0]
+        for module in (farm, db, modal_handlers):
+            self.enterContext(patch.object(module, "time", clock))
+        rt.capture = Mock(side_effect=capture)
+        rt.pause = Mock(side_effect=advance)
+        rt.ui.network_notice_box = Mock(side_effect=lambda *, frame: [600, 440, 80, 30] if frame == "notice" else None)
+        rt.ui.dismiss_network_notice = Mock(side_effect=dismiss)
+        rt.ui.dismiss_reward = Mock(side_effect=lambda: dismiss(box=None) if screen(now[0], dismissals) == "reward"
+                                    else None)
+        rt.hit = Mock(side_effect=lambda node, image=None: (node, image) in {
+            ("MaaNikki_MainDetected", "world"), ("MaaNikki_Jihua_PageReady", "page")})
+        rt.click_template = Mock(return_value=True)
+        rt._try_click_exit_modal = Mock(return_value=False)
+        return dismissals
+
+    def _enter(self, screen):
+        dismissals = self._simulate(self.rt, screen)
+        return farm.JusenDockFarmRun._enter_jihua_realm(self.rt), dismissals
+
+    def test_notice_after_realm_loading_is_closed(self):
+        state, closed = self._enter(
+            lambda now, closed: "loading" if now < 6 else "world" if closed else "notice")
+        self.assertEqual((state, len(closed)), ("entered", 1))
+
+    def test_notice_over_overworld_is_not_taken_for_loading(self):
+        # Teleport failed: the notice hides the HUD, but no loading screen was shown.
+        state, closed = self._enter(lambda now, closed: "world" if closed else "notice")
+        self.assertEqual((state, len(closed)), ("not_loaded", 1))
+
+    def test_notice_over_realm_page_retries_the_click(self):
+        state, closed = self._enter(lambda now, closed: (
+            "notice" if not closed else "page" if self.rt.click_template.call_count < 2
+            else "loading" if now < 12 else "world"))
+        self.assertEqual((state, len(closed)), ("entered", 1))
+        self.assertEqual(self.rt.click_template.call_count, 2)
+
+    def test_notice_during_exit_loading(self):
+        for loading, left in ((5, True), (0, False)):
+            with self.subTest(left=left):
+                closed = self._simulate(
+                    self.rt, lambda now, closed: "loading" if now < loading else "world" if closed else "notice")
+                self.assertIs(self.rt._wait_exit_loading_finish(0.0), left)
+                self.assertEqual(len(closed), 1)
+
+    def test_notice_that_cannot_be_closed_stops(self):
+        self._simulate(self.rt, lambda now, closed: "notice")
+        self.rt.ui.dismiss_network_notice = Mock(return_value=False)
+        with self.assertRaisesRegex(NavigationError, "网络状况不佳"):
+            farm.JusenDockFarmRun._enter_jihua_realm(self.rt)
+
+    def test_notice_after_contest_is_closed_before_locating(self):
+        closed = self._simulate(self.rt, lambda now, closed: "world" if closed else "notice")
+        self.rt._locate_camp = Mock(side_effect=lambda *a, frame, **k: self.pose if frame == "world" else None)
+        self.rt._wait_dragon_return()
+        self.assertEqual(len(closed), 1)
+
+    def test_notice_during_burst_is_closed_before_follow_key(self):
+        closed = self._simulate(self.rt, lambda now, closed: "world" if closed else "notice")
+        self.rt._wait_dragon_burst_end(Mock(), {}, [0.0])
+        self.assertEqual(len(closed), 1)
+        self.rt._wait_and_poll_toasts.assert_called_once()
+
+    def test_late_reward_over_start_dialog_clicks_confirm_again(self):
+        # Seen live: drops delayed by the network popped up over the dialog and swallowed the click.
+        rt = Mock(stopped=False, _focus_generation=0)
+        closed = self._simulate(rt, lambda now, closed: (
+            "reward" if not closed else "dialog" if not rt.ui.click_box.called else db.INTRO))
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: (
+                frame == label or frame == "dialog" and label in (db.CONFIRM, db.START))):
+            db._wait(rt, db.INTRO, seconds=45, previous=(db.CONFIRM, db.START))
+        self.assertEqual(len(closed), 1)
+        rt.ui.click_box.assert_called_once_with(db.CONFIRM[1], focus_generation=0)
+
+    def test_lost_click_is_repeated_only_while_button_remains(self):
+        for screen, clicks in (("dialog", db.LOST_CLICK_RETRIES), ("loading", 0)):
+            rt = Mock(stopped=False, _focus_generation=0)
+            self._simulate(rt, lambda now, closed: screen)
+            with self.subTest(screen=screen), patch.object(db, "_visible", side_effect=lambda rt, frame, label: (
+                    frame == "dialog" and label in (db.CONFIRM, db.START))):
+                with self.assertRaises(NavigationError):
+                    db._wait(rt, db.INTRO, seconds=45, previous=(db.CONFIRM, db.START))
+                self.assertEqual(rt.ui.click_box.call_count, clicks)
+
+    def test_farm_loading_does_not_look_for_rewards(self):
+        self._enter(lambda now, closed: "loading" if now < 6 else "world")
+        self.rt.ui.dismiss_reward.assert_not_called()
+
+    def test_notice_on_contest_pages_is_closed(self):
+        def visible(rt, frame, label):
+            return frame == label
+
+        cases = (
+            (lambda rt: db._wait(rt, db.SOLO), lambda now, closed: db.SOLO if closed else "notice"),
+            (lambda rt: db._open_panel(rt, db.CONTEST, db.CONTEST_PAGE, db.CONTEST_TARGET),
+             lambda now, closed: (db.CONTEST_PAGE if closed else "notice") if rt.ui.click_box.called else db.CONTEST),
+            (db._open_pause_menu, lambda now, closed: (
+                db.INTRO if not rt.key.called else "notice" if not closed
+                else db.ARENA if rt.key.call_count < 2 else db.ABANDON)),
+        )
+        for action, screen in cases:
+            rt = Mock(stopped=False, _focus_generation=0)
+            closed = self._simulate(rt, screen)
+            with self.subTest(action=action), patch.object(db, "_visible", side_effect=visible):
+                action(rt)
+                self.assertEqual(len(closed), 1)
 
     def test_settlement_waits_for_selector_before_final_escape(self):
         rt = Mock(stopped=False, _focus_generation=0)

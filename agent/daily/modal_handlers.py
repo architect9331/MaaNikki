@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 import cv2
+from navigation.models import NavigationError
 from task_control import task_time as time
 
 REWARD_BLANK_CLICK_TARGET = [640, 660]
@@ -332,6 +333,45 @@ def find_missing_resource_modal(rows):
     if has_title and has_body and has_action:
         return {"region": region, "close_target": list(MISSING_RESOURCE_CLOSE_TARGET)}
     return None
+
+
+class NetworkNoticeWatch:
+    """Close the 「网络状况不佳」 notice from wait loops that poll their own frames."""
+
+    def __init__(self, rt, *, first_check=NETWORK_NOTICE_CHECK_INTERVAL, rewards=False):
+        self.rt = rt
+        self.rewards = rewards
+        self.next_check = time.monotonic() + first_check
+        self.last_clear = None
+
+    def dismiss(self, frame):
+        """Return the seconds spent closing the notice, or 0 when it is not on this frame.
+
+        With ``rewards``, also close drops that arrive late and pop up over the current page.
+        """
+        started = time.monotonic()
+        if frame is None or started < self.next_check:
+            return 0.0
+        box = self.rt.ui.network_notice_box(frame=frame)
+        if box is None:
+            if self.rewards and self.rt.ui.dismiss_reward() is True:
+                self.rt.log("已关闭迟到的「恭喜获得」，继续当前步骤。", detail=True)
+                self.next_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
+                return max(0.001, time.monotonic() - started)
+            self.last_clear = started
+            self.next_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
+            return 0.0
+        if not self.rt.ui.dismiss_network_notice(box=box) and not self.rt.stopped:
+            raise NavigationError("「网络状况不佳」提示未能关闭，已停止。")
+        self.next_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
+        return max(0.001, time.monotonic() - started)
+
+    def loaded(self, started_at, minimum):
+        """Whether the HUD had been hidden for ``minimum`` seconds before the notice appeared.
+
+        The notice hides the HUD too, so that time must not count as a loading screen.
+        """
+        return started_at is not None and self.last_clear is not None and self.last_clear - started_at >= minimum
 
 
 class ModalHandlersMixin:
