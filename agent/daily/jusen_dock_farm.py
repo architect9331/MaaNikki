@@ -113,9 +113,9 @@ DRAGON_SPOTS = {
 DRAGON_BURST_HUD_TIMEOUT_SECONDS = 12.0
 # The burst keeps hitting for about 2.5 s after the HUD returns and swallows the follow key.
 DRAGON_BURST_SETTLE_SECONDS = 3.0
-# She lands about 2.8 s after the banner; the calendar opens about 1.5 s after this wait. Opening it
-# in mid-air makes the contest refuse entry ("当前状态无法进入").
-DRAGON_LANDING_SECONDS = 2.5
+# She lands about 2.8 s after the banner; Windows can open the calendar in ~0.3 s after perf opts,
+# so leave enough margin to avoid entering mid-air ("当前状态无法进入").
+DRAGON_LANDING_SECONDS = 3.2
 
 MAX_CONSECUTIVE_REALM_FAILURES = 3
 MAX_REVIVE_RECOVERIES = 3
@@ -1288,16 +1288,23 @@ class JusenDockFarmRun(Runtime):
         stable = 0
         while not self.stopped and time.monotonic() < deadline:
             frame = self.capture()
-            if frame is not None and self.hit("MaaNikki_MainDetected", image=frame):
-                stable += 1
-                if stable >= 2:
-                    self._wait_and_poll_toasts(
-                        inputs, DRAGON_BURST_SETTLE_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
-                    )
-                    return
+            if frame is not None:
+                now = time.monotonic()
+                if now - last_poll[0] >= _TOAST_POLL_MIN_INTERVAL_S:
+                    last_poll[0] = now
+                    self._inspect_drops_and_caps(frame, stats, check_center_notice=True)
+                if self.hit("MaaNikki_MainDetected", image=frame):
+                    stable += 1
+                    if stable >= 2:
+                        self._wait_and_poll_toasts(
+                            inputs, DRAGON_BURST_SETTLE_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
+                        )
+                        return
+                else:
+                    stable = 0
             else:
                 stable = 0
-            self._wait_and_poll_toasts(inputs, 0.2, stats, last_poll_at=last_poll, check_center_notice=True)
+            inputs.wait(0.2, restore=False)
         if not self.stopped:
             self.log("龙骨大招动画后未确认主界面，仍按收尾键继续。", detail=True)
 
