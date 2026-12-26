@@ -1,18 +1,19 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
 import { useAccountStateStore } from '@/stores/accountStateStore';
-import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
-import { buildDesktopWindowControllerConfig, findGameWindowController, getDesktopWindowFilters } from '@/utils/controller';
-import { computeResourcePaths } from '@/utils/resourcePath';
+import type { SelectedTask } from '@/types/interface';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
-import { buildPiEnvVars } from '@/utils/piEnv';
-import { getInterfaceLangKey } from '@/i18n';
 import { isTauri } from '@/utils/paths';
 import { focusWindow } from '@/utils/windowUtils';
 import { realmReserveBling } from '@/utils/nikkiOptions';
-import { startGlobalCallbackListener, waitForCtrlResult, waitForResResult, waitForTaskResult } from '@/components/connection/callbackCache';
+import { waitForTaskResult } from '@/components/connection/callbackCache';
 import { maaService } from './maaService';
+import {
+  prepareDesktopWindowSession,
+  resolveDesktopWindowSessionContext,
+  startSessionTasks,
+} from './maaSession';
 import { reserveDailyWindow, dailyWindowReserved } from './explorationService';
 import { stopInstanceTasks } from './taskStopService';
 
@@ -119,14 +120,12 @@ async function run(signal: AbortSignal, mode: WardrobeReadMode) {
     if (retainedCleanup) await retainedCleanup();
     check();
     if (!isTauri()) throw new Error(`请在桌面客户端执行${spec.label}。`);
-    const state = useAppStore.getState();
-    if (dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) {
+    const configState = useConfigStore.getState();
+    if (dailyWindowReserved() || configState.instances.some((instance) => instance.isRunning)) {
       throw new Error(`请等待当前任务结束后执行${spec.label}。`);
     }
-    const pi = state.projectInterface;
-    const controller = findGameWindowController(pi?.controller);
-    const resource = pi?.resource[0];
-    if (!pi || !controller || !resource) throw new Error('请先加载项目资源。');
+    const sessionCtx = resolveDesktopWindowSessionContext('请先加载项目资源。');
+    const { projectInterface: pi, controller, resource } = sessionCtx;
     if (await maaService.isWorkstationLocked()) throw new Error(`请解锁桌面后执行${spec.label}。`);
     check();
     if (dailyWindowReserved()) throw new Error(`请等待当前任务结束后执行${spec.label}。`);
@@ -137,35 +136,20 @@ async function run(signal: AbortSignal, mode: WardrobeReadMode) {
     if (Object.values(backend.instances).some((item) => item.isRunning)) {
       throw new Error(`请等待当前任务结束后执行${spec.label}。`);
     }
-    if (!state.maaInitialized) await maaService.init();
-    check();
-    await startGlobalCallbackListener();
-    check();
-    await maaService.createInstance(id);
-    created = true;
-    check();
-    const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
-    const windows = await maaService.findWin32Windows(classRegex, titleRegex);
-    check();
-    if (!windows[0]) throw new Error('请先打开游戏。');
-    const config = buildDesktopWindowControllerConfig(controller, windows[0].handle);
-    if (!config) throw new Error('游戏窗口控制器配置无效。');
-    const ctrlId = await maaService.connectController(id, config);
-    state.registerCtrlIdName(id, ctrlId, windows[0].window_name || windows[0].class_name, 'window');
-    if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error('连接游戏窗口失败。');
-    check();
-    const paths = computeResourcePaths(resource, controller, state.basePath);
-    const resources = await maaService.loadResource(id, paths);
-    const results = await Promise.all(resources.map((value) => waitForResResult(value, 60000)));
-    if (!resources.length || results.some((result) => result !== 'succeeded')) throw new Error(`${spec.label}资源加载失败。`);
-    check();
+    await prepareDesktopWindowSession({
+      instanceId: id,
+      context: sessionCtx,
+      checkCancelled: check,
+      onInstanceCreated: () => {
+        created = true;
+      },
+      errors: {
+        resourceFailed: `${spec.label}资源加载失败。`,
+      },
+    });
     const task: SelectedTask = { id, taskName: spec.taskName, enabled: true, expanded: false, optionValues: {} };
     const definition = { ...pi, task: [...pi.task, { name: spec.taskName, label: spec.label, entry: spec.entry }] };
-    const envs = buildPiEnvVars({ projectInterface: pi, controllerName: controller.name, resourceName: resource.name,
-      language: state.language, maaVersion: state.maaVersion,
-      translations: state.interfaceTranslations[getInterfaceLangKey(state.language)] });
-    state.registerEntryTaskName(spec.entry, spec.label);
-    const activeInst = state.instances.find((item) => item.id === state.activeInstanceId) ?? state.instances[0];
+    const activeInst = configState.instances.find((item) => item.id === configState.activeInstanceId) ?? configState.instances[0];
     const realmTask = activeInst?.selectedTasks.find((item) => item.taskName === 'realm_challenge');
     const extraOverride: Record<string, Record<string, unknown>> = {};
     if (mode === 'bless_upgrade' && realmTask) {
@@ -174,15 +158,28 @@ async function run(signal: AbortSignal, mode: WardrobeReadMode) {
         extraOverride['MaaNikki_Pursuit_ReserveBlingOption'] = { custom_action_param: { amount: reserve } };
       }
     }
-    const baseOverride = generateTaskPipelineOverride(task, definition, controller.name, resource.name, state.globalOptionValues);
+    const baseOverride = generateTaskPipelineOverride(task, definition, controller.name, resource.name, configState.globalOptionValues);
     const pipelineOverride = Object.keys(extraOverride).length
       ? JSON.stringify([...(JSON.parse(baseOverride) as Record<string, unknown>[]), extraOverride])
       : baseOverride;
-    submitted = true;
-    const ids = await maaService.startTasks(id, [{ entry: spec.entry, task_name: spec.taskName, selected_task_id: id,
-      pipeline_override: pipelineOverride }],
-    normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-    ids.forEach((value) => state.registerTaskIdName(value, spec.label, id));
+    const ids = await startSessionTasks({
+      instanceId: id,
+      projectInterface: pi,
+      tasks: [{
+        entry: spec.entry,
+        task_name: spec.taskName,
+        selected_task_id: id,
+        pipeline_override: pipelineOverride,
+      }],
+      taskDisplayNames: [spec.label],
+      controllerName: controller.name,
+      controllerType: controller.type,
+      resourceName: resource.name,
+      basePath: sessionCtx.basePath,
+      onBeforeSubmit: () => {
+        submitted = true;
+      },
+    });
     check();
     if (ids.length !== 1) throw new Error(`${spec.label}任务提交失败。`);
     useWardrobeStore.setState({ status: 'reading' });

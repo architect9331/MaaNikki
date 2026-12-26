@@ -9,8 +9,10 @@ import {
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
+import type { DownloadProgress } from '@/stores/types';
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore, type DownloadProgress } from '@/stores/appStore';
 import { simpleMarkdownToHtml } from '@/services/contentResolver';
 import {
   downloadUpdate,
@@ -33,10 +35,14 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ top: 0, right: 0 });
 
+  const { proxySettings, mirrorChyanSettings } = useConfigStore(
+    useShallow((s) => ({
+      proxySettings: s.proxySettings,
+      mirrorChyanSettings: s.mirrorChyanSettings,
+    })),
+  );
   const {
     updateInfo,
-    proxySettings,
-    mirrorChyanSettings,
     downloadStatus,
     downloadProgress,
     setDownloadStatus,
@@ -44,18 +50,16 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
     setDownloadSavePath,
     resetDownloadState,
     setShowInstallConfirmModal,
-  } = useAppStore(
-    useShallow((state) => ({
-      updateInfo: state.updateInfo,
-      proxySettings: state.proxySettings,
-      mirrorChyanSettings: state.mirrorChyanSettings,
-      downloadStatus: state.downloadStatus,
-      downloadProgress: state.downloadProgress,
-      setDownloadStatus: state.setDownloadStatus,
-      setDownloadProgress: state.setDownloadProgress,
-      setDownloadSavePath: state.setDownloadSavePath,
-      resetDownloadState: state.resetDownloadState,
-      setShowInstallConfirmModal: state.setShowInstallConfirmModal,
+  } = useRuntimeStore(
+    useShallow((s) => ({
+      updateInfo: s.updateInfo,
+      downloadStatus: s.downloadStatus,
+      downloadProgress: s.downloadProgress,
+      setDownloadStatus: s.setDownloadStatus,
+      setDownloadProgress: s.setDownloadProgress,
+      setDownloadSavePath: s.setDownloadSavePath,
+      resetDownloadState: s.resetDownloadState,
+      setShowInstallConfirmModal: s.setShowInstallConfirmModal,
     })),
   );
 
@@ -137,7 +141,7 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
     setShowInstallConfirmModal(true);
     onClose(); // 关闭气泡
     // 设置一个标志让模态框自动开始安装
-    useAppStore.getState().setInstallStatus('installing');
+    useRuntimeStore.getState().setInstallStatus('installing');
   }, [setShowInstallConfirmModal, onClose]);
 
   // 跳转到设置页的更新分区去配置 CDK

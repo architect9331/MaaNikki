@@ -1,9 +1,10 @@
 import { useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore } from '@/stores/appStore';
 import { loggers } from '@/utils/logger';
-import { isDebugVersion } from '@/services/updateService';
+import { isDebugVersion } from '@/utils/version';
 import type {
   Driver as DriverInstance,
   DriverConfig as DriverFactoryOptions,
@@ -50,15 +51,14 @@ function hasActiveModal(): boolean {
  */
 export function OnboardingOverlay() {
   const { t } = useTranslation();
-  const { onboardingCompleted, setOnboardingCompleted, setShowAddTaskPanel, projectInterface } =
-    useAppStore(
-      useShallow((state) => ({
-        onboardingCompleted: state.onboardingCompleted,
-        setOnboardingCompleted: state.setOnboardingCompleted,
-        setShowAddTaskPanel: state.setShowAddTaskPanel,
-        projectInterface: state.projectInterface,
-      })),
-    );
+  const { onboardingCompleted, setOnboardingCompleted, projectInterface } = useConfigStore(
+    useShallow((s) => ({
+      onboardingCompleted: s.onboardingCompleted,
+      setOnboardingCompleted: s.setOnboardingCompleted,
+      projectInterface: s.projectInterface,
+    })),
+  );
+  const setShowAddTaskPanel = useRuntimeStore((s) => s.setShowAddTaskPanel);
 
   const isDevMode = useMemo(
     () => import.meta.env.DEV || isDebugVersion(projectInterface?.version),

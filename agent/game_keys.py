@@ -85,10 +85,36 @@ def format_key_label(value: str) -> str:
     return text
 
 
+_MOUSE_CODE_NAMES = {
+    0: "MouseLeft",
+    1: "MouseRight",
+    2: "MouseMiddle",
+    3: "MouseX1",
+    4: "MouseX2",
+}
+_SPECIAL_CODE_NAMES = {}
+for _alias, _code in SPECIAL.items():
+    _SPECIAL_CODE_NAMES.setdefault(_code, KEY_LABELS.get(_alias, _alias))
+
+
 @dataclass(frozen=True)
 class Binding:
     kind: str
     code: int
+
+    @property
+    def name(self) -> str:
+        if self.kind == "mouse":
+            return _MOUSE_CODE_NAMES.get(self.code, f"Mouse{self.code}")
+        if self.code in _SPECIAL_CODE_NAMES:
+            return _SPECIAL_CODE_NAMES[self.code]
+        if 65 <= self.code <= 90 or 48 <= self.code <= 57:
+            return chr(self.code)
+        if 112 <= self.code <= 135:
+            return f"F{self.code - 111}"
+        if 96 <= self.code <= 105:
+            return f"Numpad{self.code - 96}"
+        return str(self.code)
 
 
 def parse_key(value: str) -> Binding:

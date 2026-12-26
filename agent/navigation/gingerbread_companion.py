@@ -35,8 +35,7 @@ scale; a moved or scaled HUD reports "unknown" and stops instead of pressing key
 """
 from __future__ import annotations
 
-import ctypes
-from ctypes import wintypes
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -48,9 +47,13 @@ import time as wall_time
 import cv2
 import numpy as np
 
+from client_config import logs_dir
+from core.win32_api import window_process_identity as _window_process_identity
 from daily.settings import ROOT
 from file_io import write_json
-from .ability import Ability, VALID_ABILITY_PLANS
+from task_control import task_time as time
+from vision import read_image
+from .ability import Ability, HUD_WHITE, VALID_ABILITY_PLANS, WHITE, ability_matches
 from .models import NavigationError
 
 LABEL = "幸福雪未融"
@@ -170,7 +173,6 @@ def observe(runtime, centre, seconds, *, want=None, abort_on_steady=None, steady
     if ``abort_on_steady`` is set and the state never leaves ``abort_on_steady`` after
     ``steady_seconds`` (exceeding the ~3.8-4.5s summon bell animation so a post-switch
     swallowed keypress can be retried safely without interrupting a live summon), return early."""
-    from task_control import task_time as time
     started = time.monotonic()
     deadline = started + seconds
     grace_extended = False
@@ -211,7 +213,6 @@ def ensure_companion(runtime, inputs, event, plan, actions=None):
     if type(plan) is not int or plan not in VALID_ABILITY_PLANS:
         raise NavigationError("小姜饼人能力方案设置无效，请选择方案一至五。")
     if actions is None:
-        from .ability import ability_matches
         actions = SimpleNamespace(rt=runtime, inputs=inputs, event=event,
                                   ability=lambda node: ability_matches(runtime, node))
     if not runtime.main():
@@ -252,44 +253,66 @@ def ensure_companion(runtime, inputs, event, plan, actions=None):
 
 
 _ACTIVE_SESSIONS: dict[str, dict] = {}
-from client_config import logs_dir
 _STATE_FILE = logs_dir(ROOT) / "navigation" / ".gingerbread_active.json"
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
-def _window_process_identity(hwnd: int) -> tuple[int, int] | None:
-    """Return (pid, creation_filetime) for a live Win32 window handle."""
-    if not hwnd:
-        return None
+@lru_cache(maxsize=4)
+def _asset_catalog_templates(resource_dir: str) -> dict[str, str | list[str]]:
+    path = Path(resource_dir) / "image/game/catalog.json"
+    if not path.is_file():
+        return {}
     try:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(wintypes.HWND(int(hwnd)), ctypes.byref(pid))
-        if not pid.value:
-            return None
-        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-        if not handle:
-            return int(pid.value), 0
-        try:
-            creation = wintypes.FILETIME()
-            exit_t = wintypes.FILETIME()
-            kernel_t = wintypes.FILETIME()
-            user_t = wintypes.FILETIME()
-            if kernel32.GetProcessTimes(
-                handle,
-                ctypes.byref(creation),
-                ctypes.byref(exit_t),
-                ctypes.byref(kernel_t),
-                ctypes.byref(user_t),
-            ):
-                created = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
-                return int(pid.value), created
-            return int(pid.value), 0
-        finally:
-            kernel32.CloseHandle(handle)
-    except (AttributeError, OSError, ValueError, TypeError):
-        return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assets = data.get("assets") if isinstance(data, dict) else None
+        if not isinstance(assets, dict):
+            return {}
+        return {
+            name: entry.get("template", "")
+            for name, entry in assets.items()
+            if isinstance(entry, dict)
+        }
+    except Exception:
+        return {}
+
+
+def color_mask(bgr: np.ndarray, bounds: tuple[list[int], list[int]]) -> np.ndarray:
+    return cv2.inRange(
+        cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV),
+        np.array(bounds[0], dtype=np.uint8),
+        np.array(bounds[1], dtype=np.uint8),
+    )
+
+
+def match_hud_ability_icon(
+    runtime,
+    icon: str,
+    wheel_color: tuple[list[int], list[int]] = WHITE,
+    hud_color: tuple[list[int], list[int]] = HUD_WHITE,
+    frame=None,
+) -> bool:
+    """Recognize whether ``icon`` is currently equipped on the main HUD ability button."""
+    data = runtime.ui.asset_definition(icon)
+    template_rel = data.get("template") or _asset_catalog_templates(str(runtime.ui.resource)).get(icon, "")
+    if isinstance(template_rel, list):
+        template_rel = template_rel[0] if template_rel else ""
+    if not template_rel:
+        return False
+    path = runtime.ui.asset_path(template_rel)
+    image = read_image(path)
+    target_frame = runtime.capture() if frame is None else frame
+    if image is None or target_frame is None:
+        return False
+    x, y, w, h = runtime.ui.roi("AreaAbilityButton")
+    scale = 0.73 * 2 / 3
+    tmpl = cv2.resize(color_mask(image, wheel_color), None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+    patch = color_mask(target_frame[y:y + h, x:x + w], hud_color)
+    if patch.shape[0] < tmpl.shape[0] or patch.shape[1] < tmpl.shape[1]:
+        return False
+    bx, by, bw, bh = cv2.boundingRect(tmpl)
+    if not bw or not bh:
+        return False
+    score = float(cv2.matchTemplate(patch, tmpl[by:by + bh, bx:bx + bw], cv2.TM_CCORR_NORMED).max())
+    return score > 0.78
 
 
 def _macos_game_identity() -> tuple[int, int] | None:
@@ -397,8 +420,7 @@ def is_gingerbread_active(runtime, *, frame=None) -> bool:
     try:
         current = runtime.capture() if frame is None else frame
         if current is not None and runtime.hit("MaaNikki_MainDetected", image=current):
-            from .startup_abilities import GROUPS, hud_ability_matches
-            if hud_ability_matches(runtime, GROUPS["gingerbread"], current):
+            if match_hud_ability_icon(runtime, ICON, WHITE, HUD_WHITE, frame=current):
                 state, _ = companion_state(current, main_centre(runtime))
                 if state == "out":
                     mark_gingerbread_active(runtime)

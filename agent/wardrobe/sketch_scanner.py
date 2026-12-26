@@ -11,13 +11,23 @@ import cv2
 import numpy as np
 
 from account_state import AccountState
-from collection.backpack import wardrobe_snapshot
 from daily.settings import ROOT
 from data_paths import data_path
-from tall_window import clamp_capture_park_point, tall_window
+from tall_window import tall_window
 from task_control import TaskStopped
+from ui_grid.band_ocr import extract_ocr_items, iter_vertical_bands, rect_xywh as _rect_xywh
+from ui_grid.pearpal_nav import PEAR_PAL_NEXT_PAGE, PEAR_PAL_PREV_PAGE, open_pear_pal_entry
+from ui_grid.scroller import (
+    MACOS_SCROLL_SCALE,
+    ScrollProfile,
+    capture_park_point as _park_point,
+    retry_stalled_scroll,
+    scale_scroll_dy as _platform_dy,
+    scroll_and_park,
+    scroll_to_top,
+)
 from .model import load_cached_json
-from .scanner import PEAR_PAL_NEXT_PAGE, PEAR_PAL_PREV_PAGE
+from .progress import wardrobe_snapshot
 
 # ---------------------------------------------------------------------------
 # 1280x720 (and 1280x5120 tall-mode) UI layout constants
@@ -41,6 +51,23 @@ SCROLL_POINT = [640, 360]
 STALL_RETRY_POINTS = ([900, 560], [420, 520])
 STRIP_HEIGHT = 720
 STRIP_OVERLAP = 120
+
+SKETCH_SCROLL_PROFILE = ScrollProfile(
+    target=(640, 360),
+    park_point=(640, 36),
+    clamp_park=True,
+    pre_pause=0.08,
+    post_pause=0.35,
+    park_pause=0.10,
+    scale_for_platform=True,
+    top_dy_regular=14400,
+    top_dy_tall=24000,
+    top_wait=0.18,
+    top_max_steps=6,
+    double_scroll_confirm=False,
+    retry_points=((900, 560), (420, 520)),
+    retry_waits=(0.35, 0.4),
+)
 
 # 5-col suit grid geometry (能力套装 / 风格套装 / 传说套装)
 SUIT_COL_CX0 = 333.0
@@ -323,57 +350,15 @@ def _detect_miracle_emblems(frame: np.ndarray) -> list[tuple[int, int]]:
     return centers
 
 
-def _rect_xywh(box) -> tuple[int, int, int, int] | None:
-    """Extract (x, y, w, h) from a MaaFramework Rect or 4-element sequence."""
-    if box is None:
-        return None
-    if all(hasattr(box, attr) for attr in ("x", "y", "w", "h")):
-        return int(box.x), int(box.y), int(box.w), int(box.h)
-    try:
-        vals = tuple(int(v) for v in box)
-    except TypeError:
-        return None
-    return vals[:4] if len(vals) >= 4 else None
-
-
 def _ocr_all(rt, roi: list[int], frame: np.ndarray | None = None) -> list[Any]:
     res = rt.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": ".+"}, image=frame)
-    if not res:
-        return []
-    rows = getattr(res, "all_results", None) or getattr(res, "filtered_results", None) or []
-    return list(rows)
+    return extract_ocr_items(res, include_all=True)
 
 
 def _iter_strips(frame_height: int, top: int, bottom_margin: int = 30) -> list[tuple[int, int]]:
     """Split a tall frame into overlapping <=720px horizontal strips for sharp OCR."""
     bottom = max(top + 100, frame_height - bottom_margin)
-    if bottom - top <= STRIP_HEIGHT:
-        return [(top, bottom - top)]
-    strips: list[tuple[int, int]] = []
-    step = STRIP_HEIGHT - STRIP_OVERLAP
-    y = top
-    while y < bottom:
-        h = min(STRIP_HEIGHT, bottom - y)
-        strips.append((y, h))
-        if y + h >= bottom:
-            break
-        y += step
-    return strips
-
-
-def _park_point(rt) -> list[int]:
-    hwnd, cap_size = rt._pointer_guard_context()
-    return clamp_capture_park_point(hwnd, [640, 36], capture_size=cap_size)
-
-
-
-# The macOS controller scrolls about 6.4x farther per unit than Windows: the
-# renewal scanner steps -75 on macOS for Windows' -480 (one row each).
-MACOS_SCROLL_SCALE = 1 / 6.4 if sys.platform == "darwin" else 1.0
-
-
-def _platform_dy(dy: int) -> int:
-    return int(round(dy * MACOS_SCROLL_SCALE))
+    return iter_vertical_bands(top, bottom, band_height=STRIP_HEIGHT, overlap=STRIP_OVERLAP)
 
 class SketchScanner:
     """Scan the in-game 设计图 page to record unlocked & craftable sketches (Copy 1 & Copy 2)."""
@@ -417,30 +402,12 @@ class SketchScanner:
         }
 
     def _open_sketch_page(self) -> bool:
-        frame = self.rt.capture()
-        if self.rt.hit("MaaNikki_SketchReady", image=frame):
-            return True
-        if self.rt.ui.find_menu_entry(node="MaaNikki_Sketch_Entrance", scroll=True):
-            return True
-        if not self.rt.ui.menu():
-            return False
-        frame = self.rt.capture()
-        for arrow in (PEAR_PAL_PREV_PAGE, PEAR_PAL_PREV_PAGE, PEAR_PAL_NEXT_PAGE, PEAR_PAL_NEXT_PAGE):
-            if self.rt.hit("MaaNikki_Sketch_Entrance", image=frame):
-                break
-            if not self.rt.action("Click", target=arrow) or not self.rt.pause(0.45):
-                return False
-            frame = self.rt.capture()
-            if not self.rt.hit("MaaNikki_MenuReady", image=frame):
-                return self.rt.hit("MaaNikki_SketchReady", image=frame)
-        if not self.rt.hit("MaaNikki_Sketch_Entrance", image=frame):
-            return False
-        return bool(
-            self.rt.ui.enter_page(
-                lambda: self.rt.click_template("MaaNikki_Sketch_Entrance", verify=False),
-                "MaaNikki_SketchReady",
-                source="MaaNikki_MenuReady",
-            )
+        return open_pear_pal_entry(
+            self.rt,
+            "MaaNikki_Sketch_Entrance",
+            "MaaNikki_SketchReady",
+            ensure_menu=True,
+            use_find_menu_entry=True,
         )
 
     def _click_tab(self, label: str) -> bool:
@@ -458,39 +425,29 @@ class SketchScanner:
     def _scroll_grid(
         self, dy: int, wait_s: float = 0.35, point: list[int] | None = None
     ) -> np.ndarray | None:
-        point = point or SCROLL_POINT
-        if (
-            not self.rt.action("TouchMove", target=point)
-            or not self.rt.pause(0.08)
-            or not self.rt.action("Scroll", target=point, dx=0, dy=_platform_dy(dy))
-            or not self.rt.pause(wait_s)
-            or not self.rt.action("TouchMove", target=_park_point(self.rt))
-            or not self.rt.pause(0.1)
-        ):
-            return None
-        return self.rt.capture()
+        return scroll_and_park(
+            self.rt,
+            dy,
+            SKETCH_SCROLL_PROFILE,
+            target=point or SCROLL_POINT,
+            wait_seconds=wait_s,
+            capture=True,
+        )
 
     def _grid_compare_slice(self, frame: np.ndarray, x: int, top: int, w: int) -> np.ndarray:
         bottom = min(frame.shape[0] - 30, top + 2400)
         return frame[top:bottom, x:x + w]
 
     def _scroll_to_top(self, x: int, top: int, w: int, is_tall: bool) -> np.ndarray | None:
-        frame = self.rt.capture()
-        if frame is None:
-            return None
-        up_dy = 24000 if is_tall else 14400
-        for _ in range(6):
-            if self.rt.stopped:
-                return None
-            prev = self._grid_compare_slice(frame, x, top, w).copy()
-            nxt = self._scroll_grid(up_dy, wait_s=0.18)
-            if nxt is None:
-                return None
-            curr = self._grid_compare_slice(nxt, x, top, w)
-            frame = nxt
-            if curr.shape == prev.shape and float(np.mean(np.abs(curr.astype(np.float32) - prev.astype(np.float32)))) < 1.5:
-                break
-        return frame
+        return scroll_to_top(
+            self.rt,
+            SKETCH_SCROLL_PROFILE,
+            same_fn=lambda before, after: not self._grid_moved(
+                self._grid_compare_slice(before, x, top, w), after, x, top, w
+            ),
+            is_tall=is_tall,
+            scroll_fn=lambda dy, _cur: self._scroll_grid(dy, wait_s=0.18),
+        )
 
     def _record_miracle_view(self, frame: np.ndarray) -> None:
         name_rows = _ocr_all(self.rt, MIRACLE_NAME_ROI, frame)
@@ -894,20 +851,19 @@ class SketchScanner:
     ) -> np.ndarray | None:
         # 12-20: when 珍奇单品 dropped wheel input at SCROLL_POINT, waiting longer at the
         # same point did not help, while scrolling at an alternate grid point moved at once.
-        attempts = (
+        schedule = (
             ((0.35, STALL_RETRY_POINTS[0]), (0.4, STALL_RETRY_POINTS[1]))
             if allow_second_point
             else ((0.35, STALL_RETRY_POINTS[0]),)
         )
-        for wait_s, point in attempts:
-            if self.rt.stopped:
-                return None
-            nxt = self._scroll_grid(dy, wait_s=wait_s, point=point)
-            if nxt is None:
-                return None
-            if self._grid_moved(prev, nxt, x, top, w):
-                return nxt
-        return None
+        return retry_stalled_scroll(
+            self.rt,
+            prev,
+            dy,
+            SKETCH_SCROLL_PROFILE,
+            moved_fn=lambda before, after: self._grid_moved(before, after, x, top, w),
+            schedule=schedule,
+        )
 
     def _save_scroll_recovered(self, label: str, frame: np.ndarray | None, pages: int) -> None:
         self.rt.diagnostic(

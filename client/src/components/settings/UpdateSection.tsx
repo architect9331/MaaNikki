@@ -19,7 +19,8 @@ import {
 import clsx from 'clsx';
 
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
 import {
   checkAndPrepareDownload,
   openMirrorChyanWebsite,
@@ -56,6 +57,20 @@ export function UpdateSection() {
     setMirrorChyanChannel,
     proxySettings,
     setProxySettings,
+  } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      interfaceTranslations: s.interfaceTranslations,
+      dataPath: s.dataPath,
+      language: s.language,
+      mirrorChyanSettings: s.mirrorChyanSettings,
+      setMirrorChyanCdk: s.setMirrorChyanCdk,
+      setMirrorChyanChannel: s.setMirrorChyanChannel,
+      proxySettings: s.proxySettings,
+      setProxySettings: s.setProxySettings,
+    })),
+  );
+  const {
     updateInfo,
     updateCheckLoading,
     setUpdateInfo,
@@ -70,31 +85,22 @@ export function UpdateSection() {
     installStatus,
     setInstallStatus,
     setShowInstallConfirmModal,
-  } = useAppStore(
-    useShallow((state) => ({
-      projectInterface: state.projectInterface,
-      interfaceTranslations: state.interfaceTranslations,
-      dataPath: state.dataPath,
-      language: state.language,
-      mirrorChyanSettings: state.mirrorChyanSettings,
-      setMirrorChyanCdk: state.setMirrorChyanCdk,
-      setMirrorChyanChannel: state.setMirrorChyanChannel,
-      proxySettings: state.proxySettings,
-      setProxySettings: state.setProxySettings,
-      updateInfo: state.updateInfo,
-      updateCheckLoading: state.updateCheckLoading,
-      setUpdateInfo: state.setUpdateInfo,
-      setUpdateCheckLoading: state.setUpdateCheckLoading,
-      setShowUpdateDialog: state.setShowUpdateDialog,
-      downloadStatus: state.downloadStatus,
-      downloadProgress: state.downloadProgress,
-      setDownloadStatus: state.setDownloadStatus,
-      setDownloadProgress: state.setDownloadProgress,
-      setDownloadSavePath: state.setDownloadSavePath,
-      resetDownloadState: state.resetDownloadState,
-      installStatus: state.installStatus,
-      setInstallStatus: state.setInstallStatus,
-      setShowInstallConfirmModal: state.setShowInstallConfirmModal,
+  } = useRuntimeStore(
+    useShallow((s) => ({
+      updateInfo: s.updateInfo,
+      updateCheckLoading: s.updateCheckLoading,
+      setUpdateInfo: s.setUpdateInfo,
+      setUpdateCheckLoading: s.setUpdateCheckLoading,
+      setShowUpdateDialog: s.setShowUpdateDialog,
+      downloadStatus: s.downloadStatus,
+      downloadProgress: s.downloadProgress,
+      setDownloadStatus: s.setDownloadStatus,
+      setDownloadProgress: s.setDownloadProgress,
+      setDownloadSavePath: s.setDownloadSavePath,
+      resetDownloadState: s.resetDownloadState,
+      installStatus: s.installStatus,
+      setInstallStatus: s.setInstallStatus,
+      setShowInstallConfirmModal: s.setShowInstallConfirmModal,
     })),
   );
 

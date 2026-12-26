@@ -6,6 +6,7 @@ from typing import Any
 
 from maa.custom_action import CustomAction
 
+from daily.modal_handlers import REWARD_BLANK_CLICK_TARGET, dismiss_gungunji_reveal_step
 from daily.runtime import Runtime, parameters
 from registration import agent_action
 from task_control import TaskStopped, task_time as time
@@ -207,39 +208,66 @@ class GungunjiAction(CustomAction):
             or _match_in_rows(bottom_rows, SINGLE_PULL_ROI, _RE_SINGLE_PULL)[0]
         )
 
+    @staticmethod
+    def _make_band_find_text_box(
+        rt: Runtime,
+        frame,
+        cache: dict[str, list[tuple[tuple[int, int, int, int], str]]],
+    ):
+        """Return a find_text_box callback backed by lazy per-band OCR caching."""
+        def _band_rows(key: str, band_roi: list[int]):
+            rows = cache.get(key)
+            if rows is None:
+                rows = _ocr_band_rows(rt, band_roi, frame)
+                cache[key] = rows
+            return rows
+
+        def _cached_find_text_box(_rt: Runtime, roi: list[int], pattern: re.Pattern[str], _frame=None):
+            if roi == SKIP_ALL_ROI or roi == HEADER_ROI or roi == BLING_ROI:
+                return _match_in_rows(_band_rows("top", TOP_BAND_ROI), roi, pattern)
+            if roi == CONGRATS_ROI or roi == MODAL_ROI or roi == INTERACT_PROMPT_ROI:
+                return _match_in_rows(_band_rows("mid", MID_BAND_ROI), roi, pattern)
+            if roi in (SKIP_ROI, CONTINUE_ROI, TEN_PULL_ROI, SINGLE_PULL_ROI, DAILY_REMAIN_ROI, TEN_COST_ROI, SINGLE_COST_ROI):
+                return _match_in_rows(_band_rows("bottom", BOTTOM_BAND_ROI), roi, pattern)
+            return _find_text_box(_rt, roi, pattern, _frame)
+
+        return _band_rows, _cached_find_text_box
+
     def _ensure_machine_ui(self, rt: Runtime) -> bool:
         """Support starting either directly inside the Gungunji UI or standing in front of it."""
         for attempt in range(5):
             if rt.stopped:
                 return False
             frame = rt.capture()
-            top_rows = _ocr_band_rows(rt, TOP_BAND_ROI, frame)
-            skip_all_box, _ = _match_in_rows(top_rows, SKIP_ALL_ROI, _RE_SKIP_ALL)
-            if skip_all_box:
-                center = _box_center(skip_all_box)
-                if center:
-                    rt.action("Click", target=[center[0], center[1]])
+            band_cache: dict[str, list[tuple[tuple[int, int, int, int], str]]] = {}
+            band_rows, cached_find = self._make_band_find_text_box(rt, frame, band_cache)
+            top_rows = band_rows("top", TOP_BAND_ROI)
+            if _match_in_rows(top_rows, HEADER_ROI, _RE_HEADER)[0]:
+                bottom_rows = band_rows("bottom", BOTTOM_BAND_ROI)
+                if (
+                    _match_in_rows(bottom_rows, TEN_PULL_ROI, _RE_TEN_PULL)[0]
+                    or _match_in_rows(bottom_rows, SINGLE_PULL_ROI, _RE_SINGLE_PULL)[0]
+                ):
+                    rt.log("已在惊喜滚滚机抽取界面，直接开始抽取。")
                     rt.pause(0.45)
-                    continue
-            has_header = bool(_match_in_rows(top_rows, HEADER_ROI, _RE_HEADER)[0])
-            bottom_rows = _ocr_band_rows(rt, BOTTOM_BAND_ROI, frame)
-            has_pull_btn = bool(
-                _match_in_rows(bottom_rows, TEN_PULL_ROI, _RE_TEN_PULL)[0]
-                or _match_in_rows(bottom_rows, SINGLE_PULL_ROI, _RE_SINGLE_PULL)[0]
-            )
-            if has_header and has_pull_btn:
-                rt.log("已在惊喜滚滚机抽取界面，直接开始抽取。")
-                rt.pause(0.45)
-                return True
-            if _match_in_rows(bottom_rows, CONTINUE_ROI, _RE_CONTINUE)[0]:
-                rt.action("Click", target=[SAFE_BLANK_CLICK[0], SAFE_BLANK_CLICK[1]])
-                rt.pause(0.45)
+                    return True
+            # Handle lingering reveal / settlement screen via shared handler while reusing band OCR.
+            if dismiss_gungunji_reveal_step(
+                rt,
+                frame,
+                find_text_box=cached_find,
+                box_center=_box_center,
+                skip_all_roi=SKIP_ALL_ROI,
+                skip_all_re=_RE_SKIP_ALL,
+                continue_roi=CONTINUE_ROI,
+                continue_re=_RE_CONTINUE,
+                congrats_roi=CONGRATS_ROI,
+                congrats_re=_RE_CONGRATS,
+                blank_click=SAFE_BLANK_CLICK,
+                pause_seconds=0.45,
+            ):
                 continue
-            mid_rows = _ocr_band_rows(rt, MID_BAND_ROI, frame)
-            if _match_in_rows(mid_rows, CONGRATS_ROI, _RE_CONGRATS)[0]:
-                rt.action("Click", target=[SAFE_BLANK_CLICK[0], SAFE_BLANK_CLICK[1]])
-                rt.pause(0.45)
-                continue
+            mid_rows = band_rows("mid", MID_BAND_ROI)
             box, _ = _match_in_rows(mid_rows, INTERACT_PROMPT_ROI, _RE_INTERACT)
             if box:
                 rt.log("检测到滚滚机「启动」交互提示，正在进入抽取界面。")
@@ -291,8 +319,11 @@ class GungunjiAction(CustomAction):
         while time.monotonic() < deadline and not rt.stopped:
             frame = rt.capture()
 
+            band_cache: dict[str, list[tuple[tuple[int, int, int, int], str]]] = {}
+            band_rows, cached_find = self._make_band_find_text_box(rt, frame, band_cache)
+
             # Pass 1 (Top band): check >>跳过全部 & main-screen header together.
-            top_rows = _ocr_band_rows(rt, TOP_BAND_ROI, frame)
+            top_rows = band_rows("top", TOP_BAND_ROI)
             skip_all_box, _ = _match_in_rows(top_rows, SKIP_ALL_ROI, _RE_SKIP_ALL)
             if skip_all_box:
                 saw_transition = True
@@ -302,30 +333,34 @@ class GungunjiAction(CustomAction):
                     rt.pause(0.45)
                     continue
 
-            # Pass 2 (Mid band): check stop modals (insufficient/empty) & 恭喜获得 together.
-            mid_rows = _ocr_band_rows(rt, MID_BAND_ROI, frame)
+            # Pass 2 (Mid band): check stop modals (insufficient/empty) before any reveal click.
+            mid_rows = band_rows("mid", MID_BAND_ROI)
             stop_reason = self._detect_stop_condition_from_rows(rt, mid_rows)
             if stop_reason:
                 return stop_reason
-            congrats_box, _ = _match_in_rows(mid_rows, CONGRATS_ROI, _RE_CONGRATS)
 
-            # Pass 3 (Bottom band): check F跳过, 空白区域继续, and main pull buttons together.
-            bottom_rows = _ocr_band_rows(rt, BOTTOM_BAND_ROI, frame)
-            skip_box, _ = _match_in_rows(bottom_rows, SKIP_ROI, _RE_SKIP)
-            if skip_box:
+            # Pass 3 (Shared handler reusing cached top/mid/bottom band OCR): skip / continue / congrats.
+            if dismiss_gungunji_reveal_step(
+                rt,
+                frame,
+                find_text_box=cached_find,
+                box_center=_box_center,
+                skip_all_roi=SKIP_ALL_ROI,
+                skip_all_re=_RE_SKIP_ALL,
+                skip_roi=SKIP_ROI,
+                skip_re=_RE_SKIP,
+                continue_roi=CONTINUE_ROI,
+                continue_re=_RE_CONTINUE,
+                congrats_roi=CONGRATS_ROI,
+                congrats_re=_RE_CONGRATS,
+                blank_click=SAFE_BLANK_CLICK,
+                pause_seconds=0.45,
+            ):
                 saw_transition = True
-                rt.key("interact", 0)
-                rt.pause(0.45)
-                continue
-
-            cont_box, _ = _match_in_rows(bottom_rows, CONTINUE_ROI, _RE_CONTINUE)
-            if cont_box or congrats_box:
-                saw_transition = True
-                rt.action("Click", target=[SAFE_BLANK_CLICK[0], SAFE_BLANK_CLICK[1]])
-                rt.pause(0.45)
                 continue
 
             # Returned to main Gungunji screen (already parsed from top_rows + bottom_rows).
+            bottom_rows = band_rows("bottom", BOTTOM_BAND_ROI)
             if _match_in_rows(top_rows, HEADER_ROI, _RE_HEADER)[0] and (
                 _match_in_rows(bottom_rows, TEN_PULL_ROI, _RE_TEN_PULL)[0]
                 or _match_in_rows(bottom_rows, SINGLE_PULL_ROI, _RE_SINGLE_PULL)[0]

@@ -16,6 +16,7 @@ from .quantity import read_count
 from .scanner import LEVEL, FocusRetryBudget, IncompleteObservation, RescanSlot, clean_text
 from .recovery import RecheckSlot
 from tall_window import is_capture_point_safe, window_hwnd
+from ui_grid.band_ocr import banded_ocr
 
 
 def resumable_observation(method):
@@ -289,6 +290,11 @@ class OrderedView:
         roi = list(self.o.grid)
         if not at_bottom:
             roi[3] -= self.o.layout.get("bottom_fade_margin", 32)
+        ocr_fn = getattr(self.o, "ocr", None)
+
+        def _run_ocr():
+            return ocr_fn(roi, frame) if ocr_fn is not None else banded_ocr(self.o.rt, roi, frame, threshold=0.65)
+
         if not need_quantities:
             # Skip full-grid (8-9 band on 5120p) OCR when quantities are not read;
             # contour discovery + row-packing geometry handles all visible cards,
@@ -296,7 +302,7 @@ class OrderedView:
             self.labels = []
             boxes = self.o.cards(frame, [])
             if not boxes:
-                self.labels = self.o.ocr(roi, frame)
+                self.labels = _run_ocr()
                 levels = [item for item in self.labels
                           if re.fullmatch(LEVEL, clean_text(item.text), re.IGNORECASE)]
                 boxes = self.o.cards(frame, levels)
@@ -309,7 +315,7 @@ class OrderedView:
                     and getattr(self, "labels", None) is not None):
                 pass
             else:
-                self.labels = self.o.ocr(roi, frame)
+                self.labels = _run_ocr()
             # Stack counts share the page OCR, but are not level baselines and
             # must never create extra card rows or shift their coordinates.
             levels = [item for item in self.labels

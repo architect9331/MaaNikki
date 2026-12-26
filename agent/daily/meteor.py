@@ -7,7 +7,7 @@ from task_control import task_time as time
 import cv2
 
 from .planner import bell_notice, classify
-from .runtime import parameters
+from client_config import node_action_params as parameters
 from .starsea import Starsea
 from navigation.models import NavigationError, load_route
 

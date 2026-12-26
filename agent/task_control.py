@@ -11,6 +11,8 @@ import traceback
 from weakref import WeakSet
 
 from client_config import node_action_params
+from core.hooks import create_input_adapter, run_stop_hooks
+from core.win32_api import SW_RESTORE, bring_window_to_foreground
 from navigation.models import GameWindowClosed, NavigationError
 from game_view import GameFrameSizeError, require_game_frame
 from message_log import write_message
@@ -310,12 +312,8 @@ class ForegroundSession:
 
     def ensure_adapter(self):
         if self.adapter is None:
-            if self._background_mode():
-                from navigation.controller import BackgroundInput
-                self.adapter = BackgroundInput(self.controller, self.stopped)
-            else:
-                from navigation.controller import ForegroundInput
-                self.adapter = ForegroundInput(self.controller, self.stopped)
+            mode = "background" if self._background_mode() else "foreground"
+            self.adapter = create_input_adapter(mode, self.controller, self.stopped)
         return self.adapter
 
     def window_closed(self):
@@ -325,6 +323,7 @@ class ForegroundSession:
         """
         for inputs in list(self.inputs):
             inputs.release()
+        run_stop_hooks(self)
         if not self._background_observation:
             try:
                 self.notify("游戏窗口已关闭，后续任务已停止。重新打开游戏后再运行。")
@@ -347,6 +346,7 @@ class ForegroundSession:
                 inputs.release()
             except Exception:
                 traceback.print_exc()
+        run_stop_hooks(self)
         if not self._background_observation:
             try:
                 self.notify(message)
@@ -496,7 +496,7 @@ class ForegroundSession:
         hwnd = adapter.hwnd
         try:
             if user32.IsIconic(hwnd):
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.ShowWindow(hwnd, SW_RESTORE)
         except Exception:
             pass
         try:
@@ -507,36 +507,7 @@ class ForegroundSession:
             return True
         # Fall back to thread-queue attach + Win32 activation if focus lock blocks Seize key-up.
         try:
-            import ctypes
-            from ctypes import wintypes
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=False)
-            kernel32.GetCurrentThreadId.argtypes = []
-            kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-            user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-            user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-            user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
-            user32.AttachThreadInput.restype = wintypes.BOOL
-            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-            user32.ShowWindow.restype = wintypes.BOOL
-            user32.BringWindowToTop.argtypes = [wintypes.HWND]
-            user32.BringWindowToTop.restype = wintypes.BOOL
-            user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-            user32.SetForegroundWindow.restype = wintypes.BOOL
-            current_thread = kernel32.GetCurrentThreadId()
-            fg_thread = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
-            target_thread = user32.GetWindowThreadProcessId(hwnd, None)
-            attached = []
-            try:
-                for thread in dict.fromkeys((fg_thread, target_thread)):
-                    if thread and thread != current_thread and user32.AttachThreadInput(current_thread, thread, True):
-                        attached.append(thread)
-                if user32.IsIconic(hwnd):
-                    user32.ShowWindow(hwnd, 9)
-                user32.BringWindowToTop(hwnd)
-                user32.SetForegroundWindow(hwnd)
-            finally:
-                for thread in reversed(attached):
-                    user32.AttachThreadInput(current_thread, thread, False)
+            bring_window_to_foreground(user32, hwnd)
         except Exception:
             pass
         return adapter.foreground()
@@ -881,6 +852,7 @@ def task_session(context, task_id, *, node_name=""):
                 inputs.release()
             stopping = bool(session._frame_failure or context.tasker.stopping)
             if stopping:
+                run_stop_hooks(session)
                 with _SESSIONS_LOCK:
                     _SESSIONS.pop(key, None)
         finally:

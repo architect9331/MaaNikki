@@ -115,7 +115,7 @@ export interface GlobalHotkeyError {
   message: string;
 }
 
-export interface AppState {
+export interface ConfigState {
   // 配置持久化保护（防止启动早期空状态覆盖用户配置）
   configPersistenceReady: boolean;
   setConfigPersistenceReady: (ready: boolean) => void;
@@ -161,18 +161,6 @@ export interface AppState {
   removeCustomAccent: (id: string) => void;
   reorderCustomAccents: (oldIndex: number, newIndex: number) => void;
 
-  // 当前页面
-  currentPage: PageView;
-  setCurrentPage: (page: PageView) => void;
-
-  /** 进入设置页后需要自动滚动到的分区 id（如 'update'），由 SettingsPage 消费后清空 */
-  settingsTargetSection: string | null;
-  setSettingsTargetSection: (section: string | null) => void;
-
-  // 调试选项（不落盘，每次启动默认关闭）
-  saveDraw: boolean;
-  setSaveDraw: (enabled: boolean) => void;
-
   // Interface 数据
   projectInterface: ProjectInterface | null;
   interfaceTranslations: Record<string, Record<string, string>>;
@@ -193,6 +181,7 @@ export interface AppState {
   updateInstance: (id: string, updates: Partial<Instance>) => void;
   renameInstance: (id: string, newName: string) => void;
   reorderInstances: (oldIndex: number, newIndex: number) => void;
+  startTabCloseAnimation: (tabId: string) => void;
 
   // 获取活动实例
   getActiveInstance: () => Instance | null;
@@ -205,10 +194,6 @@ export interface AppState {
   ) => void;
   /** v2.3.0: 应用预设配置到实例 */
   applyPreset: (instanceId: string, presetName: string) => void;
-  /** v2.3.0: 跳过预设选择（本次会话内该实例不再显示预设选择界面） */
-  skipPreset: (instanceId: string) => void;
-  /** v2.3.0: 记录本次会话中已跳过预设选择的实例 ID 集合（不持久化） */
-  skippedPresetInstanceIds: Set<string>;
   /** v2.3.0: 是否已完成预设初始化（首次启动自动建立预设 tab） */
   presetInitialized: boolean;
   nikkiPresetVersion: number;
@@ -256,24 +241,6 @@ export interface AppState {
   // 实例右键菜单操作
   duplicateInstance: (instanceId: string) => string;
 
-  // 全局 UI 状态
-  showAddTaskPanel: boolean;
-  setShowAddTaskPanel: (show: boolean) => void;
-
-  // 最近添加的任务 ID（用于自动滚动和展开）
-  lastAddedTaskId: string | null;
-  clearLastAddedTaskId: () => void;
-
-  // 正在播放入场动画的任务 ID 列表
-  animatingTaskIds: string[];
-  removeAnimatingTaskId: (taskId: string) => void;
-
-  // 标签页动画状态
-  animatingTabIds: string[];
-  closingTabIds: string[];
-  removeAnimatingTabId: (tabId: string) => void;
-  startTabCloseAnimation: (tabId: string) => void;
-
   // 新增任务名称列表
   newTaskNames: string[];
   removeNewTaskName: (name: string) => void;
@@ -283,22 +250,6 @@ export interface AppState {
 
   // 配置导入
   importConfig: (config: MxuConfig) => void;
-
-  // MaaFramework 状态
-  maaInitialized: boolean;
-  maaVersion: string | null;
-  setMaaInitialized: (initialized: boolean, version?: string) => void;
-
-  // 实例运行时状态
-  instanceConnectionStatus: Record<string, ConnectionStatus>;
-  instanceResourceLoaded: Record<string, boolean>;
-  instanceCurrentTaskId: Record<string, number | null>;
-  instanceTaskStatus: Record<string, TaskStatus | null>;
-
-  setInstanceConnectionStatus: (instanceId: string, status: ConnectionStatus) => void;
-  setInstanceResourceLoaded: (instanceId: string, loaded: boolean) => void;
-  setInstanceCurrentTaskId: (instanceId: string, taskId: number | null) => void;
-  setInstanceTaskStatus: (instanceId: string, status: TaskStatus | null) => void;
 
   // 选中的控制器和资源
   selectedController: Record<string, string>;
@@ -319,43 +270,6 @@ export interface AppState {
   reorderPreActions: (instanceId: string, oldIndex: number, newIndex: number) => void;
   renamePreAction: (instanceId: string, actionId: string, name: string) => void;
   duplicatePreAction: (instanceId: string, actionId: string) => void;
-
-  // 设备列表缓存
-  cachedAdbDevices: AdbDevice[];
-  cachedWin32Windows: Win32Window[];
-  cachedWlrootsSockets: string[];
-  cachedGamescopeInstances: GamescopeInstance[];
-  setCachedAdbDevices: (devices: AdbDevice[]) => void;
-  setCachedWin32Windows: (windows: Win32Window[]) => void;
-  setCachedWlrootsSockets: (sockets: string[]) => void;
-  setCachedGamescopeInstances: (instances: GamescopeInstance[]) => void;
-
-  // 从后端恢复 MAA 运行时状态
-  restoreBackendStates: (
-    states: {
-      instances: Record<
-        string,
-        {
-          connected: boolean;
-          resourceLoaded: boolean;
-          taskerInited: boolean;
-          isRunning: boolean;
-          taskRunState: {
-            statuses: Record<string, string>;
-            mappings: Record<string, string>;
-            pendingTaskIds: number[];
-            currentTaskIndex: number;
-            overallStatus: string | null;
-          };
-        }
-      >;
-      cachedAdbDevices: AdbDevice[];
-      cachedWin32Windows: Win32Window[];
-      cachedWlrootsSockets: string[];
-      cachedGamescopeInstances: GamescopeInstance[];
-    },
-    options?: { skipRunningState?: boolean; preserveRunningInstanceIds?: string[] },
-  ) => void;
 
   // 右侧面板折叠状态
   sidePanelExpanded: boolean;
@@ -396,10 +310,6 @@ export interface AppState {
   hotkeys: HotkeySettings;
   setHotkeys: (hotkeys: HotkeySettings) => void;
 
-  // 全局快捷键注册失败信息（不落盘，仅本次运行）
-  globalHotkeyError: GlobalHotkeyError | null;
-  setGlobalHotkeyError: (err: GlobalHotkeyError | null) => void;
-
   // 任务选项预览显示设置
   showOptionPreview: boolean;
   setShowOptionPreview: (show: boolean) => void;
@@ -432,18 +342,9 @@ export interface AppState {
   webServerPort: number;
   setWebServerPort: (port: number) => void;
 
-  /** 后端真实 OS（运行时从后端获取，'' = 未知；用于控制器平台过滤、更新资产匹配等，不持久化） */
-  backendOS: string;
-  backendArch: string;
-  setBackendOS: (os: string, arch: string) => void;
-
   // 托盘设置
   minimizeToTray: boolean;
   setMinimizeToTray: (enabled: boolean) => void;
-
-  // 是否为开机自启动模式（无人值守，跳过阻塞式弹窗）
-  isAutoStartMode: boolean;
-  setIsAutoStartMode: (mode: boolean) => void;
 
   // 启动后自动执行的实例 ID
   autoStartInstanceId: string | undefined;
@@ -472,6 +373,114 @@ export interface AppState {
 
   /** 前置动作轮询设备就绪后、连接前的额外延迟秒数（默认 5，仅通过编辑 mxu.json 修改） */
   preActionConnectDelaySec: number;
+
+  // 最近关闭的实例
+  recentlyClosed: RecentlyClosedInstance[];
+  reopenRecentlyClosed: (id: string) => string | null;
+  removeFromRecentlyClosed: (id: string) => void;
+  clearRecentlyClosed: () => void;
+}
+
+export interface RuntimeState {
+  // 当前页面
+  currentPage: PageView;
+  setCurrentPage: (page: PageView) => void;
+
+  /** 进入设置页后需要自动滚动到的分区 id（如 'update'），由 SettingsPage 消费后清空 */
+  settingsTargetSection: string | null;
+  setSettingsTargetSection: (section: string | null) => void;
+
+  // 调试选项（不落盘，每次启动默认关闭）
+  saveDraw: boolean;
+  setSaveDraw: (enabled: boolean) => void;
+
+  /** v2.3.0: 跳过预设选择（本次会话内该实例不再显示预设选择界面） */
+  skipPreset: (instanceId: string) => void;
+  /** v2.3.0: 记录本次会话中已跳过预设选择的实例 ID 集合（不持久化） */
+  skippedPresetInstanceIds: Set<string>;
+
+  // 全局 UI 状态
+  showAddTaskPanel: boolean;
+  setShowAddTaskPanel: (show: boolean) => void;
+
+  // 最近添加的任务 ID（用于自动滚动和展开）
+  lastAddedTaskId: string | null;
+  clearLastAddedTaskId: () => void;
+
+  // 正在播放入场动画的任务 ID 列表
+  animatingTaskIds: string[];
+  removeAnimatingTaskId: (taskId: string) => void;
+
+  // 标签页动画状态
+  animatingTabIds: string[];
+  closingTabIds: string[];
+  removeAnimatingTabId: (tabId: string) => void;
+
+  // 全局快捷键注册失败信息（不落盘，仅本次运行）
+  globalHotkeyError: GlobalHotkeyError | null;
+  setGlobalHotkeyError: (err: GlobalHotkeyError | null) => void;
+
+  /** 后端真实 OS（运行时从后端获取，'' = 未知；用于控制器平台过滤、更新资产匹配等，不持久化） */
+  backendOS: string;
+  backendArch: string;
+  setBackendOS: (os: string, arch: string) => void;
+
+  // 是否为开机自启动模式（无人值守，跳过阻塞式弹窗）
+  isAutoStartMode: boolean;
+  setIsAutoStartMode: (mode: boolean) => void;
+
+  // MaaFramework 状态
+  maaInitialized: boolean;
+  maaVersion: string | null;
+  setMaaInitialized: (initialized: boolean, version?: string) => void;
+
+  // 实例运行时状态
+  instanceConnectionStatus: Record<string, ConnectionStatus>;
+  instanceResourceLoaded: Record<string, boolean>;
+  instanceCurrentTaskId: Record<string, number | null>;
+  instanceTaskStatus: Record<string, TaskStatus | null>;
+
+  setInstanceConnectionStatus: (instanceId: string, status: ConnectionStatus) => void;
+  setInstanceResourceLoaded: (instanceId: string, loaded: boolean) => void;
+  setInstanceCurrentTaskId: (instanceId: string, taskId: number | null) => void;
+  setInstanceTaskStatus: (instanceId: string, status: TaskStatus | null) => void;
+
+  // 设备列表缓存
+  cachedAdbDevices: AdbDevice[];
+  cachedWin32Windows: Win32Window[];
+  cachedWlrootsSockets: string[];
+  cachedGamescopeInstances: GamescopeInstance[];
+  setCachedAdbDevices: (devices: AdbDevice[]) => void;
+  setCachedWin32Windows: (windows: Win32Window[]) => void;
+  setCachedWlrootsSockets: (sockets: string[]) => void;
+  setCachedGamescopeInstances: (instances: GamescopeInstance[]) => void;
+
+  // 从后端恢复 MAA 运行时状态
+  restoreBackendStates: (
+    states: {
+      instances: Record<
+        string,
+        {
+          connected: boolean;
+          resourceLoaded: boolean;
+          taskerInited: boolean;
+          isRunning: boolean;
+          taskRunState: {
+            statuses: Record<string, string>;
+            mappings: Record<string, string>;
+            pendingTaskIds: number[];
+            currentTaskIndex: number;
+            overallStatus: string | null;
+          };
+        }
+      >;
+      cachedAdbDevices: AdbDevice[];
+      cachedWin32Windows: Win32Window[];
+      cachedWlrootsSockets: string[];
+      cachedGamescopeInstances: GamescopeInstance[];
+    },
+    options?: { skipRunningState?: boolean; preserveRunningInstanceIds?: string[] },
+  ) => void;
 
   // 更新检查状态
   updateInfo: UpdateInfo | null;
@@ -506,12 +515,6 @@ export interface AppState {
   setAutoInstallPending: (pending: boolean) => void;
   resetInstallState: () => void;
 
-  // 最近关闭的实例
-  recentlyClosed: RecentlyClosedInstance[];
-  reopenRecentlyClosed: (id: string) => string | null;
-  removeFromRecentlyClosed: (id: string) => void;
-  clearRecentlyClosed: () => void;
-
   // 任务运行状态（只读缓存，由 restoreBackendStates 从后端填充）
   instanceTaskRunStatus: Record<string, Record<string, TaskRunStatus>>;
   maaTaskIdMapping: Record<string, Record<number, string>>;
@@ -527,14 +530,6 @@ export interface AppState {
   setScheduleExecution: (instanceId: string, info: ScheduleExecutionInfo | null) => void;
   clearScheduleExecution: (instanceId: string) => void;
 
-  // 日志管理
-  instanceLogs: Record<string, LogEntry[]>;
-  instanceLiveStatus: Record<string, string | null>;
-  logViewMode: LogViewMode;
-  addLog: (instanceId: string, log: Omit<LogEntry, 'id' | 'timestamp'>) => void;
-  clearLogs: (instanceId: string) => void;
-  setInstanceLiveStatus: (instanceId: string, status: string | null) => void;
-  setLogViewMode: (mode: LogViewMode) => void;
   clearControllerRuntimeState: (instanceId: string) => void;
 
   // 回调 ID 与名称的映射
@@ -561,3 +556,16 @@ export interface AppState {
   getResName: (resId: number) => string | undefined;
   getResBatchInfo: (resId: number) => { isFirst: boolean; isLast: boolean } | undefined;
 }
+
+export interface LogState {
+  // 日志管理
+  instanceLogs: Record<string, LogEntry[]>;
+  instanceLiveStatus: Record<string, string | null>;
+  logViewMode: LogViewMode;
+  addLog: (instanceId: string, log: Omit<LogEntry, 'id' | 'timestamp'>) => void;
+  clearLogs: (instanceId: string) => void;
+  setInstanceLiveStatus: (instanceId: string, status: string | null) => void;
+  setLogViewMode: (mode: LogViewMode) => void;
+}
+
+export type AppState = ConfigState & RuntimeState & LogState;

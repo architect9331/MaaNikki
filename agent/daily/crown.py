@@ -7,7 +7,9 @@ import cv2
 import numpy as np
 
 from account_state import period_key
-from .runtime import Runtime, parameters
+from client_config import node_action_params as parameters
+from .modal_handlers import step_dismiss_reward_input
+from .runtime import Runtime
 from .settings import ROOT
 from adventure_report import try_record_adventure_entry
 
@@ -232,10 +234,7 @@ class Crown(Runtime):
             if self.hit("MaaNikki_RewardOverlayReady"):
                 return self.ui.dismiss_reward(include_title=True) is True
             # Alternate skip key with blank-area click so rebound interact keys still dismiss.
-            if attempt % 2 == 1:
-                if not self.action("Click", target=[640, 660]):
-                    return False
-            elif not self.key("skip", 0):
+            if not step_dismiss_reward_input(self, attempt, pause_seconds=0, blank_click_after=0):
                 return False
             if self.ui.wait_page(lambda: not visible(), seconds=2.5, allow_reward=True):
                 return True

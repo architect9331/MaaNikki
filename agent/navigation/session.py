@@ -7,7 +7,7 @@ import sys
 from client_config import mxu_config, node_action_params
 from overlay_style import should_exclude_from_capture
 from task_control import active_session
-from .engine import Navigator
+from . import engine as _engine
 from .overlay import RouteMinimapOverlay, resolve_route_overlay_config
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -65,7 +65,7 @@ def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: N
         resolved_wasd = True
     else:
         resolved_wasd = resolve_navigation_steering_mode(getattr(runtime, "context", None)) == "wasd"
-    return Navigator(teleporter.locator, teleporter.inputs, runtime.capture,
+    return _engine.Navigator(teleporter.locator, teleporter.inputs, runtime.capture,
         lambda: runtime.stopped, runtime.pause, event,
         point_action=actions,
         point_prepare=actions.prepare_point if actions else None,

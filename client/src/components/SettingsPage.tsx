@@ -18,8 +18,9 @@ import {
 import clsx from 'clsx';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore } from '@/stores/appStore';
 import { getInterfaceLangKey } from '@/i18n';
 import type { CustomAccent } from '@/themes';
 import type { InterfaceSettingSection, ProjectInterface } from '@/types/interface';
@@ -96,7 +97,7 @@ function TaskSettingsSection({
   projectInterface: ProjectInterface | null;
 }) {
   const { t } = useTranslation();
-  const basePath = useAppStore((state) => state.basePath);
+  const basePath = useConfigStore((s) => s.basePath);
   const [expanded, setExpanded] = useState(section.default_expand ?? true);
   const optionKeys = section.option || [];
   const availableOptionKeys = optionKeys.filter((key) => !!projectInterface?.option?.[key]);
@@ -153,7 +154,6 @@ function TaskSettingsSection({
 export function SettingsPage({ onClose }: SettingsPageProps) {
   const { t } = useTranslation();
   const {
-    setCurrentPage,
     projectInterface,
     customAccents,
     addCustomAccent,
@@ -162,21 +162,23 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
     confirmBeforeDelete,
     interfaceTranslations,
     language,
-    settingsTargetSection,
-    setSettingsTargetSection,
-  } = useAppStore(
-    useShallow((state) => ({
-      setCurrentPage: state.setCurrentPage,
-      projectInterface: state.projectInterface,
-      customAccents: state.customAccents,
-      addCustomAccent: state.addCustomAccent,
-      updateCustomAccent: state.updateCustomAccent,
-      removeCustomAccent: state.removeCustomAccent,
-      confirmBeforeDelete: state.confirmBeforeDelete,
-      interfaceTranslations: state.interfaceTranslations,
-      language: state.language,
-      settingsTargetSection: state.settingsTargetSection,
-      setSettingsTargetSection: state.setSettingsTargetSection,
+  } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      customAccents: s.customAccents,
+      addCustomAccent: s.addCustomAccent,
+      updateCustomAccent: s.updateCustomAccent,
+      removeCustomAccent: s.removeCustomAccent,
+      confirmBeforeDelete: s.confirmBeforeDelete,
+      interfaceTranslations: s.interfaceTranslations,
+      language: s.language,
+    })),
+  );
+  const { setCurrentPage, settingsTargetSection, setSettingsTargetSection } = useRuntimeStore(
+    useShallow((s) => ({
+      setCurrentPage: s.setCurrentPage,
+      settingsTargetSection: s.settingsTargetSection,
+      setSettingsTargetSection: s.setSettingsTargetSection,
     })),
   );
 

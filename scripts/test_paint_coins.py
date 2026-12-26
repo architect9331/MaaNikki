@@ -262,6 +262,12 @@ class MapTests(unittest.TestCase):
 
 
 class StallTests(unittest.TestCase):
+    @staticmethod
+    def _mock_locator():
+        locator = Mock()
+        locator.spec = SimpleNamespace(position_score_floor=None)
+        return locator
+
     def test_clear_corners_and_hand_off_both_sides_of_stall(self):
         # Even the near edges of the arrival circles must clear the obstructions.
         crates, stairs = WALK.points[2], WALK.points[4]
@@ -287,7 +293,7 @@ class StallTests(unittest.TestCase):
                 images.append(im)
             rt = runtime(images)
             rt.text.return_value = ""
-            locator = Mock()
+            locator = self._mock_locator()
             locator.locate.side_effect = [Pose(x, y, .95, .1, 254, 1)
                                           for x, y in (start, partial, finish) for _ in range(2)]
             PaintCoins(rt, {}).approach(locator)
@@ -304,7 +310,7 @@ class StallTests(unittest.TestCase):
             images.append(im)
         rt = runtime(images)
         rt.text.return_value = ""
-        locator = Mock()
+        locator = self._mock_locator()
         locator.locate.return_value = Pose(101.9, 145.2, .98, .1, None, 0)
         PaintCoins(rt, {}).approach(locator)
         rt.key.assert_called_once_with("interact", .4)
@@ -316,7 +322,7 @@ class StallTests(unittest.TestCase):
                                    (103.7, 149.4, 0, "right"), (102.5, 144, 0, "backward")):
             rt = runtime([frame()]*4)
             rt.text.side_effect = ["", "", "对话", "对话"]
-            locator = Mock()
+            locator = self._mock_locator()
             locator.locate.return_value = Pose(x, y, .98, .1, heading, 1)
             PaintCoins(rt, {}).approach(locator)
             self.assertEqual(rt.hold.call_count, 1)
@@ -333,7 +339,7 @@ class StallTests(unittest.TestCase):
         rt = runtime([frame()] * (2 * len(trace)))
         rt.background_mode.return_value = rt._seamless_background.return_value = True
         rt.text.side_effect = [""] * (2 * (len(trace) - 1)) + ["对话", "对话"]
-        locator = Mock()
+        locator = self._mock_locator()
         locator.locate.side_effect = [Pose(x, y, .95, .1, 254, 1) for x, y in trace for _ in range(2)]
         PaintCoins(rt, {}).approach(locator)
         self.assertEqual(rt.hold.call_count, len(trace) - 1)
@@ -343,7 +349,7 @@ class StallTests(unittest.TestCase):
     def test_moving_without_prompt_has_a_hard_limit(self):
         rt = runtime([frame()] * 50)
         rt.text.return_value = ""
-        locator = Mock()
+        locator = self._mock_locator()
         locator.locate.side_effect = lambda *a, **kw: Pose(102.7 + .15 * rt.hold.call_count,
                                                           148.5, .97, .1, 254, 1)
         with patch("daily.paint_coins.time.monotonic", side_effect=lambda: rt.capture.call_count * .2):
@@ -355,7 +361,7 @@ class StallTests(unittest.TestCase):
     def test_stuck_changes_approach_and_limits_movement(self):
         rt = runtime([frame()]*16)
         rt.text.return_value = ""
-        locator = Mock()
+        locator = self._mock_locator()
         locator.locate.return_value = Pose(103.7, 149.4, .98, .1, 79, 1)
         with patch("daily.paint_coins.time.monotonic", side_effect=range(17)):
             with self.assertRaises(NavigationError):
@@ -373,7 +379,7 @@ class StallTests(unittest.TestCase):
                      Pose(104.7, 141.4, .97, .1, 201, 1)):
             rt = runtime([frame()]*20)
             rt.text.return_value = "对话"
-            locator = Mock()
+            locator = self._mock_locator()
             locator.locate.return_value = pose
             with patch("daily.paint_coins.time.monotonic", side_effect=range(21)):
                 with self.assertRaises(NavigationError):

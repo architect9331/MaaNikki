@@ -609,6 +609,7 @@ class RedeemCodes:
         return not self.rt.hit("MaaNikki_Redeem_ModalPlaceholder")
 
     def _dismiss_reward_to_modal(self) -> bool:
+        from .modal_handlers import step_dismiss_reward_input
         if not self.rt.pause(0.5):
             return False
         for attempt in range(10):
@@ -616,10 +617,7 @@ class RedeemCodes:
                 return False
             if self._modal_ready():
                 return True
-            if attempt >= 2 and attempt % 2 == 1:
-                if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(0.4)):
-                    return False
-            elif not self.rt.key("skip", 0.4):
+            if not step_dismiss_reward_input(self.rt, attempt, pause_seconds=0.4):
                 return False
             if self.ui.wait_page(self._modal_ready, seconds=1.2, allow_reward=True):
                 return True

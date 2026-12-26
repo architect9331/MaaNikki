@@ -12,8 +12,9 @@ import {
   ChevronRight,
   GripHorizontal,
 } from 'lucide-react';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { isDeveloperTask, isTaskAvailable } from '@/utils/developerTasks';
 import { useResolvedContent } from '@/services/contentResolver';
@@ -70,10 +71,10 @@ function TaskButton({
   onClick: () => void;
 }) {
   const { t } = useTranslation();
-  const { resolveI18nText, translations } = useAppStore(
-    useShallow((state) => ({
-      resolveI18nText: state.resolveI18nText,
-      translations: state.interfaceTranslations[langKey],
+  const { resolveI18nText, translations } = useConfigStore(
+    useShallow((s) => ({
+      resolveI18nText: s.resolveI18nText,
+      translations: s.interfaceTranslations[langKey],
     })),
   );
 
@@ -195,32 +196,32 @@ export function AddTaskPanel() {
     resolveI18nText,
     language,
     basePath,
-    registerTaskIdName,
-    // 新增任务标记
     newTaskNames,
     removeNewTaskName,
     addPreAction,
-    // 添加任务面板
-    setShowAddTaskPanel,
     addTaskPanelHeight,
     setAddTaskPanelHeight,
-  } = useAppStore(
-    useShallow((state) => ({
-      projectInterface: state.projectInterface,
-      devMode: state.devMode,
-      instance: state.instances.find((i) => i.id === state.activeInstanceId) ?? null,
-      addTaskToInstance: state.addTaskToInstance,
-      addMxuSpecialTask: state.addMxuSpecialTask,
-      resolveI18nText: state.resolveI18nText,
-      language: state.language,
-      basePath: state.basePath,
-      registerTaskIdName: state.registerTaskIdName,
-      newTaskNames: state.newTaskNames,
-      removeNewTaskName: state.removeNewTaskName,
-      addPreAction: state.addPreAction,
-      setShowAddTaskPanel: state.setShowAddTaskPanel,
-      addTaskPanelHeight: state.addTaskPanelHeight,
-      setAddTaskPanelHeight: state.setAddTaskPanelHeight,
+  } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      devMode: s.devMode,
+      instance: s.instances.find((i) => i.id === s.activeInstanceId) ?? null,
+      addTaskToInstance: s.addTaskToInstance,
+      addMxuSpecialTask: s.addMxuSpecialTask,
+      resolveI18nText: s.resolveI18nText,
+      language: s.language,
+      basePath: s.basePath,
+      newTaskNames: s.newTaskNames,
+      removeNewTaskName: s.removeNewTaskName,
+      addPreAction: s.addPreAction,
+      addTaskPanelHeight: s.addTaskPanelHeight,
+      setAddTaskPanelHeight: s.setAddTaskPanelHeight,
+    })),
+  );
+  const { registerTaskIdName, setShowAddTaskPanel } = useRuntimeStore(
+    useShallow((s) => ({
+      registerTaskIdName: s.registerTaskIdName,
+      setShowAddTaskPanel: s.setShowAddTaskPanel,
     })),
   );
 
@@ -323,7 +324,7 @@ export function AddTaskPanel() {
     // 如果实例正在运行，立即调用 PostTask 追加到执行队列
     if (instance.isRunning) {
       try {
-        const latestState = useAppStore.getState();
+        const latestState = useConfigStore.getState();
         const updatedInstance = latestState.instances.find((i) => i.id === instance.id);
         const addedTask = updatedInstance?.selectedTasks.find((t) => t.id === taskId);
 
@@ -338,7 +339,7 @@ export function AddTaskPanel() {
           projectInterface,
           selectedControllerName,
           selectedResourceName,
-          useAppStore.getState().globalOptionValues,
+          useConfigStore.getState().globalOptionValues,
         );
 
         log.info(`运行中追加特殊任务 ${specialTask.entry}, pipelineOverride:`, pipelineOverride);
@@ -369,7 +370,7 @@ export function AddTaskPanel() {
     if (!instance || !projectInterface) return;
 
     const task = projectInterface.task.find((t) => t.name === taskName);
-    if (!task || !isTaskAvailable(task, useAppStore.getState().devMode)) return;
+    if (!task || !isTaskAvailable(task, useConfigStore.getState().devMode)) return;
 
     // 收起添加任务面板
     setShowAddTaskPanel(false);
@@ -386,7 +387,7 @@ export function AddTaskPanel() {
     if (instance.isRunning && !isDeveloperTask(task)) {
       try {
         // 使用 getState() 获取最新状态（zustand 状态更新是同步的）
-        const latestState = useAppStore.getState();
+        const latestState = useConfigStore.getState();
         const updatedInstance = latestState.instances.find((i) => i.id === instance.id);
         const addedTask = updatedInstance?.selectedTasks
           .filter((t) => t.taskName === taskName)
@@ -403,7 +404,7 @@ export function AddTaskPanel() {
           projectInterface,
           selectedControllerName,
           selectedResourceName,
-          useAppStore.getState().globalOptionValues,
+          useConfigStore.getState().globalOptionValues,
         );
 
         log.info('运行中追加任务:', task.entry, ', pipelineOverride:', pipelineOverride);

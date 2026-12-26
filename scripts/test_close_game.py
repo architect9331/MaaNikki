@@ -715,6 +715,8 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.api.called("post_close"), [("post_close", 5)])
 
     def test_no_matching_window_is_idempotent_after_bounded_wait(self):
+        # Launcher process is running (e.g. tray/startup) but never shows a visible window.
+        self.api.add_process(20, r"C:\Install\launcher.exe", on_close=1.0)
         result = self.run_launcher(launcher_path=Path(r"C:\Install\launcher.exe"))
         self.assertEqual(result.status, "already_stopped")
         self.assertIn("未找到匹配官方启动器路径的窗口", result.message)
@@ -722,6 +724,14 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(result.details["waited_seconds"], 10.0)
         # The wait is bounded by the injected sleep on the same clock.
         self.assertAlmostEqual(self.clock.now, 10.0, places=6)
+
+    def test_no_matching_process_skips_immediately_without_waiting(self):
+        result = self.run_launcher(launcher_path=Path(r"C:\Install\launcher.exe"))
+        self.assertEqual(result.status, "already_stopped")
+        self.assertIn("未检测到运行中的官方启动器", result.message)
+        self.assertEqual(result.details["waited_seconds"], 0.0)
+        self.assertIs(result.details["launcher_running"], False)
+        self.assertAlmostEqual(self.clock.now, 0.0, places=6)
 
     def test_waits_for_slow_launcher_window(self):
         self.api.add_process(20, r"C:\Install\launcher.exe", on_close=1.0)

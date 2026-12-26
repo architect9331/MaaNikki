@@ -127,7 +127,7 @@ static EMBEDDED_CATALOG: OnceLock<Arc<Catalog>> = OnceLock::new();
 fn embedded_catalog() -> Arc<Catalog> {
     Arc::clone(EMBEDDED_CATALOG.get_or_init(|| {
         Arc::new(
-            serde_json::from_str(include_str!("../../data/resonance_catalog.json"))
+            serde_json::from_str(super::data_update::EMBEDDED_RESONANCE_JSON)
                 .expect("embedded resonance catalog"),
         )
     }))

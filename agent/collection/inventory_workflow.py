@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from copy import deepcopy
 from uuid import uuid4
 
-from daily.runtime import parameters
+from client_config import node_action_params as parameters
 from .blessing import SLOTS
 from .locking import BlessingLocker, READY
 from file_io import write_json

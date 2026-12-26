@@ -40,7 +40,6 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 from task_control import task_time as time
-from vision import read_image
 
 from .ability import (
     Ability,
@@ -62,9 +61,11 @@ from .gingerbread_companion import (
     POSITION_TOLERANCE,
     badge_centres,
     clear_gingerbread_active,
+    color_mask as _color_mask,
     companion_state,
     main_centre,
     mark_gingerbread_active,
+    match_hud_ability_icon,
     observe as observe_gingerbread,
 )
 from .models import NavigationError
@@ -115,39 +116,15 @@ TOGGLE_ORDER: tuple[PersistentToggleSpec, ...] = (
 )
 
 
-def _color_mask(bgr: np.ndarray, bounds: tuple[list[int], list[int]]) -> np.ndarray:
-    return cv2.inRange(
-        cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV),
-        np.array(bounds[0], dtype=np.uint8),
-        np.array(bounds[1], dtype=np.uint8),
-    )
-
-
 def hud_ability_matches(runtime, group: WheelGroupSpec, frame=None) -> bool:
     """Recognize whether ``group`` is currently equipped on the main HUD button."""
-    data = runtime.ui.asset_definition(group.icon)
-    from daily.ui import catalog
-    template_rel = data.get("template") or catalog(runtime.ui.resource)["assets"][group.icon]["template"]
-    if isinstance(template_rel, list):
-        template_rel = template_rel[0] if template_rel else ""
-    if not template_rel:
-        return False
-    path = runtime.ui.asset_path(template_rel)
-    image = read_image(path)
-    target_frame = runtime.capture() if frame is None else frame
-    if image is None or target_frame is None:
-        return False
-    x, y, w, h = runtime.ui.roi("AreaAbilityButton")
-    scale = 0.73 * 2 / 3
-    tmpl = cv2.resize(_color_mask(image, group.wheel_color), None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-    patch = _color_mask(target_frame[y:y + h, x:x + w], group.hud_color)
-    if patch.shape[0] < tmpl.shape[0] or patch.shape[1] < tmpl.shape[1]:
-        return False
-    bx, by, bw, bh = cv2.boundingRect(tmpl)
-    if not bw or not bh:
-        return False
-    score = float(cv2.matchTemplate(patch, tmpl[by:by + bh, bx:bx + bw], cv2.TM_CCORR_NORMED).max())
-    return score > 0.78
+    return match_hud_ability_icon(
+        runtime,
+        group.icon,
+        group.wheel_color,
+        group.hud_color,
+        frame=frame,
+    )
 
 
 def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: float) -> tuple[bool, dict]:

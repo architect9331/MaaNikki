@@ -13,7 +13,7 @@ import {
 import { SortableContext, rectSortingStrategy } from '@dnd-kit/sortable';
 
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
 import { getAccentInfoList, type AccentColor, type CustomAccent } from '@/themes';
 import { SortableAccentTile } from './SortableAccentTile';
 import { isTauri } from '@/utils/windowUtils';
@@ -43,20 +43,20 @@ export function AppearanceSection({
     setBackgroundImage,
     backgroundOpacity,
     setBackgroundOpacity,
-  } = useAppStore(
-    useShallow((state) => ({
-      theme: state.theme,
-      setTheme: state.setTheme,
-      accentColor: state.accentColor,
-      setAccentColor: state.setAccentColor,
-      customAccents: state.customAccents,
-      reorderCustomAccents: state.reorderCustomAccents,
-      language: state.language,
-      setLanguage: state.setLanguage,
-      backgroundImage: state.backgroundImage,
-      setBackgroundImage: state.setBackgroundImage,
-      backgroundOpacity: state.backgroundOpacity,
-      setBackgroundOpacity: state.setBackgroundOpacity,
+  } = useConfigStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      setTheme: s.setTheme,
+      accentColor: s.accentColor,
+      setAccentColor: s.setAccentColor,
+      customAccents: s.customAccents,
+      reorderCustomAccents: s.reorderCustomAccents,
+      language: s.language,
+      setLanguage: s.setLanguage,
+      backgroundImage: s.backgroundImage,
+      setBackgroundImage: s.setBackgroundImage,
+      backgroundOpacity: s.backgroundOpacity,
+      setBackgroundOpacity: s.setBackgroundOpacity,
     })),
   );
 

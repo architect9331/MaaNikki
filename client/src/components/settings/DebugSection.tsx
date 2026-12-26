@@ -15,7 +15,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
 import { maaService } from '@/services/maaService';
 import { resetCacheIndexState } from '@/services/cacheService';
 import { getCurrentLogFileName, loggers } from '@/utils/logger';
@@ -53,30 +54,30 @@ export function DebugSection() {
     dataPath,
     devMode,
     setDevMode,
-    saveDraw,
-    setSaveDraw,
     tcpCompatMode,
     setTcpCompatMode,
-    backendOS,
-    backendArch,
     logsInUse,
     logRetentionDays,
     setLogRetentionDays,
-  } = useAppStore(
-    useShallow((state) => ({
-      projectInterface: state.projectInterface,
-      dataPath: state.dataPath,
-      devMode: state.devMode,
-      setDevMode: state.setDevMode,
-      saveDraw: state.saveDraw,
-      setSaveDraw: state.setSaveDraw,
-      tcpCompatMode: state.tcpCompatMode,
-      setTcpCompatMode: state.setTcpCompatMode,
-      backendOS: state.backendOS,
-      backendArch: state.backendArch,
-      logsInUse: state.instances.some((instance) => instance.isRunning),
-      logRetentionDays: state.logRetentionDays,
-      setLogRetentionDays: state.setLogRetentionDays,
+  } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      dataPath: s.dataPath,
+      devMode: s.devMode,
+      setDevMode: s.setDevMode,
+      tcpCompatMode: s.tcpCompatMode,
+      setTcpCompatMode: s.setTcpCompatMode,
+      logsInUse: s.instances.some((instance) => instance.isRunning),
+      logRetentionDays: s.logRetentionDays,
+      setLogRetentionDays: s.setLogRetentionDays,
+    })),
+  );
+  const { saveDraw, setSaveDraw, backendOS, backendArch } = useRuntimeStore(
+    useShallow((s) => ({
+      saveDraw: s.saveDraw,
+      setSaveDraw: s.setSaveDraw,
+      backendOS: s.backendOS,
+      backendArch: s.backendArch,
     })),
   );
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);

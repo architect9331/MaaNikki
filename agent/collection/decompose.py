@@ -2,7 +2,7 @@
 import json
 import re
 
-from daily.runtime import parameters
+from client_config import node_action_params as parameters
 from daily.settings import ROOT
 from adventure_report import try_record_adventure_entry
 from task_control import ForegroundChanged, task_time as time

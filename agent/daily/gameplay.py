@@ -5,12 +5,19 @@ import re
 import json
 import cv2
 import numpy as np
-from task_control import task_time as time
+from task_control import active_session, task_time as time
 
-from .ui import catalog, expected_text, fields
-from .settings import ROOT
+from account_state import AccountState, parse_account_key
 from adventure_report import lookup_monster_drop, normalize_item_name, try_record_adventure_entry
 from client_config import config_dir
+from data_paths import data_path
+from navigation.models import NavigationError, maps
+from navigation.teleport import Teleporter
+from navigation.vision import Locator
+from .modal_handlers import step_dismiss_reward_input
+from .runtime_interactions import INTERACTION_ROI
+from .ui import catalog, expected_text, fields
+from .settings import ROOT
 
 
 class Gameplay:
@@ -519,8 +526,6 @@ class Gameplay:
     def _stats_account(self):
         """Resolve an already-bound account UID without leaving modal dialogs."""
         try:
-            from account_state import AccountState, parse_account_key
-            from task_control import active_session
             session = active_session()
             uid = (
                 getattr(self.rt, "_account_uid", None)
@@ -761,7 +766,6 @@ class Gameplay:
         # Applies to ordinary farming and daily supplementation too. Resource
         # acquisition never silently leaves an older full snapshot reusable.
         from collection.storage import InventoryStore
-        from data_paths import data_path
         catalog = json.loads(data_path("resource/data/blessing_catalog.json").read_text(encoding="utf-8"))
         InventoryStore(ROOT, catalog, self.rt).invalidate(reason, source="realm_bless")
 
@@ -1072,10 +1076,6 @@ class Gameplay:
     }
 
     def leave_home_for_jihua(self):
-        from navigation.models import NavigationError, maps
-        from navigation.teleport import Teleporter
-        from navigation.vision import Locator
-
         try:
             with self.rt.input_guard():
                 teleporter = Teleporter(
@@ -1208,7 +1208,6 @@ class Gameplay:
         return result
 
     def jihua_open_table(self):
-        from .runtime import INTERACTION_ROI
         # World interaction labels move with the object/camera. Use the same
         # search area as other world prompts, rather than the old sample crop.
         prompt = self.ui.feature(text=r"素\s*材\s*激\s*化\s*台", roi=INTERACTION_ROI)
@@ -1420,13 +1419,10 @@ class Gameplay:
             if reward or continuation:
                 if dismissed >= 15:
                     break
-                use_blank_click = dismissed >= 2 and dismissed % 2 == 1
+                attempt = dismissed
                 dismissed += 1
                 self.rt.log("乐园构想：已识别奖励继续提示，尝试关闭奖励页面。", detail=True)
-                if use_blank_click:
-                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.5)):
-                        return False
-                elif not self.rt.key("skip", .5):
+                if not step_dismiss_reward_input(self.rt, attempt, pause_seconds=0.5):
                     return False
             elif returned and dismissed:
                 return self.ui.wait_page(page_returned)
@@ -1477,12 +1473,9 @@ class Gameplay:
                             return False
                         submitted = True
             if reward:
-                use_blank_click = reward_dismissed >= 2 and reward_dismissed % 2 == 1
+                attempt = reward_dismissed
                 reward_dismissed += 1
-                if use_blank_click:
-                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.25)):
-                        return False
-                elif not self.rt.key("skip", .25):
+                if not step_dismiss_reward_input(self.rt, attempt, pause_seconds=0.25):
                     return False
             if not self.rt.pause(.1):
                 return False
@@ -1502,11 +1495,7 @@ class Gameplay:
                 settled = 0
                 if dismissed >= 15:
                     break
-                use_blank_click = dismissed >= 2 and dismissed % 2 == 1
-                if use_blank_click:
-                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.25)):
-                        return False
-                elif not self.rt.key("skip", .25):
+                if not step_dismiss_reward_input(self.rt, dismissed, pause_seconds=0.25):
                     return False
                 dismissed += 1
             elif returned:

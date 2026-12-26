@@ -5,7 +5,7 @@ import clsx from 'clsx';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
 import { ManualWelcomeDialog } from '@/components/WelcomeDialog';
 import { getInterfaceLangKey } from '@/i18n';
 import { isTauri, loggers } from '@/utils';
@@ -25,12 +25,12 @@ interface ResolvedContent {
 
 export function AboutSection() {
   const { t } = useTranslation();
-  const { projectInterface, interfaceTranslations, basePath, language } = useAppStore(
-    useShallow((state) => ({
-      projectInterface: state.projectInterface,
-      interfaceTranslations: state.interfaceTranslations,
-      basePath: state.basePath,
-      language: state.language,
+  const { projectInterface, interfaceTranslations, basePath, language } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      interfaceTranslations: s.interfaceTranslations,
+      basePath: s.basePath,
+      language: s.language,
     })),
   );
 
