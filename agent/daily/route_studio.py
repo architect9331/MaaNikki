@@ -44,6 +44,7 @@ if sys.platform == "darwin":
     # F1-F7 to outfit presets and F10 to co-op; use number-row keys the game leaves free.
     HOTKEYS = {0x39: "point", 0x30: "collect", 0xBD: "wait", 0xBB: "fishing", 0xDB: "fall"}
     HOTKEY_LABELS = ("9", "0", "-", "=", "[")
+    HOTKEY_HINT = "9 关键点 · 0 采集 · - 等待 · = 钓鱼 · [ 下落"
     # The game ignores these keys, so macOS plays its own alert at the press; play the
     # confirmation a moment later so it is not drowned out.
     MARK_SOUND = "Glass"
@@ -51,6 +52,7 @@ if sys.platform == "darwin":
 else:
     HOTKEYS = {0x75: "point", 0x76: "collect", 0x77: "wait", 0x78: "fishing", 0x79: "fall"}
     HOTKEY_LABELS = ("F6", "F7", "F8", "F9", "F10")
+    HOTKEY_HINT = "F6关键点 F7采集 F8等待 F9钓鱼 F10下落"
     MARK_SOUND = ""
     MARK_SOUND_DELAY = 0.0
 # Game actions replayed as key points, with how long each was held. Movement,
@@ -205,8 +207,8 @@ class RouteRecorder(Runtime):
                     hud_sink=hud,
                     allow_background=bool(session is not None and session._background_mode()),
                 )
-                # The route minimap overlay is a Win32 layered window; macOS records without it.
-                if getattr(inputs, "hwnd", 0) and sys.platform == "win32" else None
+                # On macOS it has no window of its own; it feeds the route line of the task HUD.
+                if getattr(inputs, "hwnd", 0) and sys.platform in ("win32", "darwin") else None
             )
             watched = {virtual_key(self.game_keys.get("jump")): "jump",
                        virtual_key(self.game_keys.get("interact")): "interact", **HOTKEYS}
@@ -507,7 +509,7 @@ class RouteRecorder(Runtime):
                 events.append(event)
             self.document["pose"] = {"x": position[0], "y": position[1], "heading": pose.heading}
             if overlay:
-                overlay.publish_recording(samples, events, pose)
+                overlay.publish_recording(samples, events, pose, keys=HOTKEY_HINT)
             self.status("recording", "")
             self.pause(max(0, SAMPLE_INTERVAL-(wall_time.monotonic()-started)))
 

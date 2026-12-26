@@ -186,7 +186,8 @@ class ForegroundSession:
         try:
             ctrl = self.controller
             info = getattr(ctrl, "info", None)
-            val = info.get("hwnd", 0) if isinstance(info, dict) else 0
+            # The macOS controller reports a CGWindowID instead of a window handle.
+            val = (info.get("hwnd") or info.get("window_id")) if isinstance(info, dict) else 0
             return int(val or 0)
         except Exception:
             return 0
@@ -198,25 +199,32 @@ class ForegroundSession:
     def ensure_hud(self, hwnd=None, *, refresh=False):
         if self._tasker_key is None or self.context is None:
             return None
-        if sys.platform != "win32":
-            return None  # the task HUD is a Win32 overlay window
+        if sys.platform not in ("win32", "darwin"):
+            return None
         previous = self._hud
-        if (not refresh and previous is not None and previous.alive()
+        if (not refresh and previous is not None and previous.in_use()
                 and (not hwnd or int(hwnd) == previous.game)):
             return previous
         game_hwnd = self._resolve_hwnd(hwnd)
         if game_hwnd <= 0:
             return previous
-        from game_hud import acquire_game_hud
+        from game_hud import acquire_game_hud, disable_macos_hud
         ctrl = self._controller
-        hud = acquire_game_hud(
-            self._tasker_key,
-            game_hwnd,
-            controller=ctrl,
-            context=self.context,
-            exclude_from_capture=self._exclude_from_capture_setting(ctrl),
-            mode_setting=self._hud_mode_setting(),
-        )
+        try:
+            hud = acquire_game_hud(
+                self._tasker_key,
+                game_hwnd,
+                controller=ctrl,
+                context=self.context,
+                exclude_from_capture=self._exclude_from_capture_setting(ctrl),
+                mode_setting=self._hud_mode_setting(),
+            )
+        except Exception as error:
+            if sys.platform != "darwin":
+                raise
+            # Every input check comes through here: a task must not stop for its status card.
+            disable_macos_hud(error)
+            hud = None
         self._hud = hud
         if hud is not None:
             if hud is not previous:

@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 
@@ -1742,14 +1743,14 @@ class RouteMinimapOverlay:
             else:
                 hud.clear_route()
 
-    def publish_recording(self, samples: list, events: list, pose, state_text: str = "正在录制"):
+    def publish_recording(self, samples: list, events: list, pose, state_text: str = "正在录制", *, keys: str = ""):
         if self.thread is None or pose is None or not getattr(pose, "position_reliable", False):
             self.hide()
             return
         tail = samples[-60:] if len(samples) > 60 else list(samples)
         point_tuples = tuple((round(float(pt[0]), 2), round(float(pt[1]), 2), 1.0, False, "") for pt in tail)
         title = f"{state_text} · {len(samples)} 采样 · {len(events)} 标记"
-        subtitle = "F6关键点 F7采集 F8等待 F9钓鱼 F10下落"
+        subtitle = keys
         with self.lock:
             self.snapshot = {
                 "center": self.spec.center,
@@ -1842,9 +1843,27 @@ class RouteMinimapOverlay:
         if should_clear:
             _TerrainSampler.clear_cache()
 
+    def _run_hud_only(self):
+        """macOS has no route window: only the task HUD shows the published route line."""
+        self.ready.set()
+        while not self.stop.wait(0.35):
+            cur_mtime = _mxu_mtime_ns()
+            if cur_mtime != self._cfg_mtime_ns:
+                self._cfg_mtime_ns = cur_mtime
+                if not self.task_override:
+                    self.mode = _read_live_overlay_mode(self.mode, prefer_global=True)
+            with self.lock:
+                fresh = self.snapshot is not None and time.monotonic() - self.updated_at < 3.5
+            hud = self.hud_sink
+            if hud is not None and (self.mode == "off" or not fresh):
+                hud.clear_route()
+
     def _thread_main(self):
         try:
-            self._run()
+            if sys.platform == "darwin":
+                self._run_hud_only()
+            else:
+                self._run()
         except Exception as error:
             write_message(f"小地图路线遮罩不可用（{type(error).__name__}）：{error}", None)
         finally:
