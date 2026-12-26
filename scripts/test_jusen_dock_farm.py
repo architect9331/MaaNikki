@@ -409,6 +409,17 @@ class FarmingTests(unittest.TestCase):
         self.rt._execute_combat_burst.assert_called_once()
         self.rt.ui.ability_page.assert_not_called()
 
+    def test_goddess_wakes_camera_only_on_mac(self):
+        for mac in (True, False):
+            with self.subTest(mac=mac), patch.object(farm, "MAC_FOLLOW_BY_SCREEN", mac), \
+                 patch.object(farm, "relative_camera") as camera:
+                self.rt._face_monsters = Mock()
+                inputs = Mock()
+                farm.JusenDockFarmRun._execute_combat_burst(
+                    self.rt, inputs, skill_binding=parse_key("E"), with_batch_tail=False,
+                    stats={"bling_capped": True, "generic_capped": False})
+                self.assertEqual(camera.call_args_list, [call(inputs.controller, 1, 0)] if mac else [])
+
     def test_save_selected_plan_once(self):
         with patch.object(farm, "Ability") as helper, patch.object(farm, "refresh_monsters"):
             self.assertTrue(self.rt.run({"suit": "dragonbone", "ability_plan": 2, "rounds": 2}))

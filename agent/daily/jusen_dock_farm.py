@@ -1103,6 +1103,10 @@ class JusenDockFarmRun(Runtime):
         self._toast_tracker.reset()
         last_poll_at = [0.0]
 
+        if MAC_FOLLOW_BY_SCREEN:
+            # The first camera move after a loading screen is dropped on macOS; spend it on one pixel.
+            # Do not also skip the page checks before the next calendar: leaving ~3 s sooner lost drops.
+            relative_camera(inputs.controller, 1, 0)
         inputs.wait(0.12, restore=False)
         self._face_monsters(inputs)
         if self.stopped:
