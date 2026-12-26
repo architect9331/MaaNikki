@@ -697,6 +697,8 @@ class FarmingTests(unittest.TestCase):
         rt.pause = Mock(side_effect=advance)
         rt.ui.network_notice_box = Mock(side_effect=lambda *, frame: [600, 440, 80, 30] if frame == "notice" else None)
         rt.ui.dismiss_network_notice = Mock(side_effect=dismiss)
+        rt.ui.dismiss_reward = Mock(side_effect=lambda: dismiss(box=None) if screen(now[0], dismissals) == "reward"
+                                    else None)
         rt.hit = Mock(side_effect=lambda node, image=None: (node, image) in {
             ("MaaNikki_MainDetected", "world"), ("MaaNikki_Jihua_PageReady", "page")})
         rt.click_template = Mock(return_value=True)
@@ -749,6 +751,31 @@ class FarmingTests(unittest.TestCase):
         self.rt._wait_dragon_burst_end(Mock(), {}, [0.0])
         self.assertEqual(len(closed), 1)
         self.rt._wait_and_poll_toasts.assert_called_once()
+
+    def test_late_reward_over_start_dialog_clicks_confirm_again(self):
+        # Seen live: drops delayed by the network popped up over the dialog and swallowed the click.
+        rt = Mock(stopped=False, _focus_generation=0)
+        closed = self._simulate(rt, lambda now, closed: (
+            "reward" if not closed else "dialog" if not rt.ui.click_box.called else db.INTRO))
+        with patch.object(db, "_visible", side_effect=lambda rt, frame, label: (
+                frame == label or frame == "dialog" and label in (db.CONFIRM, db.START))):
+            db._wait(rt, db.INTRO, seconds=45, previous=(db.CONFIRM, db.START))
+        self.assertEqual(len(closed), 1)
+        rt.ui.click_box.assert_called_once_with(db.CONFIRM[1], focus_generation=0)
+
+    def test_lost_click_is_repeated_only_while_button_remains(self):
+        for screen, clicks in (("dialog", db.LOST_CLICK_RETRIES), ("loading", 0)):
+            rt = Mock(stopped=False, _focus_generation=0)
+            self._simulate(rt, lambda now, closed: screen)
+            with self.subTest(screen=screen), patch.object(db, "_visible", side_effect=lambda rt, frame, label: (
+                    frame == "dialog" and label in (db.CONFIRM, db.START))):
+                with self.assertRaises(NavigationError):
+                    db._wait(rt, db.INTRO, seconds=45, previous=(db.CONFIRM, db.START))
+                self.assertEqual(rt.ui.click_box.call_count, clicks)
+
+    def test_farm_loading_does_not_look_for_rewards(self):
+        self._enter(lambda now, closed: "loading" if now < 6 else "world")
+        self.rt.ui.dismiss_reward.assert_not_called()
 
     def test_notice_on_contest_pages_is_closed(self):
         def visible(rt, frame, label):

@@ -28,6 +28,9 @@ SETTLE = ("确认结算", [588, 216, 104, 38])
 CONTEST_PAGE = ("奇迹之冠争锋赛", [73, 15, 161, 38])
 # The intro page sometimes ignores Esc for several seconds after it appears.
 INTRO_RETRIES = 5
+# A popup can swallow the click that opens the next page, so click the previous button again.
+LOST_CLICK_RETRY_SECONDS = 3.0
+LOST_CLICK_RETRIES = 2
 
 
 def _visible(rt, frame, label):
@@ -53,10 +56,15 @@ def _locate_label(rt, frame, label, *, fallback_roi=None):
     return None
 
 
-def _wait(rt, label, *, guard=None, seconds=12, fallback_roi=None):
-    """Return ``(focus_generation, matched_box)`` for the frame that verified both labels."""
+def _wait(rt, label, *, guard=None, seconds=12, fallback_roi=None, previous=None):
+    """Return ``(focus_generation, matched_box)`` for the frame that verified both labels.
+
+    ``previous`` is the ``(button, guard)`` that leads here. It is clicked again if it stays on screen.
+    """
     deadline = time.monotonic() + seconds
-    notice = NetworkNoticeWatch(rt)
+    retry_at = time.monotonic() + LOST_CLICK_RETRY_SECONDS
+    retries = 0
+    notice = NetworkNoticeWatch(rt, rewards=True)
     while not rt.stopped and time.monotonic() < deadline:
         rt.check_focus()
         generation = rt._focus_generation
@@ -71,14 +79,21 @@ def _wait(rt, label, *, guard=None, seconds=12, fallback_roi=None):
             if spent:
                 deadline += spent
                 continue
+            if previous and retries < LOST_CLICK_RETRIES and time.monotonic() >= retry_at and (
+                _visible(rt, frame, previous[0]) and _visible(rt, frame, previous[1])
+            ):
+                retries += 1
+                rt.log(f"页面未切换，重试点击「{previous[0][0]}」。", detail=True)
+                rt.ui.click_box(previous[0][1], focus_generation=generation)
+                retry_at = time.monotonic() + LOST_CLICK_RETRY_SECONDS
         rt.pause(0.22)
     name = f"{guard[0]} → {label[0]}" if guard else label[0]
     raise NavigationError(f"未能确认争锋赛界面「{name}」，停止刷怪。")
 
 
-def _click(rt, label, *, guard=None, target=None, fallback_roi=None):
+def _click(rt, label, *, guard=None, target=None, fallback_roi=None, previous=None):
     while not rt.stopped:
-        generation, box = _wait(rt, label, guard=guard, fallback_roi=fallback_roi)
+        generation, box = _wait(rt, label, guard=guard, fallback_roi=fallback_roi, previous=previous)
         try:
             click_target = target if target is not None else box
             if not rt.stopped and rt.ui.click_box(click_target, focus_generation=generation):
@@ -120,7 +135,7 @@ def _open_panel(rt, source, destination, target=None, *, fallback_roi=None):
         _click(rt, source, target=target, fallback_roi=fallback_roi)
         retry_after = time.monotonic() + 2
         deadline = time.monotonic() + 12
-        notice = NetworkNoticeWatch(rt)
+        notice = NetworkNoticeWatch(rt, rewards=True)
         while not rt.stopped and time.monotonic() < deadline:
             frame = rt.capture()
             if frame is not None:
@@ -148,7 +163,7 @@ def _open_contest(rt):
 
 def _open_pause_menu(rt):
     """Wait for the arena HUD between Esc presses. Never toggle a visible menu."""
-    _wait(rt, INTRO, seconds=45)
+    _wait(rt, INTRO, seconds=45, previous=(CONFIRM, START))
     if not rt.key("menu", 1.5):
         raise NavigationError("未能关闭争锋赛入场说明。")
 
@@ -156,7 +171,7 @@ def _open_pause_menu(rt):
     arena_frames = 0
     pause_attempts = 0
     intro_retries = 0
-    notice = NetworkNoticeWatch(rt)
+    notice = NetworkNoticeWatch(rt, rewards=True)
     while not rt.stopped and time.monotonic() < deadline:
         frame = rt.capture()
         if frame is None:
@@ -200,8 +215,8 @@ def refresh_monsters(rt):
         raise NavigationError("未能打开奇想日历。")
     _open_contest(rt)
     _click(rt, ENTER, guard=CONTEST_PAGE)
-    _click(rt, SOLO, guard=CONTEST_PAGE)
-    _click(rt, CONFIRM, guard=START)
+    _click(rt, SOLO, guard=CONTEST_PAGE, previous=(ENTER, CONTEST_PAGE))
+    _click(rt, CONFIRM, guard=START, previous=(SOLO, CONTEST_PAGE))
     _open_pause_menu(rt)
     _click(rt, ABANDON, guard=CONTINUE)
     _click(rt, CONFIRM, guard=SETTLE)

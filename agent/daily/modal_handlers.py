@@ -338,18 +338,26 @@ def find_missing_resource_modal(rows):
 class NetworkNoticeWatch:
     """Close the 「网络状况不佳」 notice from wait loops that poll their own frames."""
 
-    def __init__(self, rt, *, first_check=NETWORK_NOTICE_CHECK_INTERVAL):
+    def __init__(self, rt, *, first_check=NETWORK_NOTICE_CHECK_INTERVAL, rewards=False):
         self.rt = rt
+        self.rewards = rewards
         self.next_check = time.monotonic() + first_check
         self.last_clear = None
 
     def dismiss(self, frame):
-        """Return the seconds spent closing the notice, or 0 when it is not on this frame."""
+        """Return the seconds spent closing the notice, or 0 when it is not on this frame.
+
+        With ``rewards``, also close drops that arrive late and pop up over the current page.
+        """
         started = time.monotonic()
         if frame is None or started < self.next_check:
             return 0.0
         box = self.rt.ui.network_notice_box(frame=frame)
         if box is None:
+            if self.rewards and self.rt.ui.dismiss_reward() is True:
+                self.rt.log("已关闭迟到的「恭喜获得」，继续当前步骤。", detail=True)
+                self.next_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
+                return max(0.001, time.monotonic() - started)
             self.last_clear = started
             self.next_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
             return 0.0
