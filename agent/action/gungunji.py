@@ -6,6 +6,7 @@ from typing import Any
 
 from maa.custom_action import CustomAction
 
+from daily.modal_handlers import REWARD_BLANK_CLICK_TARGET, dismiss_gungunji_reveal_step
 from daily.runtime import Runtime, parameters
 from registration import agent_action
 from task_control import TaskStopped, task_time as time
@@ -161,16 +162,20 @@ class GungunjiAction(CustomAction):
                 rt.pause(0.45)
                 return True
             # Handle lingering reveal / settlement screen if user resumed mid-pull.
-            skip_all_box, _ = _find_text_box(rt, SKIP_ALL_ROI, _RE_SKIP_ALL, frame)
-            if skip_all_box:
-                center = _box_center(skip_all_box)
-                if center:
-                    rt.action("Click", target=[center[0], center[1]])
-                    rt.pause(0.45)
-                    continue
-            if _find_text_box(rt, CONTINUE_ROI, _RE_CONTINUE, frame)[0] or _find_text_box(rt, CONGRATS_ROI, _RE_CONGRATS, frame)[0]:
-                rt.action("Click", target=[SAFE_BLANK_CLICK[0], SAFE_BLANK_CLICK[1]])
-                rt.pause(0.45)
+            if dismiss_gungunji_reveal_step(
+                rt,
+                frame,
+                find_text_box=_find_text_box,
+                box_center=_box_center,
+                skip_all_roi=SKIP_ALL_ROI,
+                skip_all_re=_RE_SKIP_ALL,
+                continue_roi=CONTINUE_ROI,
+                continue_re=_RE_CONTINUE,
+                congrats_roi=CONGRATS_ROI,
+                congrats_re=_RE_CONGRATS,
+                blank_click=SAFE_BLANK_CLICK,
+                pause_seconds=0.45,
+            ):
                 continue
             box, _ = _find_text_box(rt, INTERACT_PROMPT_ROI, _RE_INTERACT, frame)
             if box:
@@ -218,31 +223,24 @@ class GungunjiAction(CustomAction):
             if stop_reason:
                 return stop_reason
 
-            # 1. 10-pull reveal skip-all button (top-right: >> 跳过全部); prefer over single-step continue.
-            skip_all_box, _ = _find_text_box(rt, SKIP_ALL_ROI, _RE_SKIP_ALL, frame)
-            if skip_all_box:
+            # 1-3. Skip-all, pull-animation skip, or new-item/congrats blank click via shared handler.
+            if dismiss_gungunji_reveal_step(
+                rt,
+                frame,
+                find_text_box=_find_text_box,
+                box_center=_box_center,
+                skip_all_roi=SKIP_ALL_ROI,
+                skip_all_re=_RE_SKIP_ALL,
+                skip_roi=SKIP_ROI,
+                skip_re=_RE_SKIP,
+                continue_roi=CONTINUE_ROI,
+                continue_re=_RE_CONTINUE,
+                congrats_roi=CONGRATS_ROI,
+                congrats_re=_RE_CONGRATS,
+                blank_click=SAFE_BLANK_CLICK,
+                pause_seconds=0.45,
+            ):
                 saw_transition = True
-                center = _box_center(skip_all_box)
-                if center:
-                    rt.action("Click", target=[center[0], center[1]])
-                    rt.pause(0.45)
-                    continue
-
-            # 2. Pull animation skip prompt (bottom-right: F 跳过; keyboard-only, clicking has no effect)
-            skip_box, _ = _find_text_box(rt, SKIP_ROI, _RE_SKIP, frame)
-            if skip_box:
-                saw_transition = True
-                rt.key("interact", 0)
-                rt.pause(0.45)
-                continue
-
-            # 3. New item reveal / 恭喜获得 settlement (bottom-right: F / 空白区域继续)
-            cont_box, _ = _find_text_box(rt, CONTINUE_ROI, _RE_CONTINUE, frame)
-            congrats_box, _ = _find_text_box(rt, CONGRATS_ROI, _RE_CONGRATS, frame)
-            if cont_box or congrats_box:
-                saw_transition = True
-                rt.action("Click", target=[SAFE_BLANK_CLICK[0], SAFE_BLANK_CLICK[1]])
-                rt.pause(0.45)
                 continue
 
             # 3. Returned to main Gungunji screen

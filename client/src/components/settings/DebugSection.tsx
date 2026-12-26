@@ -14,7 +14,9 @@ import {
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { maaService } from '@/services/maaService';
 import { resetCacheIndexState } from '@/services/cacheService';
 import { getCurrentLogFileName, loggers } from '@/utils/logger';
@@ -52,16 +54,32 @@ export function DebugSection() {
     dataPath,
     devMode,
     setDevMode,
-    saveDraw,
-    setSaveDraw,
     tcpCompatMode,
     setTcpCompatMode,
-    backendOS,
-    backendArch,
     instances,
     logRetentionDays,
     setLogRetentionDays,
-  } = useAppStore();
+  } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      dataPath: s.dataPath,
+      devMode: s.devMode,
+      setDevMode: s.setDevMode,
+      tcpCompatMode: s.tcpCompatMode,
+      setTcpCompatMode: s.setTcpCompatMode,
+      instances: s.instances,
+      logRetentionDays: s.logRetentionDays,
+      setLogRetentionDays: s.setLogRetentionDays,
+    })),
+  );
+  const { saveDraw, setSaveDraw, backendOS, backendArch } = useRuntimeStore(
+    useShallow((s) => ({
+      saveDraw: s.saveDraw,
+      setSaveDraw: s.setSaveDraw,
+      backendOS: s.backendOS,
+      backendArch: s.backendArch,
+    })),
+  );
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);

@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from task_control import ForegroundChanged, TaskStopped
-from daily.runtime import parameters
+from client_config import node_action_params as parameters
 from daily.settings import ROOT
 from tall_window import clamp_capture_park_point, is_capture_point_safe, safe_capture_y_range
 from .card_models import CardModels, badge_roi as classifier_roi

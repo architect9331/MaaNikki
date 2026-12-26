@@ -6,6 +6,8 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { maaService, type MaaCallbackDetails } from '@/services/maaService';
+import { useConfigStore } from '@/stores/configStore';
+import { useLogStore } from '@/stores/logStore';
 import { useAppStore, type LogType } from '@/stores/appStore';
 import type { LogKind } from '@/stores/types';
 import { EXPLORATION_INSTANCE_ID } from '@/types/exploration';
@@ -254,17 +256,17 @@ function isSkipOutcomeMessage(text: string): boolean {
 
 export function useMaaCallbackLogger() {
   const { t } = useTranslation();
-  const addLog = useAppStore((state) => state.addLog);
-  const setInstanceLiveStatus = useAppStore((state) => state.setInstanceLiveStatus);
+  const addLog = useLogStore((state) => state.addLog);
+  const setInstanceLiveStatus = useLogStore((state) => state.setInstanceLiveStatus);
   const unlistenRef = useRef<(() => void) | null>(null);
 
   // 监听实例运行态从 true -> false：清空顶部实时进度条，并为多任务队列补发本轮收官汇总
   useEffect(() => {
     const prevRunning = new Map<string, boolean>();
-    for (const inst of useAppStore.getState().instances) {
+    for (const inst of useConfigStore.getState().instances) {
       prevRunning.set(inst.id, Boolean(inst.isRunning));
     }
-    const unsub = useAppStore.subscribe((state, previous) => {
+    const unsub = useConfigStore.subscribe((state, previous) => {
       if (state.instances === previous.instances) return;
       const liveIds = new Set(state.instances.map((inst) => inst.id));
       for (const id of prevRunning.keys()) {
@@ -278,7 +280,7 @@ export function useMaaCallbackLogger() {
         const now = Boolean(inst.isRunning);
         prevRunning.set(inst.id, now);
         if (was && !now) {
-          state.setInstanceLiveStatus(inst.id, null);
+          useLogStore.getState().setInstanceLiveStatus(inst.id, null);
           const tracker = queueRunTrackers.get(inst.id);
           if (tracker && tracker.succeeded + tracker.failed >= 2) {
             const elapsed = formatElapsed(Date.now() - tracker.startedAt);
@@ -291,7 +293,7 @@ export function useMaaCallbackLogger() {
               );
             }
             if (tracker.failed > 0) parts.push(`失败 ${tracker.failed} 项`);
-            state.addLog(inst.id, {
+            useLogStore.getState().addLog(inst.id, {
               type: tracker.failed > 0 ? 'warning' : 'success',
               kind: 'summary',
               message: `本轮队列结束：${parts.join('，')} · 共耗时 ${elapsed}`,

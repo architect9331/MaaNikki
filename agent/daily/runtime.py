@@ -1,23 +1,61 @@
 from __future__ import annotations
 
-from file_io import write_json
-
+from contextlib import contextmanager, nullcontext
+import json
 import math
-from datetime import datetime
 import re
 import time as wall_time
 import weakref
-from task_control import active_session, task_time as time
+
 import cv2
-from contextlib import contextmanager, nullcontext
+
+from account_state import AccountState
+from client_config import logs_dir, node_action_params as parameters
+from diagnostics import FailureEvidence
+from file_io import write_json
+from game_keys import Binding, GameKeys
+from game_view import ALLOWED_FRAME_SIZES, is_clipped_game_frame, require_game_frame
+from message_log import write_message
+import navigation.controller as _nav_controller
+from navigation.models import NavigationError, load_route
+from performance import count, measure
+from tall_window import (
+    BASE_CAPTURE_HEIGHT,
+    BASE_CAPTURE_WIDTH,
+    TALL_CAPTURE_HEIGHT,
+    TALL_CAPTURE_WIDTH,
+    clamp_capture_park_point,
+    ensure_16_9_window,
+    is_auto_adjust_resolution_enabled,
+    is_capture_point_safe,
+)
+from task_control import ForegroundChanged, active_session, task_time as time
 
 from .planner import Card
+from .runtime_energy import run_energy_supplement
+from .runtime_interactions import (
+    CHAT_FRIENDS_BUTTON_ROI,
+    CHAT_LIST_ROI,
+    GRAMOPHONE_ALBUM_SLOTS,
+    GRAMOPHONE_CENTER_TRACK_ROI,
+    GRAMOPHONE_MAIN_ACTION_ROI,
+    GRAMOPHONE_MODAL_ACTION_ROI,
+    GRAMOPHONE_MODAL_ALBUM_BADGE_ROI,
+    GRAMOPHONE_MODAL_TITLE_ROI,
+    GRAMOPHONE_SWITCH_BTN_ROI,
+    GRAMOPHONE_TITLE_ROI,
+    GRAMOPHONE_TRACK_CANDIDATE_YS,
+    GRAMOPHONE_TRACK_CLICK_X,
+    INTERACTION_ROI,
+    PROMPTS,
+    RuntimeInteractionsMixin,
+)
+from .runtime_navigation import (
+    execute_navigate as _execute_navigate,
+    flush_route_telemetry as _flush_route_telemetry,
+    is_usable_route as _is_usable_route,
+)
 from .settings import ROOT, foreground_inputs
-from client_config import logs_dir, node_action_params as parameters
-from game_keys import GameKeys
-from performance import count, measure
-from message_log import write_message
-from game_view import ALLOWED_FRAME_SIZES, is_clipped_game_frame, require_game_frame
 
 
 RESOURCE = ROOT / "resource"
@@ -77,7 +115,6 @@ class Runtime:
             return session.adapter
         if self.background_mode():
             if self._bg_adapter is None:
-                from navigation.controller import BackgroundInput
                 self._bg_adapter = BackgroundInput(
                     self.controller, lambda: self.stopped, bindings=self.game_keys
                 )
@@ -249,7 +286,6 @@ class Runtime:
         if session:
             return session.evidence
         if self._evidence is None:
-            from diagnostics import FailureEvidence
             self._evidence = FailureEvidence()
         return self._evidence
 
@@ -285,7 +321,6 @@ class Runtime:
                 hwnd = None
         cap_size = self._capture_size
         if cap_size is None:
-            from tall_window import BASE_CAPTURE_HEIGHT, BASE_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT, TALL_CAPTURE_WIDTH
             if (TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT) in ALLOWED_FRAME_SIZES:
                 cap_size = (TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT)
             else:
@@ -293,13 +328,6 @@ class Runtime:
         return hwnd, cap_size
 
     def _validate_pointer_targets(self, action, fields, inputs=None, *, require_work_area=None):
-        from tall_window import (
-            BASE_CAPTURE_HEIGHT,
-            BASE_CAPTURE_WIDTH,
-            ensure_16_9_window,
-            is_auto_adjust_resolution_enabled,
-            is_capture_point_safe,
-        )
         hwnd, cap_size = self._pointer_guard_context(inputs)
         if action in {"Click", "TouchMove", "Scroll"}:
             candidates = [("target", fields.get("target"))]
@@ -383,7 +411,6 @@ class Runtime:
         if not self.ensure_frame():
             return False
         if focus_generation is not None and self._focus_generation != focus_generation:
-            from task_control import ForegroundChanged
             raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
         self.invalidate_frame()
         self.evidence.observe("input", action=action, fields={
@@ -402,7 +429,6 @@ class Runtime:
                 return False
         if action in {"KeyDown", "KeyUp"}:
             if inputs is not None:
-                from game_keys import Binding
                 if action == "KeyDown":
                     inputs._down(Binding("key", fields["key"]))
                 else:
@@ -429,7 +455,6 @@ class Runtime:
         if focus_generation is not None:
             self.check_focus()
             if self._focus_generation != focus_generation:
-                from task_control import ForegroundChanged
                 raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
         inputs = self._active_inputs()
         if inputs is not None:
@@ -482,7 +507,6 @@ class Runtime:
         with (self.foreground_task("执行鼠标按键动作") if is_mouse else nullcontext()):
             if active_session() is not None or self.background_mode() or binding and (is_mouse or foreground_inputs()):
                 if binding is None:
-                    from game_keys import Binding
                     binding = Binding("key", key)
                 with self.input_guard() as inputs:
                     if key in {"forward", "left", "backward", "right"}:
@@ -517,7 +541,6 @@ class Runtime:
             self._check_inputs(inputs, session)
         hwnd, cap_size = self._pointer_guard_context(inputs)
         if self._use_window_input(inputs) and hasattr(inputs, "run_with_window_point"):
-            from tall_window import clamp_capture_park_point
             park = clamp_capture_park_point(hwnd, park_point, capture_size=cap_size)
 
             def _capture_once():
@@ -641,7 +664,6 @@ class Runtime:
                 count("capture.failed")
                 return None
             if (image.shape[1], image.shape[0]) not in ALLOWED_FRAME_SIZES or is_clipped_game_frame(image):
-                from tall_window import ensure_16_9_window
                 adjusted = ensure_16_9_window(
                     self.controller, context=self.context, notify=self.log, write_log=False
                 )
@@ -717,7 +739,6 @@ class Runtime:
         return " ".join(getattr(item, "text", "") for item in results)
 
     def click_text(self, words, roi=None):
-        from task_control import ForegroundChanged
         fields = {"expected": words, "roi": roi or [0, 0, 1280, 720]}
         misses = 0
         while not self.stopped and misses < 2:
@@ -762,7 +783,6 @@ class Runtime:
             wait_seconds = delay / 1000 if type(delay) in (int, float) else .5
         if not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 60:
             raise ValueError("按钮等待时间无效。")
-        from task_control import ForegroundChanged
         misses = 0
         while not self.stopped and misses < attempts:
             self.check_focus()
@@ -803,7 +823,6 @@ class Runtime:
 
     def account_uid(self):
         """Confirm identity from the game, never from the desktop selection/login."""
-        from account_state import AccountState
         session = active_session()
         if self._account_mismatch or getattr(session, "account_mismatch", False):
             raise ValueError("游戏 UID 已变化，请重新运行任务")
@@ -853,8 +872,16 @@ class Runtime:
             session.account_pause_generation = session.pause_generation
         return observed
 
+    def _node_recognition_fields(self, node):
+        data = self.context.get_node_data(node) or {}
+        recognition = data.get("recognition", {})
+        value = recognition.get("param", {}) if isinstance(recognition, dict) else data
+        custom = value.get("custom_recognition_param")
+        if isinstance(custom, str):
+            custom = json.loads(custom or "{}")
+        return {**value, **custom} if isinstance(custom, dict) else value
+
     def read_account_uid(self, image):
-        from tall_window import TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT
         if (
             image is None
             or image.shape[:2] not in ((720, 1280), (TALL_CAPTURE_HEIGHT, TALL_CAPTURE_WIDTH))
@@ -862,12 +889,11 @@ class Runtime:
         ):
             return None
         generation = self.observation_generation()
-        from .ui import fields
         node = "MaaNikki_Asset_AccountUid"
         # This fixed footer crop contains only the UID digits, excluding the
         # Latin label on its left and status/artwork on its right. Diagnostic
         # masking intentionally covers a wider area than recognition.
-        x, y, w, h = fields(self.context, node)["roi"]
+        x, y, w, h = self._node_recognition_fields(node)["roi"]
         y += image.shape[0] - 720
         crop = image[y:y+h, x:x+w]
         if crop.size == 0:
@@ -918,8 +944,6 @@ class Runtime:
         # owner, without requesting new game captures after cancellation.
         if self.stopped and generation == self._focus_generation:
             return
-        from game_view import ALLOWED_FRAME_SIZES
-        from tall_window import TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT
         tall_allowed = (TALL_CAPTURE_WIDTH, TALL_CAPTURE_HEIGHT) in ALLOWED_FRAME_SIZES
         if tall_allowed and generation == self._focus_generation:
             return
@@ -1011,15 +1035,13 @@ class Runtime:
     @contextmanager
     def input_guard(self):
         """Guard all nested page operations as well as movement; never refocus on loss."""
-        from navigation.controller import BackgroundInput, ForegroundInput
         if not self.ensure_frame():
-            from navigation.models import NavigationError
             raise NavigationError("未获取到游戏画面，未执行输入。")
         previous = self.navigation_inputs
         inputs = previous or (
-            BackgroundInput(self.controller, lambda: self.stopped, bindings=self.game_keys)
+            _nav_controller.BackgroundInput(self.controller, lambda: self.stopped, bindings=self.game_keys)
             if self.background_mode()
-            else ForegroundInput(self.controller, lambda: self.stopped, bindings=self.game_keys)
+            else _nav_controller.ForegroundInput(self.controller, lambda: self.stopped, bindings=self.game_keys)
         )
         self.navigation_inputs = inputs
         try:
@@ -1073,314 +1095,39 @@ class Runtime:
         return parameters(self.context, node).get("value", True)
 
     def routes(self, name):
-        from navigation.models import load_route
         route = load_route(RESOURCE, name)
         return route.document if route else None
 
     def navigate(self, name, mode=None, card=None, progress=None, *, meteor_travel=False,
                  crystal_map_open=False, defer_telemetry=False):
-        bg = self.background_mode()
-        if not bg and not foreground_inputs():
-            self.log("路线导航需要前台鼠标和键盘输入，请将两者设置为 Seize。")
-            return False
-        route = self.routes(name)
-        if route is None:
-            self.log(f"路线无法读取：{name}。")
-            return False
-        from navigation.controller import BackgroundInput, ForegroundInput
-        from navigation.session import create_navigator
-        from navigation.models import NavigationError, NavigationMapMismatchError, NavigationStuckError, maps, parse_route
-        from navigation.telemetry import record_route_telemetry, summarize_route_telemetry
-        from navigation.vision import Locator
-        from navigation.teleport import Teleporter
-        inputs = actions = locator = teleporter = model = navigator = None
-        nav_succeeded = False
-        stage = "map_loading"
-        events = [{"type": "initializing", "stage": stage}]
-        previous_inputs = self.navigation_inputs
-        try:
-            model = parse_route(route, name)
-            if meteor_travel and route["schema_version"] != 3:
-                raise NavigationError("流星移动路线必须使用已验证的坐标路线格式。")
-            locator = Locator(maps(RESOURCE)[model.map_id])
-            stage = "window_binding"
-            inputs = (
-                BackgroundInput(self.controller, lambda: self.stopped,
-                                lambda: self.hit("MaaNikki_MainDetected"), bindings=self.game_keys)
-                if bg else
-                ForegroundInput(self.controller, lambda: self.stopped,
-                                lambda: self.hit("MaaNikki_MainDetected"), bindings=self.game_keys)
-            )
-            stage = "focus_game"
-            if bg or previous_inputs:
-                # Never steal foreground in background mode; parent guard stops cleanly on loss.
-                if previous_inputs:
-                    previous_inputs.check()
-                inputs.check()
-            else:
-                from .startup import focus_game
-                focus_game(self, inputs)
-            self.navigation_inputs = inputs
-            events.append({"type": "window_ready", "hwnd": inputs.hwnd, "foreground": inputs.foreground()})
-            teleporter = Teleporter(self, locator, events.append, inputs)
-            if route["schema_version"] == 3:
-                from navigation.daily_route import RouteActions, preflight
-                if mode is None or card is None:
-                    raise NavigationError("此路线需要从相应日常任务执行。")
-                stage = "action_validation"
-                preflight(RESOURCE, model, card.rule.executor)
-                if meteor_travel:
-                    if (mode != "xinghai" or card.rule.executor != "meteor" or model.map_id != "starsea"
-                            or any(point.action for point in model.points) or not route.get("teleport")):
-                        raise NavigationError("流星移动路线配置无效。")
-                else:
-                    actions = RouteActions(self, RESOURCE, model, mode, card, inputs, events.append)
-                    if progress is not None:
-                        actions.count = progress
-                if card.rule.executor == "bubble" and not self.setting(mode).get("bubble_equipped", False):
-                    raise NavigationError("请先装备泡泡漂浮套装，并在星海任务设置中确认。")
-                stage = "teleport"
-                if actions:
-                    actions.teleporter = teleporter
-                if actions and card.rule.executor in {"home", "fishing"}:
-                    stage = "ability_selection"
-                    if not actions.fishing.configure():
-                        raise NavigationError(f"{actions.fishing.label}能力配置未完成，本项尚未开始。")
-                    stage = "teleport"
-                if actions and card.rule.executor in {"plant", "insect"}:
-                    from navigation.gingerbread_companion import is_gingerbread_active
-                    if is_gingerbread_active(self):
-                        actions.enable_gingerbread_proximity(reset_baseline=True)
-                if meteor_travel:
-                    # Keep the map opened by Go Now; transport handles an arbitrary viewport.
-                    teleporter.transport(route["teleport"])
-                elif crystal_map_open and actions.executor == "crystal" and model.map_id == "starsea":
-                    # Crystal selection leaves a usable map open. Skip the
-                    # main-page nearby check and continue selecting its start.
-                    teleporter.transport(route["teleport"], reuse_map=True)
-                else:
-                    teleporter.prepare(model)
-                if actions and card.rule.executor in {"plant", "insect"} and not actions.gingerbread_proximity:
-                    from navigation.gingerbread_companion import is_gingerbread_active
-                    if is_gingerbread_active(self):
-                        actions.enable_gingerbread_proximity(reset_baseline=False)
-                if actions and actions.gingerbread_proximity and card.rule.executor in {"plant", "insect"}:
-                    self.log(
-                        "已开启小姜饼人随行，采集与捕虫改为靠近附近自动完成，无需切换能力或精确操作。"
-                    )
-                stage = "ability_selection"
-                if (card.rule.executor == "insect"
-                        and not (actions and actions.gingerbread_proximity)
-                        and not actions.select_insect()):
-                    raise NavigationError("捕虫能力配置未完成，本项尚未开始。")
-            crystal_retries = (3 if actions and actions.executor == "crystal"
-                               and model.map_id == "starsea" and route.get("teleport") else 0)
-            map_mismatch_retries = 2 if route.get("teleport") else 0
-            crystal_attempts = 0
-            mismatch_attempts = 0
-            logged_start = False
-
-            def set_teleport_stage():
-                nonlocal stage
-                stage = "teleport"
-
-            while True:
-                # Each attempt gets fresh calibration, stuck/recovery state and
-                # its own route time budget.
-                try:
-                    with create_navigator(self, teleporter, actions=actions, event=events.append) as navigator:
-                        if crystal_retries:
-                            events.append({"type": "crystal_route_attempt", "attempt": crystal_attempts+1,
-                                           "max_attempts": crystal_retries+1})
-                        if not logged_start:
-                            logged_start = True
-                            self.log(
-                                "正在后台沿路线自动寻路（WASD 控向）；最小化窗口后暂停，恢复后自动继续。"
-                                if bg else (
-                                    "正在沿路线前往任务位置（WASD 全向寻路）；切出游戏会暂停，切回后自动继续。"
-                                    if navigator.wasd_mode
-                                    else "正在沿路线前往任务位置（鼠标转视角寻路）；切出游戏会暂停，切回后自动继续。"
-                                ),
-                                detail=True,
-                            )
-                        stage = "route_execution"
-                        navigator.follow(model)
-                    break
-                except NavigationMapMismatchError as error:
-                    if self.stopped or not map_mismatch_retries:
-                        raise
-                    mismatch_attempts += 1
-                    teleporter.retry_after_map_mismatch(
-                        route["teleport"],
-                        error,
-                        retry=mismatch_attempts,
-                        max_retries=map_mismatch_retries,
-                        on_transport=set_teleport_stage,
-                    )
-                except NavigationStuckError as error:
-                    if self.stopped or not crystal_retries:
-                        raise
-                    if crystal_attempts >= crystal_retries:
-                        raise NavigationStuckError(
-                            f"星光结晶路线已重试 {crystal_retries} 次，仍卡住，本轮停止。") from error
-                    crystal_attempts += 1
-                    events.append({"type": "crystal_route_retry", "retry": crystal_attempts,
-                                   "max_retries": crystal_retries, "reason": str(error),
-                                   "pose": locator.previous.dict() if locator.previous else None})
-                    self.log(f"星光结晶路线卡住，返回起点重试（{crystal_attempts}/{crystal_retries}）。")
-                    # Bypass prepare's nearby shortcut: a lower island can have
-                    # the same minimap position as the intended route start.
-                    inputs.release()
-                    inputs.check()
-                    stage = "teleport"
-                    teleporter.transport(route["teleport"])
-            result = actions.complete() if actions else True
-            nav_succeeded = bool(result)
-            if actions and not result:
-                self.log(f"路线动作结束，获得 {actions.count}，目标 {actions.quota}。")
-            self.navigation_count = actions.count if actions else 0
-            events.append({"type": "execution_result", "success": result,
-                           **({"count": self.navigation_count}
-                              if actions is None or actions.executor != "crystal" else {})})
-            if actions and not result and not self.stopped and model is not None:
-                active_route = getattr(navigator, "active_route", None) or model
-                summary = summarize_route_telemetry(
-                    active_route, events, executor=actions.executor,
-                    mode=mode or "daily", success=False, stage=stage)
-                self.diagnostic("navigation_action_incomplete",
-                                f"路线动作未达标（获得 {actions.count}，目标 {actions.quota}）",
-                                details={"route": name, "stage": stage, "route_telemetry": summary,
-                                         "events": events[-8:]})
-            return result
-        except (NavigationError, KeyError, OSError, TypeError, ValueError, RuntimeError, cv2.error) as error:
-            if actions:
-                self.navigation_count = actions.count
-            events.append({"type": "stopped", "stage": stage, "error_type": type(error).__name__, "reason": str(error)})
-            if not self.stopped:
-                active_route = getattr(navigator, "active_route", None) or model
-                summary = (summarize_route_telemetry(
-                    active_route, events,
-                    executor=actions.executor if actions else ("meteor" if meteor_travel else "navigation"),
-                    mode=mode or "daily", success=False, stage=stage)
-                    if active_route is not None else None)
-                self.diagnostic("navigation_"+stage, str(error),
-                                details={"route": name, "stage": stage,
-                                         **({"route_telemetry": summary} if summary else {}),
-                                         "events": events[-8:]})
-            # Save the actual recognition frame, before map closure or task
-            # cleanup can replace it. Crops exclude account information.
-            selection_view = (stage == 'teleport' and teleporter is not None
-                              and teleporter.last_selection_frame is not None)
-            map_view = (
-                (stage == 'teleport' or isinstance(error, NavigationMapMismatchError))
-                and teleporter is not None and teleporter.last_frame is not None
-            )
-            frame = (
-                teleporter.last_selection_frame if selection_view
-                else teleporter.last_frame if map_view
-                else (locator.last_frame if locator else None)
-            )
-            if frame is not None and frame.shape[:2] == (720, 1280):
-                try:
-                    folder = logs_dir(ROOT) / 'navigation'
-                    folder.mkdir(parents=True, exist_ok=True)
-                    roi = ([830, 105, 440, 600] if selection_view else
-                           [240, 180, 590, 365] if map_view else [54, 14, 134, 134])
-                    filename = datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'-'+(
-                        'map-details' if selection_view else 'bigmap' if map_view else 'minimap')+'.png'
-                    from diagnostics import save_image
-                    if save_image(folder / filename, frame, roi=roi):
-                        events.append({'type': 'failure_frame', 'file': filename, 'roi': roi,
-                                       'heading_diagnostics': dict(locator.heading_diagnostics) if locator else {}})
-                    if stage == 'route_execution':
-                        # Keep terrain and bottom prompts with the shared UID mask.
-                        scene_file = filename.replace('-minimap.png', '-scene.png')
-                        if save_image(folder / scene_file, frame):
-                            events.append({'type': 'failure_scene', 'file': scene_file,
-                                           'roi': [0, 0, 1280, 720]})
-                except (OSError, ValueError, cv2.error):
-                    self.log('导航失败时的地图裁图未能保存。')
-            if isinstance(error, NavigationError):
-                self.log(f"导航停止：{error}")
-            else:
-                self.log("导航未能完成，本项已停止；具体原因已记录在导航日志中。")
-            return False
-        finally:
-            self.navigation_inputs = previous_inputs
-            if inputs:
-                try:
-                    inputs.release()
-                except (OSError, RuntimeError, ValueError) as error:
-                    events.append({"type": "release_failed", "error_type": type(error).__name__, "reason": str(error)})
-                    self.log("无法确认导航按键已全部释放，本轮停止，请检查游戏状态。")
-                    self.navigation_halted = True
-            active_route = getattr(navigator, "active_route", None) or model
-            self._pending_route_telemetry = {
-                "name": name,
-                "active_route": active_route,
-                "events": events,
-                "executor": actions.executor if actions else ("meteor" if meteor_travel else "navigation"),
-                "mode": mode or "daily",
-                "success": nav_succeeded,
-                "stage": stage,
-            }
-            if not defer_telemetry:
-                self.flush_route_telemetry()
+        return _execute_navigate(
+            self,
+            name,
+            mode=mode,
+            card=card,
+            progress=progress,
+            meteor_travel=meteor_travel,
+            crystal_map_open=crystal_map_open,
+            defer_telemetry=defer_telemetry,
+            root=ROOT,
+            resource=RESOURCE,
+            foreground_inputs_fn=foreground_inputs,
+        )
 
     def flush_route_telemetry(self, *, crystal=None):
-        pending = getattr(self, "_pending_route_telemetry", None)
-        if not pending:
-            return None
-        self._pending_route_telemetry = None
-        from navigation.telemetry import record_route_telemetry
-        active_route = pending["active_route"]
-        telemetry = None
-        if active_route is not None:
-            telemetry = record_route_telemetry(
-                ROOT,
-                active_route,
-                pending["events"],
-                executor=pending["executor"],
-                mode=pending["mode"],
-                success=pending["success"],
-                stage=pending["stage"],
-                crystal=crystal,
-            )
-        folder = logs_dir(ROOT) / "navigation"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            write_json(
-                folder / (datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json"),
-                {"route": pending["name"], **({"telemetry": telemetry} if telemetry else {}), "events": pending["events"]},
-            )
-        except (OSError, ValueError):
-            self.log("导航日志保存失败，请检查日志目录权限和磁盘空间。")
-        return telemetry
+        return _flush_route_telemetry(self, crystal=crystal, root=ROOT)
 
 
-# Chat panel, 1280x720: the friend list column and its bottom 「跳转至好友」 button.
-CHAT_LIST_ROI = [90, 40, 265, 580]
-CHAT_FRIENDS_BUTTON_ROI = [120, 650, 220, 50]
-PROMPTS = {"music": "编辑歌单|更改音乐", "bottle": "漂流瓶|查看", "delivery": "投递",
-           "animal": "变身", "chat": "坐下", "bell": "召唤摇铃|摇动星之铃|摇铃"}
-INTERACTION_ROI = [265, 97, 897, 534]
-# v3.0 Sea of Stars gramophone (留声机 / 唱片详情) 1280x720 ROIs calibrated on live captures.
-GRAMOPHONE_TITLE_ROI = [50, 8, 130, 48]
-GRAMOPHONE_CENTER_TRACK_ROI = [165, 326, 385, 48]
-GRAMOPHONE_TRACK_CANDIDATE_YS = (444, 254, 539, 159)
-GRAMOPHONE_TRACK_CLICK_X = 350
-GRAMOPHONE_MAIN_ACTION_ROI = [25, 598, 200, 56]
-GRAMOPHONE_SWITCH_BTN_ROI = [545, 598, 165, 56]
-GRAMOPHONE_MODAL_TITLE_ROI = [540, 96, 200, 62]
-GRAMOPHONE_MODAL_ACTION_ROI = [385, 526, 240, 62]
-GRAMOPHONE_MODAL_ALBUM_BADGE_ROI = [255, 422, 785, 42]
-GRAMOPHONE_ALBUM_SLOTS = (
-    (327, 474), (455, 474), (583, 474),
-    (711, 474), (839, 474), (967, 474),
-)
+class Executors(RuntimeInteractionsMixin, Runtime):
+    @staticmethod
+    def _meteor_module():
+        from . import meteor
+        return meteor
 
+    def _starsea(self):
+        from .starsea import Starsea
+        return Starsea(self, RESOURCE)
 
-class Executors(Runtime):
     def available(self, mode: str, card: Card) -> bool:
         rule = card.rule
         if not rule or not rule.executor or not self.task_selected(mode, rule.key):
@@ -1397,9 +1144,8 @@ class Executors(Runtime):
         if rule.executor == "crystal":
             return any(self.usable_route(self.routes(f"xinghai_crystal_{index}"), "crystal") for index in range(1, 9))
         if rule.executor == "meteor":
-            from .meteor import meteor_routes
             try:
-                return mode == "xinghai" and bool(meteor_routes(RESOURCE))
+                return mode == "xinghai" and bool(self._meteor_module().meteor_routes(RESOURCE))
             except (ValueError, KeyError, TypeError, OSError):
                 return False
         if rule.route:
@@ -1423,17 +1169,7 @@ class Executors(Runtime):
 
     @staticmethod
     def usable_route(value, executor):
-        if not value:
-            return False
-        if value.get("schema_version") != 3:
-            return False
-        from navigation.daily_route import preflight
-        from navigation.models import NavigationError, parse_route
-        try:
-            preflight(RESOURCE, parse_route(value), executor)
-            return True
-        except (NavigationError, KeyError, TypeError):
-            return False
+        return _is_usable_route(value, executor, resource=RESOURCE)
 
     def execute(self, mode: str, card: Card):
         rule = card.rule
@@ -1446,11 +1182,9 @@ class Executors(Runtime):
         if rule.executor == "bell":
             return self.ring_bell()
         if rule.executor == "meteor":
-            from .meteor import Meteor
-            return Meteor(self, RESOURCE).run(mode, card)
+            return self._meteor_module().Meteor(self, RESOURCE).run(mode, card)
         if rule.executor == "bottle":
-            from .starsea import Starsea
-            return Starsea(self, RESOURCE).bottles(mode, card)
+            return self._starsea().bottles(mode, card)
         if rule.route and (route := self.routes(rule.route)):
             if route.get("schema_version") == 3:
                 return self.navigate(rule.route, mode, card)
@@ -1495,1084 +1229,24 @@ class Executors(Runtime):
         return self.main() and result
 
     def hub(self):
-        from .starsea import Starsea
-        return Starsea(self, RESOURCE).hub()
+        return self._starsea().hub()
 
     def crystals(self, mode, card):
-        from .starsea import Starsea
-        return Starsea(self, RESOURCE).crystals(mode, card)
+        return self._starsea().crystals(mode, card)
 
     def ring_bell(self):
-        from .starsea import Starsea
-        return Starsea(self, RESOURCE).ring()
+        return self._starsea().ring()
 
-    def _wait_world_prompt(self, prompt):
-        if self.ui.wait_text(prompt, INTERACTION_ROI, attempts=3):
-            return True
-        adjustments = (
-            (("forward", .18),),
-            (("backward", .30), ("forward", .08)),
-            (("right", .28), ("left", .08)),
-            (("left", .52), ("right", .08)),
-        )
-        for steps in adjustments:
-            if self.stopped or not self.ui.page_matches("MaaNikki_MainDetected"):
-                return False
-            for key_name, seconds in steps:
-                if not self.hold(key_name, seconds) or not self.pause(.12):
-                    return False
-            if not self.pause(.15):
-                return False
-            if self.ui.wait_text(prompt, INTERACTION_ROI, attempts=2):
-                return True
-        return False
-
-    def interaction(self, kind):
-        if not self._wait_world_prompt(PROMPTS[kind]):
-            return False
-        if kind == "music":
-            return self.music_change()
-        scope = (
-            self.foreground_task("鼠标绑定交互操作")
-            if self.game_keys.get("interact").kind == "mouse" else nullcontext()
-        )
-        with scope:
-            if kind == "delivery":
-                return self.delivery_page() and self.delivery_confirm()
-        return False
-
-    def music_page(self):
-        source = self.ui.feature(text=PROMPTS["music"], roi=INTERACTION_ROI)
-        destination = self.ui.feature(text="^留声机$", roi=GRAMOPHONE_TITLE_ROI)
-        scope = (
-            self.foreground_task("鼠标绑定交互操作")
-            if self.game_keys.get("interact").kind == "mouse" else nullcontext()
-        )
-        with scope:
-            return self.ui.enter_page(
-                lambda: self.key("interact", 0), destination, source=source,
-                recover=lambda: self.main() and self.ui.wait_page(source),
-            )
-
-    def _gramophone_center_track(self, image=None):
-        return re.sub(r"\s+", "", self.ui.text(GRAMOPHONE_CENTER_TRACK_ROI, image=image))
-
-    def _gramophone_unlocked_track_ys(self, frame=None):
-        """Return candidate adjacent track row Y centers that contain an unlocked track title."""
-        image = self.capture() if frame is None else frame
-        if image is None:
-            return []
-        unlocked = []
-        for cy in GRAMOPHONE_TRACK_CANDIDATE_YS:
-            x0 = 196 if cy in (539, 159) else 165
-            roi = [x0, cy - 23, 550 - x0, 48]
-            result = self.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": r".+"}, image=image)
-            if not result or not result.hit or not result.best_result:
-                continue
-            bx, by, bw, bh = result.best_result.box
-            patch = image[by:by + bh, bx:bx + bw]
-            # Unlocked track titles render bright white (~249..251), whereas locked rows render dim gray (~190).
-            if patch.size and int(patch.max()) >= 215:
-                unlocked.append(cy)
-        return unlocked
-
-    def _gramophone_set_playing(self, action_roi):
-        return bool(
-            self.ui.find(roi=action_roi, text="设为当前播放", exact=True, scroll=False)
-            and self.ui.wait_text(r"^取消当前播放$", action_roi, attempts=6)
-        )
-
-    def _gramophone_toggle_replay(self, action_roi):
-        return bool(
-            self.text(action_roi, r"^取消当前播放$")
-            and self.ui.find(roi=action_roi, text="取消当前播放", exact=True, scroll=False)
-            and self.ui.wait_text(r"^设为当前播放$", action_roi, attempts=6)
-            and self._gramophone_set_playing(action_roi)
-        )
-
-    def music_change(self):
-        # Legacy direct-switch prompt (pre-3.0) has no gramophone panel.
-        prompt_text = self.ui.text(INTERACTION_ROI)
-        if "更改音乐" in prompt_text and "编辑歌单" not in prompt_text:
-            scope = (
-                self.foreground_task("鼠标绑定交互操作")
-                if self.game_keys.get("interact").kind == "mouse" else nullcontext()
-            )
-            with scope:
-                return self.key("interact", 1)
-        if not self.music_page():
-            return False
-        self.ui.wait_text(r"设为当前播放|取消当前播放|切换歌单", [25, 598, 690, 56], attempts=4)
-        # Priority 1: switch to another unlocked track directly on the main 留声机 screen,
-        # then click 设为当前播放 if the album/track is not yet active.
-        frame = self.capture()
-        before_track = self._gramophone_center_track(frame)
-        switched_track = False
-        for cy in self._gramophone_unlocked_track_ys(frame):
-            if self.stopped:
-                return False
-            if not self.action("Click", target=[GRAMOPHONE_TRACK_CLICK_X, cy]) or not self.pause(.35):
-                return False
-            for _ in range(4):
-                after_track = self._gramophone_center_track()
-                if after_track and after_track != before_track:
-                    switched_track = True
-                    break
-                if not self.pause(.25):
-                    return False
-            if switched_track:
-                break
-        if switched_track:
-            if self.ui.wait_text(r"^设为当前播放$", GRAMOPHONE_MAIN_ACTION_ROI, attempts=2):
-                return self._gramophone_set_playing(GRAMOPHONE_MAIN_ACTION_ROI)
-            if self.text(GRAMOPHONE_MAIN_ACTION_ROI, r"^取消当前播放$"):
-                return True
-        if self.text(GRAMOPHONE_MAIN_ACTION_ROI, r"^设为当前播放$"):
-            return self._gramophone_set_playing(GRAMOPHONE_MAIN_ACTION_ROI)
-        # Priority 2: switch to another unlocked album via 切换歌单 -> 唱片详情.
-        gramophone_ready = self.ui.feature(text="^留声机$", roi=GRAMOPHONE_TITLE_ROI)
-        modal_ready = self.ui.feature(text="^唱片详情$", roi=GRAMOPHONE_MODAL_TITLE_ROI)
-        if self.ui.enter_page(
-            lambda: self.ui.find(roi=GRAMOPHONE_SWITCH_BTN_ROI, text="切换歌单", exact=True, scroll=False),
-            modal_ready, source=gramophone_ready, recover=self.music_page,
-        ):
-            self.ui.wait_text(r"设为当前播放|取消当前播放", GRAMOPHONE_MODAL_ACTION_ROI, attempts=4)
-            playing = self.recognize(
-                "MaaNikki_Daily_OCR",
-                {"roi": GRAMOPHONE_MODAL_ALBUM_BADGE_ROI, "expected": r"^正在播放$"},
-            )
-            playing_x = (
-                playing.box[0] + playing.box[2] / 2
-                if (playing and playing.hit and playing.box) else None
-            )
-            candidates = [
-                pt for pt in GRAMOPHONE_ALBUM_SLOTS
-                if playing_x is None or abs(pt[0] - playing_x) >= 64
-            ]
-            if not self.text(GRAMOPHONE_MODAL_ACTION_ROI, r"^设为当前播放$"):
-                for cx, cy in candidates:
-                    if self.stopped:
-                        return False
-                    if not self.action("Click", target=[cx, cy]) or not self.pause(.35):
-                        return False
-                    if self.ui.wait_text(r"^设为当前播放$", GRAMOPHONE_MODAL_ACTION_ROI, attempts=3):
-                        break
-            if self.text(GRAMOPHONE_MODAL_ACTION_ROI, r"^设为当前播放$"):
-                return self._gramophone_set_playing(GRAMOPHONE_MODAL_ACTION_ROI)
-            # Priority 3: fallback when only one unlocked song & album exist — cancel then re-enable playback.
-            return self._gramophone_toggle_replay(GRAMOPHONE_MODAL_ACTION_ROI)
-        return self._gramophone_toggle_replay(GRAMOPHONE_MAIN_ACTION_ROI)
-
-    def delivery_page(self):
-        source = self.ui.feature(text=PROMPTS["delivery"], roi=INTERACTION_ROI)
-        destination = self.ui.feature(text="^确认投递$", roi=self.ui.roi("AreaDialog"))
-        return self.ui.enter_page(lambda: self.key("interact", 0), destination, source=source,
-                                  recover=lambda: self.main() and self.ui.wait_page(source))
-
-    def delivery_confirm(self):
-        roi = self.ui.roi("AreaDialog")
-        destination = self.ui.feature(text="^确认$", roi=roi)
-        return (self.ui.enter_page(lambda: self.ui.find(roi=roi, text="确认投递", exact=True, scroll=False),
-                    destination, source=self.ui.feature(text="^确认投递$", roi=roi),
-                    recover=self.delivery_page)
-                and self.ui.find(roi=roi, text="确认", exact=True, scroll=False))
-
-    def photo_open(self):
-        return self.ui.enter_page(lambda: self.key("photo", 0), "MaaNikki_Daily_PhotoReady",
-                                  source="MaaNikki_MainDetected", recover=self.main)
-
-    def photo_shutter(self):
-        if not self.key("shutter", .8):
-            return False
-        if self.wait_hit("MaaNikki_Daily_PhotoTaken", 10):
-            return True
-        if not self.stopped:
-            self.diagnostic("photo_shutter", "未能确认照片已拍摄")
-        self.log("未能确认照片已拍摄，请检查相机界面和快门键设置。")
-        return False
-
-    def photo(self, mode):
-        if not self.photo_open() or not self.photo_shutter():
-            return False
-        # Only this newly produced photo can be deleted, never an album item.
-        if self.setting(mode).get("delete_photo", False):
-            return self.click_template("MaaNikki_Daily_PhotoDelete") and self.click_template("MaaNikki_Daily_PhotoDeleteConfirm")
-        return True
-
-    def chat(self, mode):
-        def sit_on_couch():
-            for _ in range(2):
-                if not self.main() or not self._wait_world_prompt(PROMPTS["chat"]):
-                    return False
-                if not self.key("interact", 2):
-                    return False
-                if self.text([1050, 120, 220, 500], r"牵手|添加好友"):
-                    self.key("menu", .5)
-                    if not self.hold("forward", .25) or not self.pause(.2):
-                        return False
-                    continue
-                if not self.text(INTERACTION_ROI, PROMPTS["chat"]):
-                    return True
-            return False
-
-        mouse_interact = self.game_keys.get("interact").kind == "mouse"
-
-        def chat_panel_open():
-            # The party channel header, or the 「跳转至好友」 button when the friend
-            # list is scrolled so that header is out of view.
-            return bool(self.hit("MaaNikki_Daily_GroupChat") or self.text(CHAT_FRIENDS_BUTTON_ROI, "跳转至好友"))
-
-        def stand_up():
-            # Confirm the chat drawer is fully closed before pressing interact,
-            # otherwise the keystroke is typed into the chat editor and Nikki stays seated.
-            # The panel stays open after sending, and the world HUD beside it still
-            # reads as the main page. On macOS the editor also keeps focus. Close it
-            # with the panel's top-left X first.
-            if chat_panel_open() and not self.ui.enter_page(
-                    lambda: self.action("Click", target=[32, 32]),
-                    lambda: not chat_panel_open(), source=chat_panel_open):
-                return False
-            if not self.main() or chat_panel_open():
-                return False
-            with (self.foreground_task("鼠标绑定起身交互") if mouse_interact else nullcontext()):
-                for attempt in range(2):
-                    prompt = self.text(INTERACTION_ROI, r"起身|坐下")
-                    if "起身" not in prompt:
-                        if "坐下" in prompt:
-                            return True
-                        if attempt > 0 or not self.ui.wait_text(r"起身", INTERACTION_ROI, attempts=3):
-                            return not self.text(INTERACTION_ROI, r"起身")
-                    if not self.key("interact", .5):
-                        return False
-                    if self.ui.wait_page(lambda: not self.text(INTERACTION_ROI, r"起身"), seconds=2.5):
-                        return True
-            return not self.text(INTERACTION_ROI, r"起身")
-
-        with (self.foreground_task("鼠标绑定坐下交互") if mouse_interact else nullcontext()):
-            # Gathering chat only appears while seated; never open chat standing.
-            if not sit_on_couch():
-                return False
-        sent = False
-        try:
-            # 3.0: an unread message can open its conversation with the friend list
-            # scrolled so the 聚会频道 entry at its top is out of view; accept the
-            # open panel (its 「跳转至好友」 button) and scroll the list back up.
-            if not self.ui.enter_page(lambda: self.key("chat", 0), chat_panel_open,
-                                      source="MaaNikki_MainDetected", recover=sit_on_couch):
-                return False
-            if not self.ui.wait_page("MaaNikki_Daily_GroupChat", stable=True, seconds=2):
-                if not (self.ui.scroll(CHAT_LIST_ROI, 1800) and self.pause(.5)):
-                    return False
-            # An unread message opens its own conversation first while the party
-            # channel entry stays visible, so the entry must be clicked. Wait for
-            # the panel to finish sliding in so the click lands on the entry.
-            def party_ready():
-                return self.ui.wait_page("MaaNikki_Daily_GroupChat", stable=True)
-            if not (party_ready() and self.click_template("MaaNikki_Daily_GroupChat", attempts=1)
-                    and party_ready()):
-                self.log("未能切换到聚会频道，本次不发言。")
-                return False
-            raw_chat = self.setting(mode).get("chat_text")
-            content = (str(raw_chat).strip() if raw_chat is not None else "")[:40] or "1"
-            if not content:
-                return False
-            # Selecting the channel removes editor focus. Refocus inside the text
-            # field, clear of the emoji and Send buttons, in the 1280x720 frame.
-            toast_roi = [460, 160, 360, 100]
-            empty_toast = r"无法发送空|無法發送空|空白信息|空白消息"
-            for attempt in range(2):
-                if (not self.action("Click", target=[500, 680])
-                        or not self.pause(.3)
-                        or not self.input_text(content)
-                        or not self.pause(.2)):
-                    return False
-                # Chat opening is rebindable; the text editor's Send is always Enter.
-                if not self.key(13, .5):
-                    return False
-                if not self.text(toast_roi, empty_toast):
-                    sent = True
-                    return stand_up()
-                if attempt == 0:
-                    self.log("聚会频道触发空白消息提示，等待提示消失后重新输入发送。", detail=True)
-                    self.ui.wait_page(lambda: not self.text(toast_roi, empty_toast), seconds=2.5)
-                    continue
-                self.log("聚会频道发言失败：游戏提示无法发送空白信息。")
-                return False
-            return False
-        finally:
-            if not sent and not self.stopped:
-                stand_up()
-
-    def animal(self, card, times=None):
-        if times is None:
-            times = card.remaining if card.remaining is not None else (3 if card.rule.key == "animal_three" else 1)
-        if type(times) is not int or not 1 <= times <= 3:
-            return False
-        mouse_interact = self.game_keys.get("interact").kind == "mouse"
-        with (self.foreground_task("鼠标绑定动物互动") if mouse_interact else nullcontext()):
-            for _ in range(times):
-                if not self.ui.wait_text("变身", INTERACTION_ROI, attempts=10) or not self.key("interact", 2):
-                    return False
-        roi = self.ui.roi("AreaDialog")
-        return (self.key("exit", 0) and self.ui.wait_page(text="^确认$", roi=roi)
-                and self.ui.find(roi=roi, text="确认", exact=True, scroll=False))
-
-    def select_item(self):
-        def item_browser_ready():
-            # The category icon is also present while configuring quick slots.
-            # It cannot prove that Finish Settings has actually been clicked.
-            return (self.hit("MaaNikki_Daily_ItemCategory")
-                    and not self.hit("MaaNikki_Daily_ItemFinish"))
-
-        def open_wheel():
-            return self.main() and self.ui.enter_page(lambda: self.hold("item", 3),
-                "MaaNikki_Daily_ItemSetting", source="MaaNikki_MainDetected", recover=self.main)
-        def open_settings():
-            return open_wheel() and self.ui.enter_page(lambda: self.click_template(
-                "MaaNikki_Daily_ItemSetting", attempts=1, wait_seconds=0), "MaaNikki_Daily_ItemFinish",
-                source="MaaNikki_Daily_ItemSetting", recover=open_wheel)
-        first_roi = list(self.ui.roi("AreaItemFirstItem"))
-        if not (open_settings() and self.ui.enter_page(lambda: self.click_template(
-                    "MaaNikki_Daily_ItemFinish", attempts=1, wait_seconds=0), item_browser_ready,
-                    source="MaaNikki_Daily_ItemFinish", recover=open_settings)
-                and self.click_template("MaaNikki_Daily_ItemCategory")
-                and self.pause(.5) and self.action("Click", target=first_roi)
-                and self.pause(.5)):
-            return False
-
-        def wait_placement_opened(seconds):
-            # Large 3D ornaments can take over a second to load their preview and
-            # close the item browser. Because MouseLeft is also the default Place
-            # binding in placement mode, wait for that transition before concluding
-            # that the click left the browser open.
-            deadline = time.monotonic() + seconds
-            still_open = False
-            while not self.stopped and time.monotonic() < deadline:
-                with self.observe(fresh=True):
-                    if (self.placement_ready()
-                            or self.hit("MaaNikki_Daily_LanternConfirm")
-                            or not item_browser_ready()
-                            or not self.hit("MaaNikki_Daily_ItemSetting")):
-                        return True
-                    still_open = True
-                if not self.pause(.25):
-                    return False
-            return not still_open
-
-        if wait_placement_opened(2.5):
-            return True
-        if self.stopped:
-            return False
-        # Clicking an already-deployed ornament recalls it and keeps the drawer open;
-        # retry slot 1 once before stepping past unplaceable items (e.g. fireworks).
-        self.log("摆饰选择面板仍打开，可能已收回原有摆饰，再选择一次进入放置。")
-        if not (self.action("Click", target=first_roi) and self.pause(.5)):
-            return False
-        if wait_placement_opened(1.5):
-            return True
-        if self.stopped:
-            return False
-        # Verified 720p 2-column x 6-row visible grid in the 摆饰 drawer:
-        # col step = +82 px, row step = +87 px relative to AreaItemFirstItem.
-        fx, fy, fw, fh = first_roi
-        fallback_slots = [
-            [fx + col * 82, fy + row * 87, fw, fh]
-            for row in range(6)
-            for col in range(2)
-            if not (row == 0 and col == 0)
-        ]
-        self.log("首个摆饰点击后未进入放置模式，依次尝试后续摆饰格位。", detail=True)
-        for slot_roi in fallback_slots:
-            if self.stopped:
-                return False
-            if not (self.action("Click", target=slot_roi) and self.pause(.4)):
-                return False
-            if wait_placement_opened(1.2):
-                return True
-        return True
-
-    def _placement_controls(self, pattern, *, image=None):
-        # Check both the full bottom hint bar (y=500..720) and the right-middle
-        # placement action column (✓ 放置 / ✕ 取消, x=1100..1280, y=300..480) so
-        # bright beach/water reflections behind the bottom bar cannot hide 放置.
-        bottom = self.text([0, 500, 1280, 220], pattern, image=image)
-        if bottom:
-            return bottom
-        return self.text([1100, 300, 180, 180], pattern, image=image)
-
-    def _placement_load(self, *, image=None):
-        raw = self.text([1020, 60, 260, 60], r"\d+\s*[/／]\s*\d+", image=image)
-        match = re.search(r"(\d+)\s*[/／]\s*(\d+)", raw or "")
-        if not match:
-            return None
-        used, cap = int(match.group(1)), int(match.group(2))
-        return (used, cap) if cap > 0 and 0 <= used <= cap else None
-
-    def _placement_confirm_button(self, *, image=None):
-        result = self.recognize(
-            "MaaNikki_Daily_OCR",
-            {"roi": [1100, 300, 180, 180], "expected": "放置"},
-            image=image,
-        )
-        if not result or not result.hit or not result.box:
-            return None
-        bx, by, bw, _bh = result.box
-        # Green ✓ circle sits centred 23 px above the 放置 label on 720p captures.
-        return [int(bx + bw / 2), max(300, int(by - 23))]
-
-    def placement_ready(self):
-        # The category tab and minimap can remain visible in placement mode.
-        # Require the actual placement control instead of their disappearance.
-        return bool(self._placement_controls(r"放置|摆放"))
-
-    def _try_place_angles(self):
-        from navigation.controller import relative_camera
-
-        def pitch_camera(total_dy, *, step=240):
-            remaining = int(total_dy)
-            while remaining:
-                delta = max(-step, min(step, remaining))
-                if not relative_camera(self.controller, 0, delta):
-                    return False
-                remaining -= delta
-                if remaining and not self.pause(.08):
-                    return False
-            return self.pause(.3)
-
-        def restore_sky_pitch():
-            if not self.stopped:
-                pitch_camera(480)
-
-        if not relative_camera(self.controller, 0, -133) or not self.pause(.3):
-            return "error"
-        init_frame = self.capture()
-        recover_before = bool(self._placement_controls(r"收回|回收", image=init_frame))
-        load_before = self._placement_load(image=init_frame)
-        button_fallback_used = False
-        sky_pitched = False
-        # Phase 1: normal pitch across 8 narrow headings (existing behavior).
-        # Phase 2: if every normal-view heading is blocked (common for giant
-        # ornaments whose footprint overlaps Nikki or nearby slopes), pitch up
-        # toward the sky to project the placement point farther out and sweep
-        # wider headings around Nikki.
-        phases = ((8, -133, False), (8, -360, True))
-        for attempts, yaw_step, high_pitch in phases:
-            if high_pitch:
-                self.log("常规视角各朝向均无法放置摆饰，尝试拉高视角后重试。", detail=True)
-                if not pitch_camera(-960):
-                    return "error"
-                sky_pitched = True
-            for _ in range(attempts):
-                if not self.key("place", .3):
-                    return "error"
-                while True:
-                    deadline = time.monotonic() + 4
-                    confirmations = 0
-                    rejected = False
-                    last_frame = None
-                    while not self.stopped and time.monotonic() < deadline:
-                        frame = self.capture()
-                        if frame is None:
-                            return "error"
-                        last_frame = frame
-                        if self.hit("MaaNikki_Daily_CantPlace", image=frame):
-                            rejected = True
-                            break
-                        toast = self.text([250, 100, 780, 420], r"放置成功|已放置|不可放置|无法放置", image=frame)
-                        if re.search(r"不可放置|无法放置", toast):
-                            rejected = True
-                            break
-                        success = bool(re.search(r"放置成功|已放置", toast))
-                        load_now = None if success or load_before is None else self._placement_load(image=frame)
-                        load_increased = (
-                            load_before is not None
-                            and load_now is not None
-                            and load_now[0] > load_before[0]
-                        )
-                        controls = "" if (success or load_increased) else self._placement_controls(r"放置|摆放|收回|回收", image=frame)
-                        preview = bool(re.search(r"放置|摆放", controls))
-                        recover_ready = bool(re.search(r"收回|回收", controls))
-                        returned = self.hit("MaaNikki_MainDetected", image=frame)
-                        confirmed = (
-                            success
-                            or load_increased
-                            or (returned and not preview)
-                            or (recover_ready and not recover_before)
-                        )
-                        confirmations = confirmations + 1 if confirmed else 0
-                        if confirmations >= 2:
-                            self.log("已确认摆饰放置完成，稍后核实任务积分。", detail=True)
-                            if not self.main():
-                                return "error"
-                            if sky_pitched:
-                                restore_sky_pitch()
-                            return "placed"
-                        if not self.pause(.3):
-                            return "error"
-                    # If raw MouseLeft had zero effect (load positively unchanged and
-                    # placement preview + on-screen ✓ 放置 button still present), click
-                    # the on-screen ✓ 放置 button once without risking duplicate placement.
-                    if (
-                        not rejected
-                        and not button_fallback_used
-                        and last_frame is not None
-                        and load_before is not None
-                    ):
-                        load_after = self._placement_load(image=last_frame)
-                        confirm_pt = self._placement_confirm_button(image=last_frame)
-                        if (
-                            load_after is not None
-                            and load_after[0] == load_before[0]
-                            and confirm_pt is not None
-                        ):
-                            button_fallback_used = True
-                            self.log("鼠标左键未触发摆饰放置，改点界面放置确认按钮一次。", detail=True)
-                            if not (self.action("Click", target=confirm_pt) and self.pause(.3)):
-                                return "error"
-                            continue
-                    break
-                # Retry only after an explicit cannot-place response. An ambiguous
-                # submitted placement must not create another object.
-                if not rejected:
-                    self.log("摆饰停止：点击后未能确认放置结果。")
-                    self.save_placement_failure("placement_unconfirmed")
-                    self.main()
-                    if sky_pitched:
-                        restore_sky_pitch()
-                    return "error"
-                if not relative_camera(self.controller, yaw_step, 0) or not self.pause(.3):
-                    return "error"
-                deadline = time.monotonic() + 3
-                while not self.stopped and self.hit("MaaNikki_Daily_CantPlace"):
-                    if time.monotonic() >= deadline or not self.pause(.3):
-                        self.log("无法放置提示未消失，本项停止，避免重复提交。")
-                        self.main()
-                        if sky_pitched:
-                            restore_sky_pitch()
-                        return "error"
-        if sky_pitched:
-            restore_sky_pitch()
-        return "cannot_place"
-
-    def place(self):
-        # Retry once after shifting to a fresh spot if all orientations are blocked
-        # (for instance by a nearby prop in Starsea co-op).
-        for spot in range(2):
-            # Selecting the item / confirming a lantern can activate placement
-            # immediately. Do not move away from UI controls after these inputs.
-            with self.ui.preserve_cursor():
-                if (not self.background_mode() and not foreground_inputs()) or not self.select_item():
-                    self.log("摆饰停止：未能选择摆饰。")
-                    return False
-                lantern = self.hit("MaaNikki_Daily_LanternConfirm")
-                if lantern:
-                    if (not self.click_template("MaaNikki_Daily_LanternConfirm")
-                            or not self.ui.find(roi=self.ui.roi("AreaDialog"), text="确认", exact=True, scroll=False)):
-                        return False
-                if not self.ui.wait_page(self.placement_ready, seconds=20):
-                    self.log("摆饰停止：选中物品后未出现放置操作提示。")
-                    self.save_placement_failure("placement_not_ready")
-                    self.main()
-                    return False
-            if not foreground_inputs():
-                self.log("摆饰调整视角需要前台鼠标和键盘输入，请设置为 Seize。")
-                self.main()
-                return False
-            with self.foreground_task("放置摆饰（需控制视角与鼠标放置）"):
-                outcome = self._try_place_angles()
-                if outcome == "placed":
-                    return True
-                if outcome != "cannot_place":
-                    return False
-                if spot == 0:
-                    self.key("recover", .3)
-                    if not self.pause(.5) or not self.main() or not self.hold("forward", 1.4):
-                        return False
-                    self.log("当前位置摆饰受阻，微调站位后重试放置。", detail=True)
-                    continue
-                self.save_placement_failure("cannot_place")
-                self.key("recover", .3)
-        self.log("当前朝向均无法放置摆饰，本项停止。")
-        self.main()
-        return False
-
-    def save_placement_failure(self, stage):
-        self.diagnostic("placement", stage)
+    def spawn(self, context):
+        """Create a fresh Executors wrapper around a cloned Maa context."""
+        return Executors(context)
 
     def energy(self, card, preferred, overrides, *, cache=None):
-        import re
-        from account_state import AccountState
-        from collection.double_rewards import (
-            JIHUA_LEVEL_IDS,
-            load_realm_policy,
-            material_mode_uses_default,
-            read_stage_double_quota,
-            run_shared_bless_collection,
+        return run_energy_supplement(
+            self,
+            card,
+            preferred,
+            overrides,
+            cache=cache,
+            executors_cls=Executors,
         )
-        from collection.material_pursuit import (
-            goal_missing_baseline,
-            load_catalogs,
-            pick_realm_material_deficit,
-            record_accrual,
-            record_material_history,
-        )
-        from collection.realm_goals import GOAL_LABELS
-        from .gameplay import Gameplay
-        from .ui import expected_text, fields
-
-        if card.rule.key == "energy":
-            self.log("累计活跃能量条件不在朝夕中额外增加挑战次数。")
-            return False
-        kind = card.rule.key
-        clone = self.context.clone()
-        if overrides and not clone.override_pipeline(overrides):
-            self.log("幻境设置未能应用，本次不消耗活跃能量。")
-            return False
-        # Supplement a specific realm card with its default minimum, never Max.
-        child = Executors(clone)
-        game = Gameplay(child)
-        policy = load_realm_policy(child)
-        account = AccountState.for_runtime(ROOT, child)
-        state = cache if cache is not None else {}
-
-        try:
-            if kind == "bless":
-                if policy["bless_mode"] == "glow_pursuit":
-                    res = run_shared_bless_collection(
-                        child,
-                        account,
-                        policy,
-                        max_runs=1,
-                        full_workflow=False,
-                        organize_if_missing=False,
-                        farm_only_override=True,
-                        skip_prefix_scan=True,
-                        allow_always_organize=False,
-                        run_mode="zhaoxi_bless",
-                    )
-                    status = res.get("status")
-                    if status == "spent":
-                        child.ui.calendar()
-                        return True
-                    if status == "energy_exhausted":
-                        game.exhausted(False)
-                        child.ui.calendar()
-                        return False
-                    if status == "warehouse_full":
-                        child.ui.calendar()
-                        return False
-                    if status == "complete":
-                        child.log("朝夕心愿补分 · 祝福闪光：所选范围五星颜色已收齐，改刷默认「祝福闪光关卡」。")
-                    elif res.get("reason") == "no_organization":
-                        child.log("朝夕心愿补分 · 祝福闪光：尚未建立祝福闪光仓库记录，改刷默认「祝福闪光关卡」（不中断全仓扫描）。")
-                    elif res.get("reason") == "recovery_pending":
-                        child.log("朝夕心愿补分 · 祝福闪光：存在待核对仓库恢复状态，改刷默认「祝福闪光关卡」（不中断全仓扫描）。")
-                    else:
-                        child.log("朝夕心愿补分 · 祝福闪光：未找到可用的缺色关卡，改刷默认「祝福闪光关卡」。")
-                else:
-                    child.log("朝夕心愿补分 · 祝福闪光（使用默认设置）：挑战默认「祝福闪光关卡」。", detail=True)
-                return game.realm("bless", maximize=False, return_page="calendar")
-
-            if kind in ("jihua", "monster"):
-                use_default, auto_fallback = material_mode_uses_default(policy, kind)
-                crafting, scoring = load_catalogs()
-                inv = state.get("inventory")
-                synced = bool(state.get("wardrobe_synced"))
-                picked = None
-                missing_baseline = False
-                if not use_default:
-                    role_now = account.load()
-                    ready_goals = [
-                        g for g in policy["queue_goals"]
-                        if goal_missing_baseline(g, role_now, crafting, scoring, realm=kind, allow_tab2_init=False) is None
-                    ]
-                    if not ready_goals:
-                        missing_baseline = True
-                    else:
-                        picked, inv, synced, _ = pick_realm_material_deficit(
-                            child,
-                            account,
-                            kind,
-                            ready_goals,
-                            inventory=inv,
-                            multiplier=1,
-                            wardrobe_synced=True,
-                            crafting=crafting,
-                            scoring=scoring,
-                            allow_scan=False,
-                        )
-                        state["inventory"] = inv
-                        state["wardrobe_synced"] = synced
-
-                mid = None
-                meta = None
-                level_name = None
-                mat_defs = crafting.get("materials") or {}
-                if picked:
-                    goal, mid, meta, deficit = picked
-                    level_name = str(meta["level"])
-                    if kind == "jihua":
-                        if not clone.override_pipeline({
-                            "MaaNikki_Jihua_Target": {"expected": level_name},
-                            "MaaNikki_Jihua_TargetRetry": {"expected": level_name},
-                        }):
-                            raise RuntimeError("素材激化目标设置未能应用")
-                        child.log(
-                            f"朝夕心愿补分 · 素材激化（{GOAL_LABELS[goal]}）：{meta['name']} 还差 {deficit}，挑战「{level_name}」1 次。"
-                        )
-                    else:
-                        if not clone.override_pipeline({
-                            "MaaNikki_Monster_Level": {"expected": re.escape(level_name)},
-                        }):
-                            raise RuntimeError("魔物试炼关卡设置未能应用")
-                        child.log(
-                            f"朝夕心愿补分 · 魔物试炼（{GOAL_LABELS[goal]}）：{meta['name']} 还差 {deficit}，挑战「{level_name}」1 次。"
-                        )
-                else:
-                    if auto_fallback:
-                        if kind == "jihua":
-                            child.log("朝夕心愿补分 · 素材激化：未开启材料计划，自动回退默认「素材激化奖励」。")
-                        else:
-                            child.log("朝夕心愿补分 · 魔物试炼：未开启材料计划，自动回退默认「魔物试炼关卡」。")
-                    elif missing_baseline:
-                        if kind == "jihua":
-                            child.log("朝夕心愿补分 · 素材激化：尚未建立本地衣柜或背包记录，改用默认「素材激化奖励」（不中断扫描）。")
-                        else:
-                            child.log("朝夕心愿补分 · 魔物试炼：尚未建立本地衣柜或背包记录，改用默认「魔物试炼关卡」（不中断扫描）。")
-                    elif not use_default:
-                        if kind == "jihua":
-                            child.log("朝夕心愿补分 · 素材激化：所选焕新／制衣目标材料已备齐，改刷默认「素材激化奖励」。")
-                        else:
-                            child.log("朝夕心愿补分 · 魔物试炼：所选焕新／制衣目标试炼素材已备齐，改刷默认「魔物试炼关卡」。")
-                    if kind == "jihua":
-                        level_name = expected_text((fields(clone, "MaaNikki_Jihua_Target") or {}).get("expected"), "闪亮泡泡")
-                        mid = JIHUA_LEVEL_IDS.get(level_name)
-                        meta = mat_defs.get(mid or "") if mid else None
-                    else:
-                        level_name = expected_text((fields(clone, "MaaNikki_Monster_Level") or {}).get("expected"), "")
-                        matches = [
-                            (k, m) for k, m in mat_defs.items()
-                            if m.get("realm") == "monster" and m.get("level") == level_name
-                        ]
-                        if len(matches) == 1:
-                            mid, meta = matches[0]
-
-                double_rem = None
-                entered = False
-                if kind == "jihua":
-                    if not child.ui.realm("jihua"):
-                        return False
-                    entered = True
-                    double_rem, _, stage_energy = read_stage_double_quota(child, "jihua")
-                    if stage_energy is not None and stage_energy < game.MIN_ENERGY["jihua"]:
-                        game.exhausted(False, stage_energy)
-                        child.ui.calendar()
-                        return False
-
-                ok = game.realm(kind, maximize=False, entered=entered, return_page="calendar")
-                if entered and not child.stopped and not child.ui.calendar():
-                    child.log("未能返回后续步骤需要的页面，本项停止。")
-                    ok = False
-                if ok and mid:
-                    meta = meta or mat_defs.get(mid) or {}
-                    base_drop = int(meta.get("drop") or 0)
-                    if base_drop > 0:
-                        mult = 2 if (kind == "jihua" and double_rem and double_rem >= 10) else 1
-                        gained = base_drop * mult
-                        record_accrual(account, mid, gained)
-                        if isinstance(state.get("inventory"), dict):
-                            state["inventory"][mid] = int(state["inventory"].get(mid, 0)) + gained
-                        record_material_history(account, crafting, scoring)
-                        child.log(
-                            f"朝夕心愿补分 · {'素材激化' if kind == 'jihua' else '魔物试炼'}：获得 {meta.get('name', level_name or mid)} +{gained}。"
-                        )
-                return ok
-
-            return game.realm(kind, maximize=False, return_page="calendar")
-        finally:
-            self.navigation_halted |= child.navigation_halted
-            exhausted = bool(game.energy_exhausted or game.jihua_exhausted)
-            self.last_energy_exhausted = exhausted
-            self.energy_exhausted = getattr(self, "energy_exhausted", False) or exhausted
-
-    def set_amount(self, kind, minimum_energy, *, desired_count=None, allow_partial_cap=False):
-        self._last_jihua_capped = False
-        self._last_jihua_staged_energy = 0
-        if kind != "jihua":
-            def read_quick_count():
-                res = self.recognize("MaaNikki_Daily_QuickCount")
-                raw_frac = getattr(res.best_result, "text", "") if res and res.hit else ""
-                m_frac = re.search(r"(\d+)\s*[/／]\s*(\d+)", raw_frac)
-                if m_frac:
-                    cur, cap = int(m_frac.group(1)), int(m_frac.group(2))
-                    if 1 <= cur <= cap <= 99:
-                        return cur, cap
-                summary = self.text([470, 396, 340, 38])
-                m_sum = re.search(r"领取奖励\s*(\d+)\s*次", summary)
-                if m_sum and 1 <= int(m_sum.group(1)) <= 99:
-                    return int(m_sum.group(1)), None
-                return None, None
-
-            current, max_count = read_quick_count()
-            if current is None:
-                self.diagnostic("realm_amount", "无法读取快速挑战次数", details={"kind": kind})
-                self.log("无法读取挑战数量，请补充数量弹窗截图；本次未确认消耗。")
-                return False
-            desired = int(desired_count) if desired_count is not None else 1
-            if desired_count is None and minimum_energy:
-                text = self.text([400, 215, 480, 225])
-                match = re.search(r"(?:消耗|投入|注入)\D{0,8}(\d+)\s*(?:点|活跃能量)", text)
-                if not match or int(match.group(1)) <= 0 or int(match.group(1)) % current:
-                    self.diagnostic("realm_amount", "无法读取本次活跃能量消耗", details={"kind": kind, "text": text})
-                    self.log("无法读取本次活跃能量消耗，不自动调整挑战次数。")
-                    return False
-                desired = math.ceil(minimum_energy / (int(match.group(1)) // current))
-            if max_count is not None and desired > max_count:
-                desired = max_count
-            if current != desired:
-                if max_count is not None and desired == max_count:
-                    prefix = {"bless": "Bless", "monster": "Monster", "weekly": "Weekly"}.get(kind)
-                    clicked = (
-                        self.click_template(f"MaaNikki_{prefix}_Max", wait_seconds=0.25)
-                        if prefix and self.context.get_node_data(f"MaaNikki_{prefix}_Max")
-                        else (self.action("Click", target=[733, 338, 27, 27]) and self.pause(0.25))
-                    )
-                    if not clicked:
-                        return False
-                else:
-                    plus_box = [698, 338, 27, 27]
-                    if current < desired:
-                        # Try the + step button immediately left of Max ([733, 338, 27, 27]),
-                        # falling back to proportional slider track selection if unchanged.
-                        if not (self.action("Click", target=plus_box) and self.pause(0.2)):
-                            return False
-                        stepped, new_max = read_quick_count()
-                        if new_max is not None:
-                            max_count = new_max
-                        if stepped == current + 1:
-                            current = stepped
-                            while current < desired:
-                                if not (self.action("Click", target=plus_box) and self.pause(0.2)):
-                                    return False
-                                nxt, _ = read_quick_count()
-                                if nxt is None or nxt <= current:
-                                    break
-                                current = nxt
-                        elif max_count is not None and max_count > 1:
-                            track_x = round(562 + (desired - 1) / (max_count - 1) * (718 - 562))
-                            if not (self.action("Click", target=[track_x, 351]) and self.pause(0.25)):
-                                return False
-                    elif max_count is not None and max_count > 1:
-                        # When opening count already exceeds desired, jump along the slider track
-                        # and fine-tune upward if rounding landed short of desired.
-                        track_x = round(562 + (desired - 1) / (max_count - 1) * (718 - 562))
-                        if not (self.action("Click", target=[track_x, 351]) and self.pause(0.25)):
-                            return False
-                        slid, _ = read_quick_count()
-                        while slid is not None and slid < desired:
-                            if not (self.action("Click", target=plus_box) and self.pause(0.2)):
-                                return False
-                            nxt, _ = read_quick_count()
-                            if nxt is None or nxt <= slid:
-                                break
-                            slid = nxt
-                adjusted_cur, _ = read_quick_count()
-                if adjusted_cur != desired:
-                    self.diagnostic(
-                        "realm_amount",
-                        "快速挑战数量未能设置为目标值",
-                        details={"kind": kind, "desired": desired, "actual": adjusted_cur, "max": max_count},
-                    )
-                    self.log("挑战数量未能设置为要求值，取消本项。")
-                    return False
-            self.log(f"已确认本次挑战数量：{desired} 次。")
-            return True
-
-        count_node = "MaaNikki_Daily_JihuaCount"
-        data = self.context.get_node_data(count_node) or {}
-        recognition = data.get("recognition")
-        roi = recognition.get("param", {}).get("roi") if isinstance(recognition, dict) else data.get("roi")
-        if not roi:
-            return False
-
-        is_kg_unit = False
-
-        def _parse_jihua_units(raw_str):
-            nonlocal is_kg_unit
-            m = re.fullmatch(r"\s*(\d+)(?:\.0+)?\s*([kK][gG])?\s*", raw_str or "")
-            if not m:
-                return None
-            val = int(m.group(1))
-            if not (1 <= val <= 999):
-                return None
-            if m.group(2) or "." in (raw_str or ""):
-                is_kg_unit = True
-            return val
-
-        def read_jihua_count():
-            res = self.recognize(count_node)
-            raw_text = getattr(res.best_result, "text", "") if res and res.hit else ""
-            val = _parse_jihua_units(raw_text)
-            if val is not None:
-                return val
-            frame = self.frame()
-            if frame is not None and len(roi) == 4:
-                rx, ry, rw, rh = map(int, roi)
-                crop = frame[max(0, ry):min(frame.shape[0], ry + rh), max(0, rx):min(frame.shape[1], rx + rw)]
-                if crop.size > 0:
-                    up = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-                    padded = cv2.copyMakeBorder(up, 12, 12, 12, 12, cv2.BORDER_REPLICATE)
-                    ph, pw = padded.shape[:2]
-                    for only_rec in (True, False):
-                        res_up = self.recognize("MaaNikki_Daily_OCR", {
-                            "roi": [0, 0, pw, ph],
-                            "only_rec": only_rec,
-                            "expected": r"^\s*\d+(?:\.0+)?\s*(?:[kK][gG])?\s*$",
-                            "threshold": 0.45,
-                        }, image=padded)
-                        txt_up = getattr(res_up.best_result, "text", "") if res_up and res_up.hit else ""
-                        val = _parse_jihua_units(txt_up)
-                        if val is not None:
-                            return val
-            return None
-
-        def read_jihua_energy():
-            # Dedicated single-row ROI below "预计获得 ... 100" so gain digits never shadow cost digits.
-            row_text = self.text([485, 408, 320, 36])
-            m_row = re.search(r"(?:消耗|投入|注入)\D{0,16}(\d+)", row_text)
-            if m_row and int(m_row.group(1)) > 0:
-                return int(m_row.group(1)), row_text
-            if "消耗" in row_text:
-                frame = self.frame()
-                if frame is not None:
-                    crop = frame[408:444, 640:805]
-                    if crop.size > 0:
-                        up = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-                        padded = cv2.copyMakeBorder(up, 12, 12, 12, 12, cv2.BORDER_REPLICATE)
-                        ph, pw = padded.shape[:2]
-                        res_cost = self.recognize("MaaNikki_Daily_OCR", {
-                            "roi": [0, 0, pw, ph],
-                            "expected": r"^\s*\d+\s*$",
-                            "threshold": 0.45,
-                        }, image=padded)
-                        txt_cost = getattr(res_cost.best_result, "text", "") if res_cost and res_cost.hit else ""
-                        m_num = re.search(r"\d+", txt_cost)
-                        if m_num and int(m_num.group(0)) > 0:
-                            return int(m_num.group(0)), f"{row_text} {txt_cost}".strip()
-            wide_text = self.text([400, 215, 480, 240])
-            m_wide = re.search(r"(?:消耗|投入|注入)\D{0,8}(\d+)\s*(?:点|活跃能量)", wide_text)
-            if not m_wide and "预计获得" not in wide_text:
-                m_wide = re.search(r"(?:消耗|投入|注入)\D{0,8}(\d+)", wide_text)
-            if m_wide and int(m_wide.group(1)) > 0:
-                return int(m_wide.group(1)), wide_text
-            return None, (row_text or wide_text)
-
-        current = read_jihua_count()
-        if current is None:
-            self.diagnostic("realm_amount", "无法读取激化投入数量", details={"kind": kind, "roi": list(roi)})
-            self.log("无法读取挑战数量，请补充数量弹窗截图；本次未确认消耗。")
-            return False
-        desired = int(desired_count) if desired_count is not None else 1
-        cost = None
-        if desired_count is None and minimum_energy:
-            cost, cost_text = read_jihua_energy()
-            if cost is None or cost <= 0:
-                self.diagnostic("realm_amount", "无法读取激化活跃能量消耗", details={"kind": kind, "text": cost_text})
-                self.log("无法读取本次活跃能量消耗，不自动调整挑战次数。")
-                return False
-            desired = (
-                math.ceil(minimum_energy / (cost // current))
-                if cost % current == 0
-                else math.ceil(minimum_energy * current / cost)
-            )
-        desired = max(1, min(999, desired))
-
-        unit_suffix = ".0kg" if is_kg_unit else " 个"
-        if current != desired:
-            minus_box = [568, 301, 22, 22]
-            plus_box = [697, 301, 22, 22]
-            input_box = list(roi)
-
-            def step_adjust(cur_val, target_val, max_passes=2):
-                val = cur_val
-                for _ in range(max_passes):
-                    diff = target_val - val
-                    if diff == 0:
-                        return val
-                    btn = plus_box if diff > 0 else minus_box
-                    steps = min(abs(diff), 45)
-                    for _click in range(steps):
-                        if not (self.action("Click", target=btn) and self.pause(0.16)):
-                            return None
-                    nxt = read_jihua_count()
-                    if nxt is None or nxt == val:
-                        return nxt
-                    val = nxt
-                    if abs(target_val - val) > (45 if is_kg_unit else 8):
-                        break
-                return val
-
-            adjusted = None
-            if abs(desired - current) <= (45 if is_kg_unit else 8):
-                adjusted = step_adjust(current, desired)
-            else:
-                if not self.action("Click", target=input_box):
-                    return False
-                active = self._active_inputs()
-                if self._use_window_input(active):
-                    if not self.action("ClickKey", key=35):
-                        return False
-                    for _ in range(max(4, len(str(current)) + 2)):
-                        if not self.action("ClickKey", key=8):
-                            return False
-                    for _ in range(2):
-                        if not self.action("ClickKey", key=46):
-                            return False
-                else:
-                    if not self.action("KeyDown", key=17):
-                        return False
-                    try:
-                        if not self.key(65, 0.1):
-                            return False
-                    finally:
-                        self.release_key(17)
-                if not self.input_text(str(desired)) or not self.pause(0.15):
-                    return False
-                self.action("ClickKey", key=13)
-                if not self.pause(0.25):
-                    return False
-                adjusted = read_jihua_count()
-                if adjusted is not None and adjusted != desired:
-                    if abs(desired - adjusted) <= 12:
-                        adjusted = step_adjust(adjusted, desired)
-                    elif adjusted == current and abs(desired - current) <= 45:
-                        adjusted = step_adjust(current, desired)
-
-            capped_at = None
-            if adjusted is not None and adjusted < desired:
-                if self.action("Click", target=plus_box) and self.pause(0.18):
-                    probe = read_jihua_count()
-                    if probe == adjusted:
-                        capped_at = adjusted
-            if adjusted != desired:
-                if allow_partial_cap and capped_at is not None and 1 <= capped_at < desired:
-                    self._last_jihua_capped = True
-                    if cost is not None and current > 0:
-                        self._last_jihua_staged_energy = max(1, round(capped_at * cost / current))
-                    self.log(f"当前所选激化材料已达持有上限，本次先投入 {capped_at}{unit_suffix}。")
-                    return True
-                self.diagnostic(
-                    "realm_amount",
-                    "激化投入数量达到材料上限" if capped_at is not None else "激化数量未能设置为目标值",
-                    details={"kind": kind, "desired": desired, "actual": adjusted, "capped_at": capped_at},
-                )
-                self.log(
-                    f"当前所选激化材料最多仅可投入 {capped_at}{unit_suffix}（不足所需 {desired}{unit_suffix}），取消本项。"
-                    if capped_at is not None
-                    else "挑战数量未能设置为要求值，取消本项。"
-                )
-                return False
-        if cost is not None and current > 0:
-            self._last_jihua_staged_energy = max(1, round(desired * cost / current))
-        self.log(f"已确认本次激化投入数量：{desired}{unit_suffix}。")
-        return True

@@ -15,15 +15,19 @@ import time
 import cv2
 import numpy as np
 
+from core.layered_window import (
+    LayeredDIBSurface,
+    destroy_layered_window,
+    pump_win32_messages,
+    register_and_create_layered_window,
+)
+from core.terrain_store import load_catalog_pillars, load_terrain_heightmap
 from message_log import write_message
 from overlay_style import (
     FONT_FAMILY,
     PROC,
-    BitmapInfo,
-    Blend,
     Paint,
     Win32WakeEvent,
-    WindowClass,
     _blend_rect,
     _gdi_text_extent,
     bgr_to_colorref,
@@ -35,7 +39,6 @@ from overlay_style import (
     resolve_overlay_theme,
     sync_overlay_zorder,
 )
-from vision import read_image
 from client_config import config_dir
 
 
@@ -102,41 +105,31 @@ class _TerrainSampler:
         self._query_lock = threading.Lock()
         self.pillars: list[tuple[float, float, float]] = self._load_pillars(map_id)
         try:
-            manifest_path = NAV_ROOT / "terrain/manifest.json"
-            if manifest_path.is_file():
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                info = manifest.get(map_id)
-                if info and info.get("image"):
-                    self.px_scale = float(info.get("px_scale", 0.5))
-                    self.z_offset = float(info.get("z_offset", -500.0))
-                    self.z_scale = float(info.get("z_scale", 10.0))
-                    img = read_image(NAV_ROOT / info["image"], cv2.IMREAD_COLOR)
-                    if img is not None and img.ndim == 3:
-                        self.h, self.w = img.shape[:2]
-                        b = img[:, :, 0]
-                        g = img[:, :, 1].astype(np.uint16)
-                        r = img[:, :, 2].astype(np.uint16)
-                        hu16 = (r << 8) | g
-                        valid = ((b & 1) != 0) & (hu16 > 0)
-                        self.obs_grid = ((b >> 1) & 1) != 0
-                        self.hu16_grid = np.where(valid, hu16, np.uint16(0))
-                        del img, b, g, r, hu16, valid
-                if info and info.get("structures"):
-                    struct_path = NAV_ROOT / info["structures"]
-                    if struct_path.is_file():
-                        sdata = json.loads(struct_path.read_text(encoding="utf-8"))
-                        self._raw_meshes = sdata.get("meshes") or []
-                        self._instances = sdata.get("instances") or []
-                        buckets: dict[tuple[int, int], list[int]] = {}
-                        for idx, row in enumerate(self._instances):
-                            bx0 = int(math.floor(float(row[0]))) >> 5
-                            bx1 = int(math.floor(float(row[2]))) >> 5
-                            by0 = int(math.floor(float(row[1]))) >> 5
-                            by1 = int(math.floor(float(row[3]))) >> 5
-                            for bx in range(bx0, bx1 + 1):
-                                for by in range(by0, by1 + 1):
-                                    buckets.setdefault((bx, by), []).append(idx)
-                        self._buckets = buckets
+            decoded, info = load_terrain_heightmap(NAV_ROOT, map_id, include_slope=False)
+            if decoded is not None:
+                self.px_scale = decoded.px_scale
+                self.z_offset = decoded.z_offset
+                self.z_scale = decoded.z_scale
+                self.h = decoded.height
+                self.w = decoded.width
+                self.obs_grid = decoded.obs_grid
+                self.hu16_grid = decoded.hu16_grid
+            if info and info.get("structures"):
+                struct_path = NAV_ROOT / info["structures"]
+                if struct_path.is_file():
+                    sdata = json.loads(struct_path.read_text(encoding="utf-8"))
+                    self._raw_meshes = sdata.get("meshes") or []
+                    self._instances = sdata.get("instances") or []
+                    buckets: dict[tuple[int, int], list[int]] = {}
+                    for idx, row in enumerate(self._instances):
+                        bx0 = int(math.floor(float(row[0]))) >> 5
+                        bx1 = int(math.floor(float(row[2]))) >> 5
+                        by0 = int(math.floor(float(row[1]))) >> 5
+                        by1 = int(math.floor(float(row[3]))) >> 5
+                        for bx in range(bx0, bx1 + 1):
+                            for by in range(by0, by1 + 1):
+                                buckets.setdefault((bx, by), []).append(idx)
+                    self._buckets = buckets
         except Exception:
             self.hu16_grid = None
             self.obs_grid = None
@@ -144,16 +137,10 @@ class _TerrainSampler:
     @classmethod
     def _load_pillars(cls, map_id: str) -> list[tuple[float, float, float]]:
         if cls._pillars_by_map is None:
-            loaded: dict[str, list[tuple[float, float, float]]] = {}
             try:
-                cat_path = NAV_ROOT / "materials_catalog_v1.json"
-                if cat_path.is_file():
-                    cat = json.loads(cat_path.read_text(encoding="utf-8"))
-                    for mid, pts in (cat.get("pillars") or {}).items():
-                        loaded[mid] = [(float(p[0]), float(p[1]), float(p[2])) for p in pts if len(p) >= 3]
+                cls._pillars_by_map = load_catalog_pillars(NAV_ROOT / "materials_catalog_v1.json")
             except Exception:
-                loaded = {}
-            cls._pillars_by_map = loaded
+                cls._pillars_by_map = {}
         return cls._pillars_by_map.get(map_id, [])
 
     @classmethod
@@ -677,7 +664,7 @@ def _premul(bgr: tuple[int, int, int], alpha: float) -> tuple[int, int, int, int
     )
 
 
-class MinimapHudSurface:
+class MinimapHudSurface(LayeredDIBSurface):
     """Full-client BGRA surface rendering both the 3D AR ground route and top-left minimap."""
 
     MM_REF_W = 420
@@ -689,8 +676,6 @@ class MinimapHudSurface:
         self.sx = self.client_w / 1280.0
         self.sy = self.client_h / 720.0
         self.s = min(self.sx, self.sy)
-        self.width = self.client_w
-        self.height = self.client_h
         self.mm_w = max(64, min(self.client_w, round(self.MM_REF_W * self.sx)))
         self.mm_h = max(64, min(self.client_h, round(self.MM_REF_H * self.sy)))
         self.dirty_boxes: list[tuple[int, int, int, int]] = []
@@ -701,52 +686,7 @@ class MinimapHudSurface:
         self._smooth_pitch_deg: float | None = None
         self._last_jump_start: float = 0.0
         self._jump_takeoff_z: float = 0.0
-        self.user = ctypes.WinDLL("user32", use_last_error=True)
-        self.gdi = ctypes.WinDLL("gdi32", use_last_error=True)
-        self.dc = self.bitmap = self.old_bitmap = None
-        self.pixels = None
-        self.select = bind(self.gdi, "SelectObject", w.HANDLE, w.HDC, w.HANDLE)
-        self.delete = bind(self.gdi, "DeleteObject", w.BOOL, w.HANDLE)
-        self.delete_dc = bind(self.gdi, "DeleteDC", w.BOOL, w.HDC)
-        try:
-            self.dc = checked(bind(self.gdi, "CreateCompatibleDC", w.HDC, w.HDC)(None),
-                              "创建小地图路线遮罩绘图缓冲")
-            info = BitmapInfo()
-            info.size = BitmapInfo.color_table.offset
-            info.width, info.height = self.width, -self.height
-            info.planes, info.bits = 1, 32
-            bits = ctypes.c_void_p()
-            make_bitmap = bind(self.gdi, "CreateDIBSection", w.HBITMAP, w.HDC,
-                               ctypes.POINTER(BitmapInfo), w.UINT,
-                               ctypes.POINTER(ctypes.c_void_p), w.HANDLE, w.DWORD)
-            self.bitmap = checked(make_bitmap(self.dc, ctypes.byref(info), 0,
-                                             ctypes.byref(bits), None, 0), "创建小地图路线遮罩位图")
-            self.old_bitmap = checked(self.select(self.dc, self.bitmap), "选择小地图路线遮罩位图")
-            storage = (ctypes.c_uint32 * (self.width * self.height)).from_address(bits.value)
-            self.pixels = np.ctypeslib.as_array(storage).reshape(self.height, self.width)
-        except Exception:
-            self.close()
-            raise
-        self.update = bind(self.user, "UpdateLayeredWindow", w.BOOL, w.HWND, w.HDC,
-                           ctypes.POINTER(w.POINT), ctypes.POINTER(w.SIZE), w.HDC,
-                           ctypes.POINTER(w.POINT), w.DWORD, ctypes.POINTER(Blend), w.DWORD)
-
-    def close(self):
-        self.pixels = None
-        if self.old_bitmap:
-            self.select(self.dc, self.old_bitmap)
-            self.old_bitmap = None
-        if self.bitmap:
-            self.delete(self.bitmap)
-            self.bitmap = None
-        if self.dc:
-            self.delete_dc(self.dc)
-            self.dc = None
-
-    def present(self, hwnd, origin):
-        size, source, blend = w.SIZE(self.width, self.height), w.POINT(0, 0), Blend(0, 0, 255, 1)
-        checked(self.update(hwnd, None, ctypes.byref(origin), ctypes.byref(size), self.dc,
-                            ctypes.byref(source), 0, ctypes.byref(blend), 2), "显示小地图路线图层")
+        super().__init__(self.client_w, self.client_h, label="小地图路线遮罩")
 
     def _measure_text_pill(self, text: str, *, font_px: int, font_scale: float = 1.0) -> tuple[int, int]:
         _, _, base_s = hud_scale(self.width, self.height)
@@ -1906,15 +1846,16 @@ class RouteMinimapOverlay:
             return default(window, message, wp, lp)
 
         try:
-            register = bind(user, "RegisterClassW", w.ATOM, ctypes.POINTER(WindowClass))
-            checked(register(ctypes.byref(WindowClass(0, procedure, 0, 0, module, None, None,
-                                                      None, None, class_name))), "注册小地图路线遮罩窗口")
-            registered = True
-            create = bind(user, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
-                          *([ctypes.c_int] * 4), w.HWND, w.HMENU, w.HINSTANCE, ctypes.c_void_p)
             exstyle = 0x08080080 | 0x00000020  # LAYERED | TOOLWINDOW | NOACTIVATE | TRANSPARENT
-            hwnd = checked(create(exstyle, class_name, "MaaNikki 路线导航遮罩", 0x80000000,
-                                  0, 0, 1, 1, None, None, module, None), "创建小地图路线遮罩窗口")
+            hwnd, registered = register_and_create_layered_window(
+                user,
+                module,
+                class_name,
+                "MaaNikki 路线导航遮罩",
+                procedure,
+                exstyle=exstyle,
+                label="小地图路线遮罩窗口",
+            )
             affinity = 0x11 if self.exclude_from_capture else 0
             if affinity and not bind(user, "SetWindowDisplayAffinity", w.BOOL, w.HWND, w.DWORD)(hwnd, affinity):
                 return
@@ -2016,31 +1957,16 @@ class RouteMinimapOverlay:
                     self._window_shown = False
                     rendered = None
                     last_z = None
-                msg = w.MSG()
-
                 def pump_messages() -> int:
-                    pump_started = time.monotonic()
-                    drained = 0
-                    for _ in range(32):
-                        if self.stop.is_set() or time.monotonic() - pump_started >= 0.01:
-                            break
-                        if not peek(ctypes.byref(msg), None, 0, 0, 1):
-                            break
-                        drained += 1
-                        translate(ctypes.byref(msg))
-                        dispatch(ctypes.byref(msg))
-                    return drained
+                    return pump_win32_messages(
+                        peek, translate, dispatch, self.stop, max_messages=32, max_seconds=0.01
+                    )
 
                 pump_messages()
                 wait_sec = 1 / 28 if (visible and ar_active) else 0.08 if visible else 0.2
                 self.wake.wait_or_pump(wait_sec, pump_fn=pump_messages, stop_event=self.stop)
         finally:
             self._window_shown = False
-            if hwnd:
-                bind(user, "DestroyWindow", w.BOOL, w.HWND)(hwnd)
-            if surface:
-                surface.close()
-            if registered:
-                bind(user, "UnregisterClassW", w.BOOL, w.LPCWSTR, w.HINSTANCE)(class_name, module)
+            destroy_layered_window(user, hwnd, surface, registered, class_name, module)
             if previous_dpi:
                 dpi(previous_dpi)

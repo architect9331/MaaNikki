@@ -18,7 +18,9 @@ import {
 import clsx from 'clsx';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { getInterfaceLangKey } from '@/i18n';
 import type { CustomAccent } from '@/themes';
 import type { InterfaceSettingSection, ProjectInterface } from '@/types/interface';
@@ -95,7 +97,7 @@ function TaskSettingsSection({
   projectInterface: ProjectInterface | null;
 }) {
   const { t } = useTranslation();
-  const { basePath } = useAppStore();
+  const basePath = useConfigStore((s) => s.basePath);
   const [expanded, setExpanded] = useState(section.default_expand ?? true);
   const optionKeys = section.option || [];
   const availableOptionKeys = optionKeys.filter((key) => !!projectInterface?.option?.[key]);
@@ -152,7 +154,6 @@ function TaskSettingsSection({
 export function SettingsPage({ onClose }: SettingsPageProps) {
   const { t } = useTranslation();
   const {
-    setCurrentPage,
     projectInterface,
     customAccents,
     addCustomAccent,
@@ -161,9 +162,25 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
     confirmBeforeDelete,
     interfaceTranslations,
     language,
-    settingsTargetSection,
-    setSettingsTargetSection,
-  } = useAppStore();
+  } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      customAccents: s.customAccents,
+      addCustomAccent: s.addCustomAccent,
+      updateCustomAccent: s.updateCustomAccent,
+      removeCustomAccent: s.removeCustomAccent,
+      confirmBeforeDelete: s.confirmBeforeDelete,
+      interfaceTranslations: s.interfaceTranslations,
+      language: s.language,
+    })),
+  );
+  const { setCurrentPage, settingsTargetSection, setSettingsTargetSection } = useRuntimeStore(
+    useShallow((s) => ({
+      setCurrentPage: s.setCurrentPage,
+      settingsTargetSection: s.settingsTargetSection,
+      setSettingsTargetSection: s.setSettingsTargetSection,
+    })),
+  );
 
   // 自定义强调色编辑状态
   const [isAccentModalOpen, setIsAccentModalOpen] = useState(false);

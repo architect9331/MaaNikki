@@ -16,6 +16,7 @@ from .quantity import read_count
 from .scanner import LEVEL, FocusRetryBudget, IncompleteObservation, RescanSlot, clean_text
 from .recovery import RecheckSlot
 from tall_window import is_capture_point_safe, window_hwnd
+from ui_grid.band_ocr import banded_ocr
 
 
 def resumable_observation(method):
@@ -294,7 +295,8 @@ class OrderedView:
                 and getattr(self, "labels", None) is not None):
             pass
         else:
-            self.labels = self.o.ocr(roi, frame)
+            ocr_fn = getattr(self.o, "ocr", None)
+            self.labels = ocr_fn(roi, frame) if ocr_fn is not None else banded_ocr(self.o.rt, roi, frame, threshold=0.65)
         # Stack counts share the page OCR, but are not level baselines and
         # must never create extra card rows or shift their coordinates.
         levels = [item for item in self.labels

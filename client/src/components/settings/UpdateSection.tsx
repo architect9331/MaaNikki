@@ -18,7 +18,9 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
+import { useShallow } from 'zustand/react/shallow';
 import {
   checkAndPrepareDownload,
   openMirrorChyanWebsite,
@@ -55,6 +57,20 @@ export function UpdateSection() {
     setMirrorChyanChannel,
     proxySettings,
     setProxySettings,
+  } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      interfaceTranslations: s.interfaceTranslations,
+      dataPath: s.dataPath,
+      language: s.language,
+      mirrorChyanSettings: s.mirrorChyanSettings,
+      setMirrorChyanCdk: s.setMirrorChyanCdk,
+      setMirrorChyanChannel: s.setMirrorChyanChannel,
+      proxySettings: s.proxySettings,
+      setProxySettings: s.setProxySettings,
+    })),
+  );
+  const {
     updateInfo,
     updateCheckLoading,
     setUpdateInfo,
@@ -69,7 +85,24 @@ export function UpdateSection() {
     installStatus,
     setInstallStatus,
     setShowInstallConfirmModal,
-  } = useAppStore();
+  } = useRuntimeStore(
+    useShallow((s) => ({
+      updateInfo: s.updateInfo,
+      updateCheckLoading: s.updateCheckLoading,
+      setUpdateInfo: s.setUpdateInfo,
+      setUpdateCheckLoading: s.setUpdateCheckLoading,
+      setShowUpdateDialog: s.setShowUpdateDialog,
+      downloadStatus: s.downloadStatus,
+      downloadProgress: s.downloadProgress,
+      setDownloadStatus: s.setDownloadStatus,
+      setDownloadProgress: s.setDownloadProgress,
+      setDownloadSavePath: s.setDownloadSavePath,
+      resetDownloadState: s.resetDownloadState,
+      installStatus: s.installStatus,
+      setInstallStatus: s.setInstallStatus,
+      setShowInstallConfirmModal: s.setShowInstallConfirmModal,
+    })),
+  );
 
   const [showCdk, setShowCdk] = useState(false);
   const cdkInputRef = useRef<HTMLInputElement>(null);

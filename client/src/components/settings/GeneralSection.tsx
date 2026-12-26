@@ -18,7 +18,9 @@ import {
   Settings2,
 } from 'lucide-react';
 
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
+import { useShallow } from 'zustand/react/shallow';
 import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { defaultAddTaskPanelHeight, defaultWindowSize } from '@/types/config';
 import { isTauri } from '@/utils/paths';
@@ -56,9 +58,40 @@ export function GeneralSection() {
     setHelpImproveRouteTelemetry,
     setHelpImproveBlessingStats,
     setHelpImproveTaskStats,
-    setCurrentPage,
     projectInterface,
-  } = useAppStore();
+  } = useConfigStore(
+    useShallow((s) => ({
+      showOptionPreview: s.showOptionPreview,
+      setShowOptionPreview: s.setShowOptionPreview,
+      confirmBeforeDelete: s.confirmBeforeDelete,
+      setConfirmBeforeDelete: s.setConfirmBeforeDelete,
+      minimizeToTray: s.minimizeToTray,
+      setMinimizeToTray: s.setMinimizeToTray,
+      setRightPanelWidth: s.setRightPanelWidth,
+      setRightPanelCollapsed: s.setRightPanelCollapsed,
+      setAddTaskPanelHeight: s.setAddTaskPanelHeight,
+      instances: s.instances,
+      autoStartInstanceId: s.autoStartInstanceId,
+      setAutoStartInstanceId: s.setAutoStartInstanceId,
+      autoRunOnLaunch: s.autoRunOnLaunch,
+      setAutoRunOnLaunch: s.setAutoRunOnLaunch,
+      autoStartRemovedInstanceName: s.autoStartRemovedInstanceName,
+      autoClearLogsOnLaunch: s.autoClearLogsOnLaunch,
+      setAutoClearLogsOnLaunch: s.setAutoClearLogsOnLaunch,
+      helpImproveSoftware: s.helpImproveSoftware,
+      helpImproveRouteTelemetry: s.helpImproveRouteTelemetry,
+      helpImproveBlessingStats: s.helpImproveBlessingStats,
+      helpImproveTaskStats: s.helpImproveTaskStats,
+      runResultWebhook: s.runResultWebhook,
+      setRunResultWebhook: s.setRunResultWebhook,
+      setHelpImproveSoftware: s.setHelpImproveSoftware,
+      setHelpImproveRouteTelemetry: s.setHelpImproveRouteTelemetry,
+      setHelpImproveBlessingStats: s.setHelpImproveBlessingStats,
+      setHelpImproveTaskStats: s.setHelpImproveTaskStats,
+      projectInterface: s.projectInterface,
+    })),
+  );
+  const setCurrentPage = useRuntimeStore((s) => s.setCurrentPage);
 
   // 调试 / 开发版本禁用遥测开关（不可开启）
   const telemetryBlocked = isTelemetryBlockedByBuild(projectInterface);
@@ -144,7 +177,7 @@ export function GeneralSection() {
       );
 
       await currentWindow.center();
-      useAppStore.getState().setWindowPosition(undefined);
+      useConfigStore.getState().setWindowPosition(undefined);
 
       setRightPanelWidth(320);
       setRightPanelCollapsed(false);

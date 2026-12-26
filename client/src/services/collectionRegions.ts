@@ -1,16 +1,14 @@
-import type { CraftingMaterialMeta, CraftingSketch, PlanMode, ScoringCatalog } from './scoring/types';
+import type {
+  CollectionRegion,
+  CraftingMaterialMeta,
+  CraftingSketch,
+  PlanMode,
+  RegionFilterConfig,
+  RegionPriorityMode,
+  ScoringCatalog,
+} from './scoring/types';
 
-export type CollectionRegion = 'wishfield' | 'izhan' | 'xixiya';
-export type RegionPriorityMode = 'global' | 'ordered';
-
-export interface RegionFilterConfig {
-  /** Enabled regions included in all/power collection scope (non-empty). */
-  enabled: CollectionRegion[];
-  /** 'global' = cross-region optimal; 'ordered' = farm strictly in `order`. */
-  priority: RegionPriorityMode;
-  /** Priority order used when `priority === 'ordered'`. */
-  order: CollectionRegion[];
-}
+export type { CollectionRegion, RegionFilterConfig, RegionPriorityMode };
 
 export const ALL_REGIONS: readonly CollectionRegion[] = ['wishfield', 'izhan', 'xixiya'];
 export const DEFAULT_REGION_ORDER: readonly CollectionRegion[] = ['xixiya', 'izhan', 'wishfield'];

@@ -11,7 +11,9 @@ import { useTranslation } from 'react-i18next';
 import { Eraser, Copy, ChevronUp, ChevronDown, Archive, ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import clsx from 'clsx';
-import { useAppStore, type LogType } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useLogStore } from '@/stores/logStore';
+import type { LogEntry, LogType } from '@/stores/types';
 import { useShallow } from 'zustand/react/shallow';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import { isTauri } from '@/utils/paths';
@@ -20,7 +22,6 @@ import { ExportLogsModal } from './settings/ExportLogsModal';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { getAllLogsFromBackend } from '@/utils/logStdout';
 import { loadPersistedRuntimeLogs, mergeRuntimeLogs } from '@/utils/runtimeLogPersistence';
-import type { LogEntry } from '@/stores/types';
 
 const DEFAULT_VISIBLE_LOG_LIMIT = 500;
 const EXPANDED_LOG_LIMIT = 2000;
@@ -52,27 +53,28 @@ export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
     sidePanelExpanded,
     toggleSidePanelExpanded,
     selectedInstanceId,
-    clearLogs,
     setMaxLogsPerInstance,
-    logViewMode,
-    setLogViewMode,
-  } = useAppStore(
+  } = useConfigStore(
     useShallow((state) => ({
       sidePanelExpanded: state.sidePanelExpanded,
       toggleSidePanelExpanded: state.toggleSidePanelExpanded,
       selectedInstanceId: state.activeInstanceId,
-      clearLogs: state.clearLogs,
       setMaxLogsPerInstance: state.setMaxLogsPerInstance,
+    })),
+  );
+  const { clearLogs, logViewMode, setLogViewMode } = useLogStore(
+    useShallow((state) => ({
+      clearLogs: state.clearLogs,
       logViewMode: state.logViewMode,
       setLogViewMode: state.setLogViewMode,
     })),
   );
   const activeInstanceId = instanceId ?? selectedInstanceId;
-  // 只订阅当前实例的日志与实时状态，其他实例写日志时不触发本面板重渲染
-  const logs = useAppStore((state) =>
+  // 直接订阅独立的 useLogStore，只订阅当前实例的日志与实时状态
+  const logs = useLogStore((state) =>
     activeInstanceId ? state.instanceLogs[activeInstanceId] || EMPTY_LOGS : EMPTY_LOGS,
   );
-  const liveStatus = useAppStore((state) =>
+  const liveStatus = useLogStore((state) =>
     activeInstanceId ? state.instanceLiveStatus[activeInstanceId] ?? null : null,
   );
   const { state: menuState, show: showMenu, hide: hideMenu } = useContextMenu();
@@ -165,16 +167,16 @@ export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
           }));
         }
 
-        const store = useAppStore.getState();
+        const logState = useLogStore.getState();
         const restoredPersistentLogs = loadPersistedRuntimeLogs(targetLimit);
         const mergedLogs = mergeRuntimeLogs(
           targetLimit,
-          store.instanceLogs,
+          logState.instanceLogs,
           restoredBackendLogs,
           restoredPersistentLogs,
         );
 
-        useAppStore.setState({ instanceLogs: mergedLogs });
+        useLogStore.setState({ instanceLogs: mergedLogs });
         setMaxLogsPerInstance(targetLimit);
         setVisibleLogLimit(targetLimit);
       } catch {

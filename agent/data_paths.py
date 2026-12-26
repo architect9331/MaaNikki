@@ -27,7 +27,6 @@ _REQUIRED_OVERLAY_FILES = (
     "resource/model/blessing_identity.onnx",
     "resource/model/blessing_badge.json",
     "resource/model/blessing_badge.onnx",
-    "resource/model/blessing_badge.npz",
     "resource/model/blessing_level.json",
     "resource/model/blessing_level.onnx",
 )

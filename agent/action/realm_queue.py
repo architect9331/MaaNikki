@@ -10,7 +10,7 @@ from task_control import TaskStopped
 from daily import run_state
 from daily.gameplay import Gameplay
 from daily.runtime import Executors, parameters
-from collection.double_rewards import DoubleRunSummary, run_double_priority
+from action.double_rewards import DoubleRunSummary, run_double_priority
 from collection.material_pursuit import run_material_goals
 from collection.realm_goals import GOAL_LABELS, parse_realm_queue
 from .blessing_pursuit import glow_shortfall

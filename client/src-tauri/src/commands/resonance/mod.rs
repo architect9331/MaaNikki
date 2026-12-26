@@ -136,7 +136,7 @@ fn load_catalog() -> Arc<Catalog> {
         }
     }
     Arc::new(
-        serde_json::from_str(include_str!("../../data/resonance_catalog.json"))
+        serde_json::from_str(super::data_update::EMBEDDED_RESONANCE_JSON)
             .expect("embedded resonance catalog"),
     )
 }

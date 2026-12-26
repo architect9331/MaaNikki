@@ -6,7 +6,7 @@
 // - 埋点主体在 Rust（sentry Rust SDK），前端仅做接线，网络发送不阻塞主流程。
 // - WebUI（非 Tauri）远程模式不初始化，仅本机 Tauri 进程上报。
 
-import { isDebugVersion } from '@/services/updateService';
+import { isDebugVersion } from '@/utils/version';
 import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
 import type {
   OptionDefinition,

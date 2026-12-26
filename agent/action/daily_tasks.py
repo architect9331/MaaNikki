@@ -46,7 +46,7 @@ class DailyRun(Executors):
             return select_energy(pending, predicted, preferred)
         from account_state import AccountState
         from action.blessing_pursuit import glow_shortfall
-        from collection.double_rewards import load_realm_policy, material_mode_uses_default, overview_double_badges
+        from action.double_rewards import load_realm_policy, material_mode_uses_default, overview_double_badges
         from collection.material_pursuit import goal_missing_baseline, load_catalogs, pick_realm_material_deficit
         from daily.gameplay import Gameplay
 

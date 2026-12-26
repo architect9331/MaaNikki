@@ -2,7 +2,8 @@ import { useTranslation } from 'react-i18next';
 import { Globe, Server, EthernetPort, ExternalLink } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { isTauri, loggers } from '@/utils';
-import { useAppStore } from '@/stores/appStore.ts';
+import { useConfigStore } from '@/stores/configStore';
+import { useShallow } from 'zustand/react/shallow';
 import { SwitchButton } from '@/components/FormControls.tsx';
 import clsx from 'clsx';
 
@@ -15,7 +16,16 @@ export function WebServerSection() {
     setWebServerEnabled,
     webServerPort: configuredPort,
     setWebServerPort: setConfiguredPort,
-  } = useAppStore();
+  } = useConfigStore(
+    useShallow((s) => ({
+      allowLanAccess: s.allowLanAccess,
+      setAllowLanAccess: s.setAllowLanAccess,
+      webServerEnabled: s.webServerEnabled,
+      setWebServerEnabled: s.setWebServerEnabled,
+      webServerPort: s.webServerPort,
+      setWebServerPort: s.setWebServerPort,
+    })),
+  );
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
   const [portInput, setPortInput] = useState(String(configuredPort));
   const [webServerPort, setWebServerPort] = useState<number>(0);

@@ -14,7 +14,22 @@ import numpy as np
 
 from account_state import AccountState, game_day
 from daily.settings import ROOT
-from tall_window import clamp_capture_park_point, safe_capture_y_range, tall_window, window_hwnd
+from tall_window import safe_capture_y_range, tall_window, window_hwnd
+from ui_grid.band_ocr import extract_ocr_items, ocr_upscaled_roi
+from ui_grid.lattice import (
+    LatticeSearchSpec,
+    detect_occupied_rows,
+    detect_periodic_rows,
+    has_card_texture,
+)
+from ui_grid.scroller import (
+    ScrollProfile,
+    advance_with_fallback,
+    grids_visually_same,
+    scroll_and_park,
+    scroll_to_top,
+)
+from wardrobe.progress import wardrobe_snapshot, wardrobe_snapshot_key
 
 
 HEADER_ROI = [65, 15, 240, 48]
@@ -30,6 +45,20 @@ TAB_BAR_X_MAX = 860
 TAB_PROBE_XS = (457, 539, 621, 703, 785, 832, 375, 334)
 _TAB1_EXCLUDED_KEYWORDS = ("养成", "養成", "家园", "家園", "建筑", "建築", "家具", "染色", "染料", "外观", "外觀")
 GRID_SCROLL_TARGET = [420, 360]
+
+BACKPACK_SCROLL_PROFILE = ScrollProfile(
+    target=(420, 360),
+    park_point=(640, 36),
+    clamp_park=True,
+    pre_pause=0.10,
+    post_pause=0.32,
+    park_pause=0.12,
+    top_dy_regular=14400,
+    top_dy_tall=24000,
+    top_wait=0.28,
+    top_max_steps=12,
+    double_scroll_confirm=True,
+)
 
 FIRST_X = 42
 COL_PITCH = 96
@@ -88,13 +117,6 @@ def required_tabs_for_mids(needed_mids: dict[str, int] | None) -> set[int]:
     return tabs
 
 
-def wardrobe_snapshot(role: dict) -> dict:
-    wardrobe = role.get("wardrobe") or {}
-    snapshot = wardrobe.get("inventory") if (wardrobe.get("inventory") or {}).get("complete") else (
-        wardrobe.get("last_scan") or wardrobe.get("inventory") or {})
-    return snapshot if isinstance(snapshot, dict) else {}
-
-
 def renewal_source(mats: dict) -> str:
     """Which data drives the 焕新 goal: the wardrobe plan, or fixed material targets."""
     plan = mats.get("renewal_plan") if isinstance(mats.get("renewal_plan"), dict) else None
@@ -107,13 +129,6 @@ def renewal_source(mats: dict) -> str:
             and any(int(value or 0) > 0 for value in (glow_plan.get("targets") or {}).values())):
         return "targets"
     return "plan"
-
-
-def wardrobe_snapshot_key(role: dict) -> str:
-    snapshot = wardrobe_snapshot(role)
-    if not snapshot:
-        return ""
-    return f"{snapshot.get('updated_at') or ''}:{snapshot.get('scanned_count') or 0}"
 
 
 def normalize_name(text: str) -> str:
@@ -369,39 +384,28 @@ def detect_grid_rows(frame: np.ndarray, grid_top: int = GRID_TOP, grid_bottom: i
     top_edge = np.mean([gy_abs[:, sl].mean(axis=1) for sl in cols], axis=0)
     interior_tex = np.mean([gx_abs[:, sl].mean(axis=1) for sl in cols], axis=0)
 
-    def _eval_lattice(phase: float, pitch: float) -> tuple[float, list[int]]:
-        ys: list[int] = []
-        k = 0
-        while True:
-            cy = int(round(grid_top - 30 + phase + k * pitch))
-            k += 1
-            if cy > grid_bottom - 88:
-                break
-            if cy >= grid_top - 4:
-                ys.append(cy)
-        if not ys:
-            return -1e9, []
-        sc = 0.0
-        for cy in ys:
-            te = float(np.max(top_edge[max(0, cy - 3):cy + 2]))
-            be = float(np.max(top_edge[cy + 84:min(len(top_edge), cy + 90)]))
-            mid = float(np.mean(interior_tex[cy + 10:cy + 62]))
-            gap_end = min(len(interior_tex), cy + 107)
-            gap = float(np.mean(interior_tex[cy + 92:gap_end])) if gap_end > cy + 94 else 0.0
-            sc += (te + be) * 4.0 + (mid - gap) * 8.0
-        return sc / len(ys), ys
+    def _score_row(cy: int) -> float:
+        te = float(np.max(top_edge[max(0, cy - 3):cy + 2]))
+        be = float(np.max(top_edge[cy + 84:min(len(top_edge), cy + 90)]))
+        mid = float(np.mean(interior_tex[cy + 10:cy + 62]))
+        gap_end = min(len(interior_tex), cy + 107)
+        gap = float(np.mean(interior_tex[cy + 92:gap_end])) if gap_end > cy + 94 else 0.0
+        return (te + be) * 4.0 + (mid - gap) * 8.0
 
-    best_score, best_ys, best_phase = -1e9, [], 0.0
-    for phase in np.linspace(0, ROW_PITCH_EXACT, 114, endpoint=False):
-        sc, ys = _eval_lattice(float(phase), ROW_PITCH_EXACT)
-        if sc > best_score:
-            best_score, best_ys, best_phase = sc, ys, float(phase)
-    for pitch in np.linspace(ROW_PITCH_EXACT - 0.15, ROW_PITCH_EXACT + 0.15, 11):
-        for phase in best_phase + np.linspace(-2.0, 2.0, 9):
-            sc, ys = _eval_lattice(float(phase), float(pitch))
-            if sc > best_score:
-                best_score, best_ys = sc, ys
-    return [cy for cy in best_ys if cy >= grid_top and cy + 88 <= grid_bottom]
+    spec = LatticeSearchSpec(
+        nominal_pitch=ROW_PITCH_EXACT,
+        coarse_steps=114,
+        pitch_delta=0.15,
+        pitch_steps=11,
+        phase_delta=2.0,
+        phase_steps=9,
+        origin_y=float(grid_top - 30),
+        min_eval_y=float(grid_top - 4),
+        max_eval_y=float(grid_bottom - 88),
+        min_keep_y=grid_top,
+        max_keep_y=grid_bottom - 88,
+    )
+    return detect_periodic_rows(spec, _score_row)
 
 
 def is_cell_occupied(frame: np.ndarray, cy: int, col: int) -> bool:
@@ -411,11 +415,7 @@ def is_cell_occupied(frame: np.ndarray, cy: int, col: int) -> bool:
     crop = frame[cy:cy + ICON_SIZE, cx:cx + ICON_SIZE]
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     std = float(np.std(gray[:64, :]))
-    # Reject translucent sky/gradient slots that have smooth background std without sharp icon strokes.
-    inner = gray[8:64, 8:76].astype(np.int16)
-    dx = np.abs(np.diff(inner, axis=1))[:-1, :]
-    dy = np.abs(np.diff(inner, axis=0))[:, :-1]
-    if std >= 4.5 and float(((dx + dy) > 18).mean()) >= 0.004:
+    if std >= 4.5 and has_card_texture(gray[8:64, 8:76], min_std=0.0, edge_threshold=18, min_edge_ratio=0.004):
         return True
     badge = gray[67:81, 34:78]
     badge_bright = int(np.sum(badge > 215))
@@ -424,11 +424,9 @@ def is_cell_occupied(frame: np.ndarray, cy: int, col: int) -> bool:
 
 
 def _pick_best_badge_qty(ocr_res) -> int | None:
-    if not ocr_res or not ocr_res.hit:
+    items = extract_ocr_items(ocr_res)
+    if not items:
         return None
-    items = getattr(ocr_res, "filtered_results", None) or (
-        [ocr_res.best_result] if ocr_res.best_result is not None else []
-    )
     ranked: list[tuple[float, int]] = []
     for item in items:
         qty = parse_badge_quantity(getattr(item, "text", "") or "")
@@ -443,21 +441,14 @@ def read_badge_qty_single(rt, frame: np.ndarray, col: int, cy: int) -> int | Non
     cx = FIRST_X + col * COL_PITCH
     y0, y1 = max(0, cy + 62), min(frame.shape[0], cy + 90)
     x0, x1 = max(0, cx + 10), min(frame.shape[1], cx + 88)
-    crop = frame[y0:y1, x0:x1]
-    if crop.size == 0:
-        return None
-    upscaled = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-    padded = cv2.copyMakeBorder(upscaled, 12, 12, 12, 12, cv2.BORDER_REPLICATE)
-    h, w = padded.shape[:2]
-    res = rt.recognize("MaaNikki_Daily_OCR", {
-        "roi": [0, 0, w, h],
-        "expected": r"[0-9][0-9.,kK万wW]*",
-        "threshold": 0.35,
-    }, image=padded)
+    roi = [x0, y0, x1 - x0, y1 - y0]
+    res = ocr_upscaled_roi(
+        rt, frame, roi, expected=r"[0-9][0-9.,kK万wW]*", threshold=0.35, scale=3.0, pad=12,
+    )
     qty = _pick_best_badge_qty(res)
     if qty is None:
         res2 = rt.recognize("MaaNikki_Daily_OCR", {
-            "roi": [x0, y0, x1 - x0, y1 - y0],
+            "roi": roi,
             "expected": r"[0-9][0-9.,kK万wW]*",
             "threshold": 0.35,
         }, image=frame)
@@ -498,19 +489,17 @@ def batch_read_badge_qtys(rt, frame: np.ndarray, cells: list[tuple[int, int]]) -
             "threshold": 0.55,
         }, image=sheet)
         by_tile: dict[int, list[tuple[float, float, str]]] = {}
-        if ocr_res and ocr_res.hit:
-            items = getattr(ocr_res, "filtered_results", []) or [ocr_res.best_result]
-            for item in items:
-                txt = (getattr(item, "text", "") or "").strip()
-                if not txt or not re.search(r"\d", txt):
-                    continue
-                bx, by, bw, bh = list(item.box)
-                tcx, tcy = bx + bw / 2.0, by + bh / 2.0
-                r_idx, c_idx = int(tcy // tile_h), int(tcx // tile_w)
-                t_idx = r_idx * 3 + c_idx
-                if 0 <= t_idx < len(batch):
-                    sc = float(getattr(item, "score", 0.0) or 0.0)
-                    by_tile.setdefault(t_idx, []).append((bx, sc, txt))
+        for item in extract_ocr_items(ocr_res):
+            txt = (getattr(item, "text", "") or "").strip()
+            if not txt or not re.search(r"\d", txt):
+                continue
+            bx, by, bw, bh = list(item.box)
+            tcx, tcy = bx + bw / 2.0, by + bh / 2.0
+            r_idx, c_idx = int(tcy // tile_h), int(tcx // tile_w)
+            t_idx = r_idx * 3 + c_idx
+            if 0 <= t_idx < len(batch):
+                sc = float(getattr(item, "score", 0.0) or 0.0)
+                by_tile.setdefault(t_idx, []).append((bx, sc, txt))
         for idx, cell_key in enumerate(batch):
             raw_parts = by_tile.get(idx, [])
             if any(sc >= 0.80 for _, sc, _ in raw_parts):
@@ -524,17 +513,16 @@ def batch_read_badge_qtys(rt, frame: np.ndarray, cells: list[tuple[int, int]]) -
 
 
 def read_top_bling(rt, frame: np.ndarray) -> int | None:
-    x, y, w, h = BLING_ROI
-    crop = frame[y:y + h, x:x + w]
-    if crop.size == 0:
-        return None
-    upscaled = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-    padded = cv2.copyMakeBorder(upscaled, 12, 12, 12, 12, cv2.BORDER_REPLICATE)
-    res = rt.recognize("MaaNikki_Daily_OCR", {
-        "roi": [0, 0, padded.shape[1], padded.shape[0]],
-        "only_rec": True,
-        "expected": r"^\s*[0-9][0-9,\s|/]*$",
-    }, image=padded)
+    res = ocr_upscaled_roi(
+        rt,
+        frame,
+        BLING_ROI,
+        expected=r"^\s*[0-9][0-9,\s|/]*$",
+        threshold=None,
+        scale=3.0,
+        pad=12,
+        only_rec=True,
+    )
     if not res or not res.hit:
         return None
     raw = getattr(res.best_result, "text", "") or ""
@@ -550,22 +538,13 @@ def _grid_box(frame: np.ndarray) -> tuple[int, int]:
 
 
 def _detect_occupied_grid_rows(frame: np.ndarray, row_ys: list[int]) -> list[tuple[int, list[int]]]:
-    """Return [(cy, occupied_cols)] for the rendered block of occupied grid rows in this frame.
-
-    Note: an empty row below occupied rows does NOT guarantee the scrollable list has ended —
-    in 1280x5120 tall windows, the game's virtualized/masked backpack grid only renders ~38 rows
-    (down to y≈4430), leaving the remaining rows blank even when more items exist below.
-    End-of-list must therefore always be confirmed by scrolling.
-    """
-    rows: list[tuple[int, list[int]]] = []
-    for cy in row_ys:
-        occ_cols = [col for col in range(8) if is_cell_occupied(frame, cy, col)]
-        if not occ_cols:
-            if rows:
-                break
-            continue
-        rows.append((cy, occ_cols))
-    return rows
+    """Return [(cy, occupied_cols)] for the rendered block of occupied grid rows in this frame."""
+    return detect_occupied_rows(
+        row_ys,
+        8,
+        lambda cy, col: is_cell_occupied(frame, cy, col),
+        stop_on_partial_left_aligned=False,
+    )
 
 
 def _same_grid(
@@ -573,68 +552,41 @@ def _same_grid(
     second: np.ndarray | None,
     occupied_rows: list[tuple[int, int]] | None = None,
 ) -> bool:
-    if first is None or second is None or first.shape != second.shape:
-        return False
-    if occupied_rows:
-        scores: list[float] = []
-        f_gray = cv2.cvtColor(first, cv2.COLOR_BGR2GRAY)
-        s_gray = cv2.cvtColor(second, cv2.COLOR_BGR2GRAY)
-        picks = occupied_rows if len(occupied_rows) <= 3 else [
-            occupied_rows[0], occupied_rows[len(occupied_rows) // 2], occupied_rows[-1]
-        ]
-        for cy, n_cols in picks:
-            y0, y1 = max(GRID_TOP, cy + 4), min(first.shape[0] - GRID_BOTTOM_MARGIN, cy + ICON_SIZE - 4)
-            x0, x1 = FIRST_X + 4, min(first.shape[1] - 20, FIRST_X + max(1, n_cols) * COL_PITCH - 14)
-            if y1 - y0 < 40 or x1 - x0 < 60:
-                continue
-            p1 = f_gray[y0:y1, x0:x1]
-            s_y0, s_y1 = max(0, y0 - 2), min(second.shape[0], y1 + 2)
-            p2 = s_gray[s_y0:s_y1, x0:x1]
-            if float(np.std(p1)) < 4.0 or p2.shape[0] < p1.shape[0]:
-                continue
-            scores.append(float(np.max(cv2.matchTemplate(p2, p1, cv2.TM_CCOEFF_NORMED))))
-        if scores:
-            return float(np.median(scores)) >= 0.94
-    y0, y1 = _grid_box(first)
-    diff = cv2.absdiff(first[y0:y1, 42:806], second[y0:y1, 42:806])
-    return float(np.mean(diff)) < 1.5 or float(np.mean(diff > 24)) < 0.015
+    def _row_band(img: np.ndarray, cy: int, n_cols: int):
+        y0, y1 = max(GRID_TOP, cy + 4), min(img.shape[0] - GRID_BOTTOM_MARGIN, cy + ICON_SIZE - 4)
+        x0, x1 = FIRST_X + 4, min(img.shape[1] - 20, FIRST_X + max(1, n_cols) * COL_PITCH - 14)
+        if y1 - y0 < 40 or x1 - x0 < 60:
+            return None
+        return y0, y1, x0, x1
+
+    def _fallback_slice(img: np.ndarray):
+        y0, y1 = _grid_box(img)
+        return y0, y1, 42, 806
+
+    return grids_visually_same(
+        first,
+        second,
+        occupied_rows=occupied_rows,
+        row_band_fn=_row_band,
+        fallback_slice_fn=_fallback_slice,
+        ncc_threshold=0.94,
+        min_patch_std=4.0,
+    )
 
 
 def _scroll_grid_and_park(rt, dy: int, wait_seconds: float) -> np.ndarray | None:
-    park_pt = clamp_capture_park_point(
-        window_hwnd(rt),
-        [640, 36],
-        capture_size=rt._pointer_guard_context()[1],
-    )
-    if (not rt.action("TouchMove", target=GRID_SCROLL_TARGET)
-            or not rt.pause(0.1)
-            or not rt.action("Scroll", target=GRID_SCROLL_TARGET, dx=0, dy=dy)
-            or not rt.pause(wait_seconds)
-            or not rt.action("TouchMove", target=park_pt)
-            or not rt.pause(0.12)):
-        return None
-    return rt.capture()
+    return scroll_and_park(rt, dy, BACKPACK_SCROLL_PROFILE, wait_seconds=wait_seconds, capture=True)
 
 
 def _scroll_to_top(rt) -> np.ndarray | None:
-    frame = rt.capture()
-    if frame is None:
-        return None
-    scroll_dy = 24000 if frame.shape[0] > 1200 else 14400
-    for _ in range(12):
-        if rt.stopped or frame is None:
-            return None
-        grid_bottom = frame.shape[0] - GRID_BOTTOM_MARGIN
-        row_ys = detect_grid_rows(frame, grid_top=GRID_TOP, grid_bottom=grid_bottom)
-        occ_rows = _detect_occupied_grid_rows(frame, row_ys)
+    def _same(before: np.ndarray, after: np.ndarray) -> bool:
+        grid_bottom = before.shape[0] - GRID_BOTTOM_MARGIN
+        row_ys = detect_grid_rows(before, grid_top=GRID_TOP, grid_bottom=grid_bottom)
+        occ_rows = _detect_occupied_grid_rows(before, row_ys)
         occ_anchors = [(cy, len(cols)) for cy, cols in occ_rows]
-        after = _scroll_grid_and_park(rt, scroll_dy, 0.28)
-        if after is None:
-            return None
-        if _same_grid(frame, after, occ_anchors):
-            return after
-        frame = after
-    return frame
+        return _same_grid(before, after, occ_anchors)
+
+    return scroll_to_top(rt, BACKPACK_SCROLL_PROFILE, same_fn=_same)
 
 
 def _measure_scroll_delta(
@@ -926,46 +878,37 @@ def _scan_tab(
                     want_px = min(330.0, max(180.0, (min_target_row - max_visible_row - 1) * ROW_PITCH_EXACT))
             step_dy = -max(40, min(200, round(want_px / rate)))
 
-        moved = False
-        for attempt_dy in (step_dy, step_dy // 2, step_dy // 4):
-            after = _scroll_grid_and_park(rt, attempt_dy, 0.32)
-            if after is None:
-                return counts, stats, deferred_slots
-            same = _same_grid(frame, after, occ_anchors)
-            delta = 0 if same else _measure_scroll_delta(frame, after, occ_anchors)
-            if same or delta == 0:
-                # Retry once to rule out a dropped Slate scroll event before concluding end of list.
-                after = _scroll_grid_and_park(rt, attempt_dy, 0.32)
-                if after is None:
-                    return counts, stats, deferred_slots
-                same = _same_grid(frame, after, occ_anchors)
-                delta = 0 if same else _measure_scroll_delta(frame, after, occ_anchors)
-                if same or delta == 0:
-                    if blocked_cy is not None:
-                        # Tail rows are stuck below safe work area: count confident cells and defer clicks to normal view.
-                        at_bottom_stuck = True
-                        moved = True
-                        break
-                    if target_slots is None:
-                        stats["traversed"] = True
-                    else:
-                        stats["traversed"] = not remaining_targets
-                    finish()
-                    return counts, stats, deferred_slots
-            rt.log(f"背包滚动：第 {tab} 页 dy={attempt_dy}，测得位移 {delta}，"
-                   f"累计 {scroll_y}{'（未变化）' if same else ''}。", detail=True)
-            if delta is not None and delta > 0:
-                if attempt_dy != 0:
-                    px_per_unit = max(0.08, min(2.0, delta / abs(attempt_dy)))
-                scroll_y += delta
-                frame = after
-                moved = True
-                break
-            # Overshot overlap window -> restore cursor on grid, rewind upward, and retry smaller step.
-            if _scroll_grid_and_park(rt, -attempt_dy, 0.25) is None:
-                return counts, stats, deferred_slots
-        if not moved:
-            break
+        adv = advance_with_fallback(
+            rt,
+            frame,
+            step_dy,
+            BACKPACK_SCROLL_PROFILE,
+            same_fn=lambda before, after: _same_grid(before, after, occ_anchors),
+            measure_fn=lambda before, after: _measure_scroll_delta(before, after, occ_anchors),
+            undo_wait=0.25,
+            on_attempt=lambda dy, same, delta: rt.log(
+                f"背包滚动：第 {tab} 页 dy={dy}，测得位移 {delta}，"
+                f"累计 {scroll_y}{'（未变化）' if same else ''}。",
+                detail=True,
+            ),
+        )
+        if adv.frame is None and not adv.at_bottom:
+            return counts, stats, deferred_slots
+        if adv.at_bottom:
+            if blocked_cy is not None:
+                # Tail rows are stuck below safe work area: count confident cells and defer clicks to normal view.
+                at_bottom_stuck = True
+                continue
+            stats["traversed"] = True if target_slots is None else (not remaining_targets)
+            finish()
+            return counts, stats, deferred_slots
+        if adv.moved and adv.delta is not None and adv.delta > 0 and adv.frame is not None:
+            if adv.attempt_dy:
+                px_per_unit = max(0.08, min(2.0, adv.delta / abs(adv.attempt_dy)))
+            scroll_y += adv.delta
+            frame = adv.frame
+            continue
+        break
     return counts, stats, deferred_slots
 
 

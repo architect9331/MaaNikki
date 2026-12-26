@@ -19,7 +19,8 @@ import { isTauri } from '@/utils/paths';
 import i18n from '@/i18n';
 import { apiDelete, apiGet, apiPost, apiPut, getApiBase } from '@/utils/backendApi';
 import * as wsService from '@/services/wsService';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { registerSaveDrawHandler, useRuntimeStore } from '@/stores/runtimeStore';
 import { isUpdateInstalledPendingRestart } from '@/services/updateService';
 import { isDeveloperTask, ROUTE_TEST_ENTRY } from '@/utils/developerTasks';
 
@@ -81,7 +82,7 @@ async function fetchScreenshotDataUrl(instanceId: string): Promise<string> {
 
 function syncMaaVersionToStore(version: string): void {
   try {
-    useAppStore.getState().setMaaInitialized(true, version);
+    useRuntimeStore.getState().setMaaInitialized(true, version);
   } catch (err) {
     log.debug('同步 MaaFramework 版本到 store 失败:', err);
   }
@@ -306,7 +307,7 @@ export const maaService = {
     } else {
       await invoke('maa_destroy_instance', { instanceId });
     }
-    useAppStore.getState().clearCallbackIds(instanceId);
+    useRuntimeStore.getState().clearCallbackIds(instanceId);
     log.info('销毁实例成功:', instanceId);
   },
 
@@ -410,7 +411,7 @@ export const maaService = {
     if (isUpdateInstalledPendingRestart()) {
       throw new Error('软件更新已安装完成，请先重启客户端后再运行任务。');
     }
-    const { projectInterface } = useAppStore.getState();
+    const { projectInterface } = useConfigStore.getState();
     if (entry === ROUTE_TEST_ENTRY || isDeveloperTask(projectInterface?.task.find((def) => def.entry === entry))) {
       throw new Error('开发者任务请在停止当前任务后，通过任务列表启动。');
     }
@@ -544,7 +545,7 @@ export const maaService = {
     if (isUpdateInstalledPendingRestart()) {
       throw new TaskStartRejectedError('软件更新已安装完成，请先重启客户端后再运行任务。');
     }
-    const { devMode, projectInterface, helpImproveRouteTelemetry, helpImproveBlessingStats } = useAppStore.getState();
+    const { devMode, projectInterface, helpImproveRouteTelemetry, helpImproveBlessingStats } = useConfigStore.getState();
     const hasDeveloperTask = tasks.some((task) => task.entry === ROUTE_TEST_ENTRY ||
       isDeveloperTask(projectInterface?.task.find((def) => def.entry === task.entry)));
     if (hasDeveloperTask && !devMode) {
@@ -987,5 +988,8 @@ export const maaService = {
     }
   },
 };
+
+// 注册调试图像开关处理器到 runtimeStore，避免 store 反向依赖 maaService
+registerSaveDrawHandler((enabled) => maaService.setSaveDraw(enabled));
 
 export default maaService;

@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +32,10 @@ SOURCE_FILES = ("interface.json", ".gitignore", ".gitattributes", ".node-version
 RUNTIME_DIRS = ("agent", "ai", "resource", "tasks", "options")
 GENERATED_DIRS = {"node_modules", "target", "dist", "__pycache__", ".git", "schemas", ".cloudflare", ".wrangler"}
 GENERATED_SUFFIXES = {".pyc", ".pyo", ".pdb"}
+EXCLUDED_SOURCE_PREFIXES = (
+    ("scripts", "qq_notifier"),
+    ("scripts", "stats_worker"),
+)
 LOCAL_HELPER_PATTERNS = (
     "AGENTS*.md", "CLAUDE*.md", "GEMINI*.md", "SKILL.md",
     ".agents", ".codex", ".claude", ".gemini", ".cursor", ".windsurf",
@@ -41,6 +44,11 @@ LOCAL_HELPER_PATTERNS = (
     ".roorules", ".roomodes", ".mcp.json", ".local",
 )
 LOCAL_GITHUB_HELPERS = {"copilot-instructions.md", "instructions", "prompts", "agents"}
+
+
+def is_excluded_source_path(path: Path) -> bool:
+    parts = path.relative_to(ROOT).parts
+    return any(parts[:len(prefix)] == prefix for prefix in EXCLUDED_SOURCE_PREFIXES)
 
 
 def is_local_helper(path: Path) -> bool:
@@ -88,6 +96,7 @@ def source_files():
                         and not any(part in GENERATED_DIRS for part in path.relative_to(ROOT).parts)
                         and path.suffix not in GENERATED_SUFFIXES
                         and not path.name.startswith((".env", ".dev.vars"))
+                        and not is_excluded_source_path(path)
                         and not is_local_helper(path)):
                     seen.add(path)
                     yield path
@@ -103,19 +112,46 @@ def source_files():
         # Prune generated directories before descending (Cargo targets can be huge).
         for current, dirs, files in os.walk(directory):
             dirs[:] = sorted(d for d in dirs
-                             if d not in GENERATED_DIRS and not is_local_helper(Path(current) / d))
+                             if d not in GENERATED_DIRS
+                             and not is_excluded_source_path(Path(current) / d)
+                             and not is_local_helper(Path(current) / d))
             for filename in sorted(files):
                 path = Path(current) / filename
                 if (path.suffix not in GENERATED_SUFFIXES
                         and not filename.startswith((".env", ".dev.vars"))
+                        and not is_excluded_source_path(path)
                         and not is_local_helper(path)):
                     yield path
 
 
 def verify_data_overlay_allowlist():
+    overlay_path = ROOT / "build/data-overlay.json"
+    if not overlay_path.is_file():
+        raise ValueError(f"Missing data overlay manifest: {overlay_path}")
+    overlay_cfg = read_json(overlay_path)
+    if overlay_cfg.get("schema_version") != 1:
+        raise ValueError(f"Unsupported data-overlay.json schema_version: {overlay_cfg.get('schema_version')}")
+    allowed_list = overlay_cfg.get("allowed_overlay_files")
+    if not isinstance(allowed_list, list) or not allowed_list or not all(isinstance(p, str) and p for p in allowed_list):
+        raise ValueError("build/data-overlay.json must declare a non-empty string list 'allowed_overlay_files'")
+    allowed = set(allowed_list)
+
+    for target, spec in overlay_cfg.get("builtin_digests", {}).items():
+        if target not in allowed:
+            raise ValueError(f"builtin_digests target not in allowed_overlay_files: {target}")
+        src_rel = spec.get("source")
+        if not isinstance(src_rel, str) or not src_rel:
+            raise ValueError(f"builtin_digests entry missing 'source' for {target}")
+        src_path = ROOT / src_rel
+        if not src_path.is_file():
+            raise ValueError(f"builtin_digests source file missing: {src_rel}")
+        if src_path.stat().st_size != spec.get("size") or sha256(src_path) != spec.get("sha256"):
+            raise ValueError(
+                f"builtin_digests mismatch for {target} ({src_rel}); update build/data-overlay.json"
+            )
+
     pub_path = ROOT / "scripts/publish_data.py"
-    rs_path = ROOT / "client/src-tauri/src/commands/data_update.rs"
-    if not pub_path.is_file() or not rs_path.is_file():
+    if not pub_path.is_file():
         return
     tree = ast.parse(pub_path.read_text(encoding="utf-8-sig"), filename=str(pub_path))
     published_targets: set[str] = set()
@@ -129,16 +165,11 @@ def verify_data_overlay_allowlist():
         if target_name in {"CATALOG_FILES", "MODEL_FILES"} and value_node is not None:
             for pair in ast.literal_eval(value_node):
                 published_targets.add(str(pair[1]))
-    rs_text = rs_path.read_text(encoding="utf-8-sig")
-    match = re.search(r"const\s+ALLOWED_OVERLAY_FILES\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];", rs_text, re.DOTALL)
-    if not match:
-        raise ValueError("Unable to parse ALLOWED_OVERLAY_FILES in data_update.rs")
-    allowed = set(re.findall(r'"([^"]+)"', match.group(1)))
     missing = sorted(published_targets - allowed)
     if missing:
         raise ValueError(
-            "publish_data.py publishes overlay target(s) missing from data_update.rs "
-            f"ALLOWED_OVERLAY_FILES: {missing}"
+            "publish_data.py publishes overlay target(s) missing from build/data-overlay.json "
+            f"allowed_overlay_files: {missing}"
         )
 
 

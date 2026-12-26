@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 
+from core.file_lock import file_lock
 from file_io import write_json
 from client_config import config_dir
 
@@ -66,29 +67,8 @@ def read_json(path, default=None):
 
 @contextmanager
 def account_lock(root):
-    path = config_dir(root) / "accounts/store.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as handle:
-        handle.seek(0, 2)
-        if handle.tell() == 0:
-            handle.write(b"0")
-            handle.flush()
-        handle.seek(0)
-        import os
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with file_lock(config_dir(root) / "accounts/store.lock"):
+        yield
 
 
 def parse_account_key(key) -> tuple[str, str] | None:
