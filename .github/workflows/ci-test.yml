@@ -19,6 +19,9 @@ jobs:
     name: Python Offline Tests & Release Check
     runs-on: windows-2022
     timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
