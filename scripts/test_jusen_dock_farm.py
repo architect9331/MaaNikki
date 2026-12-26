@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch, call
 import sys
 import unittest
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
@@ -177,6 +179,63 @@ class FarmingTests(unittest.TestCase):
         self.rt.ui.ability_page.assert_not_called()
         self.rt.ui.calendar.assert_not_called()
         self.rt._hold_binding.assert_not_called()
+
+    def test_shadow_checks_element_only_after_route_and_camp_confirmation(self):
+        rt = self.rt
+        events = []
+        camp = SimpleNamespace(x=farm.CAMP_FIGHT_X, y=farm.CAMP_FIGHT_Y)
+        def locate(**kwargs):
+            events.append("locate")
+            return camp if "route" in events else None
+
+        rt._locate_camp.side_effect = locate
+        rt._run_approach_route.side_effect = lambda name: events.append("route") or True
+        rt._enter_jihua_realm.side_effect = lambda: events.append("realm") or "entered"
+        rt._execute_shadow_charge = Mock()
+        with patch.object(rt, "_apply_plan"), patch.object(
+            farm.shadow_staff, "ensure_element", side_effect=lambda *args: events.append("element")
+        ):
+            self.assertTrue(rt.run({"suit": "shadow", "rounds": 1}))
+        self.assertEqual(events, ["locate", "route", "locate", "element", "realm"])
+
+    def test_shadow_missing_camp_never_switches_element(self):
+        self.rt._locate_camp.return_value = None
+        with patch.object(self.rt, "_apply_plan"), patch.object(farm.shadow_staff, "ensure_element") as check:
+            for navigate in (True, False):
+                self.assertFalse(self.rt.run({"suit": "shadow", "rounds": 1, "navigate": navigate}))
+        check.assert_not_called()
+        self.rt._hold_binding.assert_not_called()
+
+    def test_shadow_nonfinite_score_does_not_switch_element(self):
+        self.rt.capture.return_value = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for value in (np.nan, np.inf, -np.inf):
+            with patch.object(farm.shadow_staff.cv2, "matchTemplate", return_value=np.array([[value]])):
+                with self.assertRaisesRegex(NavigationError, "稳定识别"):
+                    farm.shadow_staff.ensure_element(self.rt, Mock(), parse_key("E"))
+        self.rt._hold_binding.assert_not_called()
+
+    def test_shadow_tinted_strokes_and_flat_background(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        icon = frame[468:496, 1174:1202]
+        for color in ((200, 214, 230), (196, 225, 207)):
+            frame[:] = color
+            self.assertLess(farm.shadow_staff.element_score(frame), 0.60)
+            frame[:] = (55, 110, 105)
+            icon[farm.shadow_staff._ELEMENT > 0] = color
+            self.assertGreaterEqual(farm.shadow_staff.element_score(frame), 0.60)
+
+    def test_shadow_staff_missing_box_then_right_edge_reuses_frame(self):
+        rt = self.rt
+        frames = [object(), object(), object()]
+        rt.capture.side_effect = frames
+        rt.recognize.side_effect = [SimpleNamespace(hit=True), SimpleNamespace(hit=True, box=None),
+                                    SimpleNamespace(hit=True, box=[1250, 200, 12, 20]),
+                                    SimpleNamespace(hit=True), SimpleNamespace(hit=True)]
+        farm.shadow_staff.select_staff(rt)
+        checks = rt.recognize.call_args_list
+        self.assertEqual(checks[-2].args[1]["roi"], [1221, 176, 59, 23])
+        self.assertIs(checks[-1].kwargs["image"], frames[-1])
+        self.assertEqual(rt.capture.call_count, 3)
 
     def test_shadow_charges_once_per_realm_and_rechecks_element(self):
         self.rt._nudge_to_point = Mock()
@@ -401,6 +460,16 @@ class FarmingTests(unittest.TestCase):
                          [call(db.CROWN[1], focus_generation=0)] * 2 +
                          [call(db.CONTEST_TARGET, focus_generation=0)])
 
+    def test_dragon_custom_key_labels_and_inputs(self):
+        with patch.object(farm, "refresh_monsters"):
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 1,
+                                         "burst_key": "F2", "dragon_r_key": "T"}))
+        self.assertEqual([c.args[1] for c in self.rt._hold_binding.call_args_list],
+                         [parse_key("F2"), parse_key("T")])
+        messages = [c.args[0] for c in self.rt.log.call_args_list]
+        self.assertTrue(any("按 F2 释放" in message for message in messages))
+        self.assertTrue(any("按 T，等待" in message for message in messages))
+
     def test_no_calendar_until_spirit_banner_after_r(self):
         events = []
         self.rt._hold_binding.side_effect = lambda inputs, key, seconds: events.append(key.code)
@@ -417,9 +486,10 @@ class FarmingTests(unittest.TestCase):
         with patch.object(farm, "refresh_monsters") as refresh, patch.object(farm, "time") as clock, \
              patch.object(rt, "_wait_dragon_return"), patch.object(farm, "spirit_visible", return_value=False):
             clock.monotonic.side_effect = range(0, 500, 3)
-            self.assertFalse(rt.run({"suit": "dragonbone", "rounds": 3}))
+            self.assertFalse(rt.run({"suit": "dragonbone", "rounds": 3, "dragon_r_key": "T"}))
         refresh.assert_called_once()
-        self.assertEqual([c.args[1].code for c in rt._hold_binding.call_args_list], [17, 82])
+        self.assertEqual([c.args[1].code for c in rt._hold_binding.call_args_list], [17, 84])
+        self.assertIn("按 T 后", farm.write_json.call_args.args[1]["stop_reason"])
 
     def test_pause_retries_only_after_stable_arena(self):
         rt = Mock(stopped=False, _focus_generation=0)

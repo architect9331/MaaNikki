@@ -1163,7 +1163,7 @@ class JusenDockFarmRun(Runtime):
         elapsed = (time.monotonic() - start) * 1000
         if inputs.generation != generation:
             raise NavigationError("影套蓄力期间前台输入中断，已停止。")
-        self.log(f"影套蓄力设定 {charge_ms} 毫秒，长按调用耗时 {elapsed:.1f} 毫秒。")
+        self.log(f"影套蓄力设定 {charge_ms} 毫秒，长按调用耗时 {elapsed:.1f} 毫秒。", detail=True)
         last_poll = [0.0]
         for _ in range(3):
             self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
@@ -1314,9 +1314,9 @@ class JusenDockFarmRun(Runtime):
         self._hold_binding(inputs, follow_key, 0.12)
         # R completes the attack. The banner only gates opening the next calendar.
         if not self._should_stop_on_cap(stats["stop_mode"], stats):
-            self._wait_dragon_spirit(inputs, stats, last_poll)
+            self._wait_dragon_spirit(inputs, stats, last_poll, follow_label)
 
-    def _wait_dragon_spirit(self, inputs, stats, last_poll):
+    def _wait_dragon_spirit(self, inputs, stats, last_poll, follow_label):
         deadline = time.monotonic() + 12
         while not self.stopped and time.monotonic() < deadline:
             frame = self.capture()
@@ -1333,7 +1333,7 @@ class JusenDockFarmRun(Runtime):
                     return
             inputs.wait(0.15, restore=False)
         if not self.stopped:
-            raise NavigationError("按 R 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
+            raise NavigationError(f"按 {follow_label} 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
 
     def _run_batch_reset(
         self,
@@ -1536,9 +1536,6 @@ class JusenDockFarmRun(Runtime):
                     self._apply_plan(fg_inputs, plan, shadow=shadow)
                 if shadow:
                     stats["charge_ms"] = charge_ms
-                    shadow_staff.ensure_element(self, fg_inputs, skill_binding)
-                    if self.stopped:
-                        return False
 
                 # Read initial Bling balance via Backpack so Adventure Report records exact gain.
                 self._sync_bling_balance(stats, stage="初始")
@@ -1581,6 +1578,12 @@ class JusenDockFarmRun(Runtime):
                             return False
                         if math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
                             self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
+
+                    # Home and Sea of Stars lack the combat HUD. Check only after camp arrival.
+                    if shadow:
+                        shadow_staff.ensure_element(self, fg_inputs, skill_binding)
+                        if self.stopped:
+                            return False
 
                     strategy = f"影套法杖蓄力 {charge_ms} 毫秒" if shadow else "需已装备神女套装「生于无瑕」"
                     self.log(
