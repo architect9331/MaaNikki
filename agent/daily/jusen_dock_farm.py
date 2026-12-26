@@ -1605,8 +1605,10 @@ class JusenDockFarmRun(Runtime):
                     stats["initial_heading"] = self._prepare_dragon(fg_inputs, navigate)
                     label = "神女营地" if spot_name == "camp" else "录制点位"
                     self.log(f"龙骨已到达{label}，攻击方向 {stats['initial_heading']:.1f}°。")
-                if plan or shadow:
-                    self._apply_plan(fg_inputs, plan, shadow=shadow)
+                if shadow:
+                    self._apply_plan(fg_inputs, plan, shadow=True)
+                elif plan:
+                    self._apply_plan(fg_inputs, plan)
                 if shadow:
                     stats["charge_ms"] = charge_ms
 
