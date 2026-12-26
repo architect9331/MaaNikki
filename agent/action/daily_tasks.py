@@ -217,10 +217,29 @@ class DailyRun(Executors):
         return self.ui.calendar() and self.click_template(entrance)
 
     def open_score_page(self):
-        """Page features can arrive before the score/reward animation ends."""
+        """Wait until the right-side score track settles instead of blindly sleeping 1.5s."""
         if self.stopped or not self.open_page():
             return False
-        return self.pause(1.5) and not self.stopped
+        import numpy as np
+        # Track region [1080, 135, 145, 365] covers score digits, star pointer and milestone circles.
+        started = time.monotonic()
+        settle_after = started + 0.25
+        deadline = started + 1.5
+        prev_crop = None
+        while not self.stopped:
+            frame = self.capture()
+            now = time.monotonic()
+            if frame is not None and getattr(frame, "ndim", 0) >= 2 and frame.shape[0] >= 500 and frame.shape[1] >= 1225:
+                crop = frame[135:500, 1080:1225]
+                if now >= settle_after and prev_crop is not None and crop.shape == prev_crop.shape:
+                    if float(np.mean(cv2.absdiff(crop, prev_crop))) < 1.5:
+                        return not self.stopped
+                prev_crop = crop.copy()
+            if now >= deadline:
+                break
+            if not self.pause(0.15):
+                return False
+        return not self.stopped
 
     def score(self):
         from daily.score import (
@@ -310,7 +329,7 @@ class DailyRun(Executors):
             if value is not None and previous == value:
                 return value
             previous = value
-            if attempt < 4 and not self.pause(.4):
+            if attempt < 4 and not self.pause(.16 if value is not None else .22):
                 break
         if last_image is not None:
             if not self.stopped:
@@ -327,15 +346,30 @@ class DailyRun(Executors):
                 pass
         return None
 
-    def read_card(self, slot, center, roi):
+    def read_card(self, slot, center, roi, *, prev_text=None, prev_crop=None):
+        import numpy as np
         deadline = time.monotonic()+25
         previous = None
+        rx, ry, rw, rh = [int(v) for v in roi]
         record = {"slot": slot, "center": center, "raw": "", "stable": False,
                   "finished": False, "classification": None, "notice_frames": 0}
+        prev_clean = re.sub(r"\s+", "", prev_text or "") if prev_text else ""
+        waited_switch = 0
         while not self.stopped and time.monotonic() < deadline:
             image = self.capture()
             if image is None:
                 break
+            # If the detail pane pixels have not changed after clicking a new slot,
+            # wait briefly before spending an OCR call on the stale card.
+            if (prev_crop is not None and waited_switch < 4
+                    and getattr(image, "ndim", 0) >= 2
+                    and image.shape[0] >= ry + rh and image.shape[1] >= rx + rw):
+                cur_crop = image[ry:ry + rh, rx:rx + rw]
+                if cur_crop.shape == prev_crop.shape and float(np.mean(cv2.absdiff(cur_crop, prev_crop))) < 1.2:
+                    waited_switch += 1
+                    if not self.pause(.08):
+                        break
+                    continue
             text = self.text(roi, image=image)
             record["raw"] = text
             if bell_notice(text):
@@ -344,14 +378,28 @@ class DailyRun(Executors):
                 record["notice_frames"] += 1
                 previous = None
             elif text.strip():
+                clean_now = re.sub(r"\s+", "", text)
+                if prev_clean and clean_now == prev_clean and waited_switch < 5:
+                    waited_switch += 1
+                    previous = None
+                    if not self.pause(.12):
+                        break
+                    continue
                 card = classify(self.mode, text, slot)
                 finished = self.recognize(f"MaaNikki_{self.prefix}_DailyFinished", image=image)
                 marker = bool(finished and finished.hit)
-                # Require two clean readings of identity, progress and marker.
-                # Unknown tasks must also have repeatable text before skipping.
-                signature = (card.rule.key if card.rule else re.sub(r"\s+", "", text),
+                signature = (card.rule.key if card.rule else clean_now,
                              card.remaining, marker)
-                if signature == previous:
+                # Fast-path single-frame accept for known rules with clean progress/marker
+                # and no bell-notice obstruction; keep two-frame confirmation for unknown
+                # tasks, ambiguous progress, or after a bell notice disappears.
+                fast_accept = (
+                    record["notice_frames"] == 0
+                    and card.rule is not None
+                    and (card.remaining is not None or marker)
+                    and (not prev_clean or clean_now != prev_clean)
+                )
+                if fast_accept or signature == previous:
                     complete = card.remaining == 0 or marker and card.remaining is None
                     record.update(stable=True, finished=complete, finished_marker=marker,
                                   classification=card.rule.key if card.rule else None,
@@ -361,7 +409,7 @@ class DailyRun(Executors):
                 previous = signature
             else:
                 previous = None
-            if not self.pause(.5):
+            if not self.pause(.22 if record["notice_frames"] == 0 else .4):
                 break
         record["reason"] = "stopped" if self.stopped else "unreadable_or_obscured"
         self.scans.append(record)
@@ -372,13 +420,25 @@ class DailyRun(Executors):
         fields = parameters(self.context, f"MaaNikki_{self.prefix}_DailyLayout")
         cards = []
         centers = fields["card_centers"]
+        roi = fields["detail_roi"]
+        rx, ry, rw, rh = [int(v) for v in roi]
+        prev_text = None
+        prev_crop = None
         for slot, center in enumerate(centers):
-            if not self.action("Click", target=center) or not self.pause(0.3):
+            if slot > 0:
+                cur = self.frame()
+                if (cur is not None and getattr(cur, "ndim", 0) >= 2
+                        and cur.shape[0] >= ry + rh and cur.shape[1] >= rx + rw):
+                    prev_crop = cur[ry:ry + rh, rx:rx + rw].copy()
+                else:
+                    prev_crop = None
+            if not self.action("Click", target=center) or not self.pause(0.1):
                 return None
-            result = self.read_card(slot, center, fields["detail_roi"])
+            result = self.read_card(slot, center, roi, prev_text=prev_text, prev_crop=prev_crop)
             if result is None:
                 return None
             card, finished = result
+            prev_text = self.scans[-1].get("raw") if self.scans else None
             if finished:
                 continue
             cards.append(card)
@@ -657,7 +717,7 @@ class DailyRun(Executors):
                 layout = parameters(self.context, "MaaNikki_Zhaoxi_DailyLayout")
                 slot = pending.upgrade_card.slot
                 center = layout["card_centers"][slot]
-                if not self.action("Click", target=center) or not self.pause(.3):
+                if not self.action("Click", target=center) or not self.pause(.12):
                     return False
                 result = self.read_card(slot, center, layout["detail_roi"])
                 if result is None:

@@ -110,14 +110,23 @@ def read_count(owner, frame, box, locked, labels, generation, index, *, classifi
         cached = owner.stack_count_cache.get(cache_key)
         if cached is not None and cached[0] <= limit:
             stats["cached"] += 1
-            return cached[0], {"source": "identical_stack_badge", "roi": badge["roi"], "reference": cached[1],
-                               "patch": owner.image(f"quantity_{index:05d}_{cached[0]}.png", badge["patch"])}
+            cached_patch = cached[2] if len(cached) > 2 else None
+            proof = {"source": "identical_stack_badge", "roi": badge["roi"], "reference": cached[1]}
+            if cached_patch is not None:
+                proof["patch"] = cached_patch
+            return cached[0], proof
 
         def remember(value, evidence):
             if len(owner.stack_count_cache) >= 512:
                 owner.stack_count_cache.pop(next(iter(owner.stack_count_cache)))
-            owner.stack_count_cache[cache_key] = (value, index)
-            evidence["patch"] = owner.image(f"quantity_{index:05d}_{value}.png", badge["patch"])
+            patch_file = (
+                owner.image(f"quantity_{index:05d}_{value}.png", badge["patch"])
+                if getattr(owner, "save_all_card_diagnostics", False)
+                else None
+            )
+            owner.stack_count_cache[cache_key] = (value, index, patch_file)
+            if patch_file is not None:
+                evidence["patch"] = patch_file
             return value, evidence
 
         ink_span = badge.get("ink_span")
@@ -148,12 +157,12 @@ def read_count(owner, frame, box, locked, labels, generation, index, *, classifi
         # The count already contrasts with its white backing. Preserve the
         # antialiasing; stretching its histogram amplifies faint artwork too.
         for scale in (4, 6, 3, 8):
-            # Recognition-only OCR avoids losing tiny digits in text detection.
+            # Recognition-only OCR on a compact padded crop avoids allocating
+            # and marshalling a full 1280x720 white canvas per scale attempt.
             patch = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
             patch = cv2.copyMakeBorder(patch, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
-            image = np.full((720, 1280, 3), 255, dtype=np.uint8)
             ph, pw = patch.shape
-            image[:ph, :pw] = cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR)
+            image = cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR)
             owner.check_generation(generation)
             result = owner.rt.recognize("MaaNikki_Daily_OCR", {
                 "roi": [0, 0, pw, ph], "only_rec": True,
@@ -182,5 +191,5 @@ def read_count(owner, frame, box, locked, labels, generation, index, *, classifi
     owner.report["quantity_failure"] = diagnostic
     x, y, w, h = box
     owner.image(f"quantity_{index:05d}_unknown.png", frame[y:y + h, x:x + w])
-    write_json(owner.folder / f"quantity_{index:05d}_unknown.json", diagnostic)
+    write_json(owner.folder / f"quantity_{index:05d}_unknown.json", diagnostic, durable=False)
     raise RuntimeError("堆叠标记或数量未能确认，已保存格子截图，未将其按一件计入库存")

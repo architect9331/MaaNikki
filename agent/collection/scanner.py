@@ -87,6 +87,33 @@ class IncompleteObservation(RuntimeError):
     """A read was inconclusive without changing or contradicting the inventory."""
 
 
+class _LazyVerifiedVariants:
+    """Defer IconMatcher (531 PNGs) loading until tooltip duplicate caching is used."""
+
+    def __init__(self, owner):
+        self._owner = owner
+        self._inner = None
+
+    def _ensure(self):
+        if self._inner is None:
+            self._inner = VerifiedVariants(self._owner.matcher)
+        return self._inner
+
+    @property
+    def entries(self):
+        return self._ensure().entries
+
+    def find(self, frame, box, match, level):
+        return self._ensure().find(frame, box, match, level)
+
+    def remember(self, frame, box, facts, evidence):
+        return self._ensure().remember(frame, box, facts, evidence)
+
+    def clear(self):
+        if self._inner is not None:
+            self._inner.clear()
+
+
 class InventoryScanner:
     def __init__(self, runtime, catalog, folder):
         self.rt, self.catalog, self.folder = runtime, catalog, folder
@@ -98,12 +125,12 @@ class InventoryScanner:
         self._scroll_diagnostics = {}
         self._ready_frame, self._ready_generation = None, None
         self._page_frame, self._tooltip_roi = None, None
-        self.matcher = IconMatcher(ROOT / "resource/image/blessing", catalog,
-                                   threshold=self.layout.get("icon_threshold", .72),
-                                   margin=self.layout.get("icon_margin", .035),
-                                   color_threshold=self.layout.get("color_threshold", .80),
-                                   color_margin=self.layout.get("color_margin", .025))
-        self.verified = VerifiedVariants(self.matcher)
+        self._icon_threshold = self.layout.get("icon_threshold", .72)
+        self._icon_margin = self.layout.get("icon_margin", .035)
+        self._color_threshold = self.layout.get("color_threshold", .80)
+        self._color_margin = self.layout.get("color_margin", .025)
+        self._matcher = None
+        self._verified = _LazyVerifiedVariants(self)
         self.snapshot = {"schema_version": 1, "created": datetime.now().isoformat(timespec="seconds"),
                          "items": [], "excluded_items": [], "unresolved": [], "scan": {
                              "complete": False, "slots": {}, "reported_capacity": None,
@@ -113,6 +140,35 @@ class InventoryScanner:
                              "tooltip_verified": 0, "cached_verified": 0,
                              "tooltip_seconds": 0.0, "tooltip_ocr_reads": 0,
                              "reason": "扫描尚未完成"}}
+
+    @property
+    def matcher(self):
+        if self._matcher is None:
+            self._matcher = IconMatcher(ROOT / "resource/image/blessing", self.catalog,
+                                        threshold=self._icon_threshold,
+                                        margin=self._icon_margin,
+                                        color_threshold=self._color_threshold,
+                                        color_margin=self._color_margin)
+        return self._matcher
+
+    @matcher.setter
+    def matcher(self, value):
+        self._matcher = value
+        if isinstance(self._verified, _LazyVerifiedVariants):
+            self._verified._inner = None
+
+    @property
+    def verified(self):
+        return self._verified
+
+    @verified.setter
+    def verified(self, value):
+        self._verified = value
+
+    def _scroll_color_limits(self):
+        if self._matcher is not None:
+            return self._matcher.color_threshold, self._matcher.color_margin
+        return self._color_threshold, self._color_margin
 
     def image(self, filename, frame):
         if frame is not None:
@@ -311,9 +367,10 @@ class InventoryScanner:
                 # strips. Also mask the shackle's upper corner explicitly.
                 weights[max(0, by + height - 35 - top):,
                         max(0, bx + width - 30 - left):] = 0
+                color_threshold, color_margin = self._scroll_color_limits()
                 chosen, color = distinguish(before[top:bottom, left:right],
                     after[low:high + template.shape[0], left:right], offsets, weights,
-                    threshold=self.matcher.color_threshold, margin=self.matcher.color_margin)
+                    threshold=color_threshold, margin=color_margin)
                 result["color"] = color
                 if chosen is None:
                     return {**result, "reason": "ambiguous_match"}
@@ -351,10 +408,11 @@ class InventoryScanner:
                 return delta
 
         def joint(anchors, source):
+            color_threshold, color_margin = self._scroll_color_limits()
             delta, evidence = joint_translation(before, after, first, second, anchors, self.layout,
                                                 threshold=.80, margin=.04, neighbourhood=8,
-                                                color_threshold=self.matcher.color_threshold,
-                                                color_margin=self.matcher.color_margin)
+                                                color_threshold=color_threshold,
+                                                color_margin=color_margin)
             return delta, {"anchor_source": source, "delta": delta, "joint": evidence}
 
         delta, diagnostic = joint(contours, "joint_contours")

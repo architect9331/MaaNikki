@@ -9,7 +9,7 @@ from .models import NavigationError, NavigationLockedError, NavigationMapMismatc
 from .vision import Locator
 from .matching import luma, match_map
 
-POINT_DETAIL_DELAY = .5
+POINT_DETAIL_DELAY = .12
 LOCKED_SPIRE_LABEL = "未解锁的流转之柱"
 
 
@@ -405,7 +405,13 @@ class Teleporter:
                 return
             if not self.rt.click_template("MaaNikki_Navigation_MapZoom", attempts=1):
                 break
-            self.rt.pause(.5)
+            zoom_end = time.monotonic() + .5
+            while time.monotonic() < zoom_end:
+                if not self.rt.pause(.1):
+                    break
+                if self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
+                    self.exit_layer_view()
+                    return
         if not self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
             raise NavigationError("未能放大地图，请确认没有点位详情遮挡缩放按钮。")
         self.exit_layer_view()
@@ -571,7 +577,7 @@ class Teleporter:
                     previous = pose
                 else:
                     previous = None
-                if not self.rt.pause(.25):
+                if not self.rt.pause(.12):
                     break
             self._check_map_mismatch()
             raise NavigationError("大地图角色位置未能稳定匹配，未继续移动。")
@@ -661,7 +667,7 @@ class Teleporter:
         self.transport(checkpoint)
 
     def settle_pan(self):
-        if not self.rt.pause(.15):
+        if not self.rt.pause(.08):
             raise NavigationError("地图传送已停止。")
         # Animated HUD decorations should not delay every terrain drag.
         self.rt.ui.stable(threshold=.995, seconds=1.5, roi=[300, 120, 650, 480])
@@ -818,8 +824,8 @@ class Teleporter:
         region_key = (self.locator.spec.id, str(checkpoint.get("region") or ""))
         if region_key[1] and region_key not in self.confirmed_regions:
             self.confirmed_regions.append(region_key)
-        if not map_reused:
-            self.rt.pause(.5)
+        if not map_reused and not self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
+            self.rt.pause(.15)
         self.zoom()
         if on_map_ready is not None:
             if on_map_ready() is False:
@@ -849,7 +855,8 @@ class Teleporter:
             if not self.rt.main() or not self.rt.ui.open_map(self.event):
                 return False
             self.region(checkpoint)
-            self.rt.pause(.5)
+            if not self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
+                self.rt.pause(.15)
             self.zoom()
             return True
         def select_checkpoint():
@@ -957,7 +964,7 @@ class Teleporter:
                 self.locator.reset()
                 return False
             previous = pose
-            if not self.rt.pause(.2):
+            if not self.rt.pause(.10):
                 raise NavigationError("地图传送已停止。")
         self.event({"type": "teleport_skipped_nearby", "checkpoint": checkpoint, **pose.dict()})
         return True

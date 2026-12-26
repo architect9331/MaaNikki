@@ -3,17 +3,28 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.gameplay",
-    "custom_action_param": {"kind": "mailbox"},
+    "custom_action_param": {
+      "kind": "mailbox"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Mailbox_Open": {
     "recognition": "Custom",
     "custom_recognition": "nikki.ui_template",
     "custom_recognition_param": {
-      "roi": [180, 625, 570, 85],
+      "roi": [
+        180,
+        625,
+        570,
+        85
+      ],
       "template": "game/mailbox/menu.png",
-      "gray_limit": [175, 255],
+      "gray_limit": [
+        175,
+        255
+      ],
       "threshold": 0.85
     },
     "action": "Custom",
@@ -23,23 +34,43 @@
       "source": "MaaNikki_MenuReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Mailbox_PageReady": {
     "recognition": "OCR",
-    "roi": [70, 15, 60, 45],
+    "roi": [
+      70,
+      15,
+      60,
+      45
+    ],
     "expected": "^邮件$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Mailbox_Empty": {
     "recognition": "OCR",
-    "roi": [90, 415, 290, 75],
+    "roi": [
+      90,
+      415,
+      290,
+      75
+    ],
     "expected": "暂无新邮件",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Mailbox_ClaimAll": {
     "recognition": "OCR",
-    "roi": [270, 650, 195, 58],
+    "roi": [
+      270,
+      650,
+      195,
+      58
+    ],
     "expected": "^领取全部$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -48,6 +79,7 @@
       "source": "MaaNikki_Mailbox_PageReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   }
 }

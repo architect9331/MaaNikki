@@ -311,6 +311,10 @@ def _read_stage_double_quota(
 read_stage_double_quota = _read_stage_double_quota
 
 
+def _read_account_readonly(account: AccountState) -> dict:
+    return account._load_readonly() if hasattr(account, "_load_readonly") else account.load()
+
+
 def run_shared_bless_collection(
     rt,
     account: AccountState,
@@ -371,7 +375,7 @@ def run_shared_bless_collection(
     pursuit = FiveStarInventory(rt, catalog, folder)
     pursuit.reserve_bling = int(policy.get("reserve_bling", 0) or 0)
     pursuit.share_statistics = bool(policy.get("share_stats", False))
-    role_state = account.load()
+    role_state = _read_account_readonly(account)
     try:
         flow = FiveStarPursuit(
             pursuit,
@@ -648,7 +652,7 @@ def _run_double_jihua(
         effective_default = use_default
         mode_note = "未开启材料计划，自动回退默认设置" if auto_fallback else "默认设置"
         if not effective_default:
-            role_check = account.load()
+            role_check = _read_account_readonly(account)
             ready_goals = [
                 g for g in jihua_goals
                 if goal_missing_baseline(g, role_check, crafting, scoring, realm="jihua", allow_tab2_init=False) is None
@@ -683,7 +687,7 @@ def _run_double_jihua(
                 record_material_history(account, crafting, scoring)
             finished: set[str] = set()
             while rem_double_energy >= 10 and energy >= 10 and not rt.stopped:
-                role = account.load()
+                role = _read_account_readonly(account)
                 picked = None
                 for goal in ready_goals:
                     deficits = (
@@ -1005,7 +1009,7 @@ def _run_double_monster(
         effective_default = use_default
         mode_note = "未开启材料计划，自动回退默认设置" if auto_fallback else "默认设置"
         if not effective_default:
-            role_check = account.load()
+            role_check = _read_account_readonly(account)
             ready_goals = [
                 g for g in monster_goals
                 if goal_missing_baseline(g, role_check, crafting, scoring, realm="monster", allow_tab2_init=False) is None
@@ -1035,7 +1039,7 @@ def _run_double_monster(
                 )
                 record_material_history(account, crafting, scoring)
             while rem_runs > 0 and energy >= per_run and not rt.stopped:
-                role = account.load()
+                role = _read_account_readonly(account)
                 picked = None
                 for goal in ready_goals:
                     deficits = (
@@ -1114,7 +1118,7 @@ def run_double_priority(rt) -> DoubleRunSummary:
     queue_goals = config["queue_goals"]
     organize = config["organize"]
     account = AccountState.for_runtime(ROOT, rt)
-    role = account.load()
+    role = _read_account_readonly(account)
     crafting, scoring = load_catalogs()
 
     candidates: set[str] = set()

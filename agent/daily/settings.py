@@ -21,8 +21,12 @@ def saved_task(name: str) -> dict | None:
     task = next((item for item in saved[1].get("tasks", []) if item.get("taskName") == name), None)
     if task is None:
         return None
-    definition = next((read_json(path) for path in TASKS.glob("*.json")
-                       if any(item.get("name") == name for item in read_json(path).get("task", []))), {})
+    definition = {}
+    for path in TASKS.glob("*.json"):
+        data = read_json(path)
+        if any(item.get("name") == name for item in data.get("task", [])):
+            definition = data
+            break
     return task_options(task, definition.get("option", {}))
 
 

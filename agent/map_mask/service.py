@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import gc
 import json
 import math
 import threading
@@ -18,6 +19,7 @@ from daily.ui import fields
 from diagnostics import FailureEvidence
 from file_io import write_json
 from message_log import write_message
+from navigation.matching import clear_map_cache
 from navigation.models import maps
 from navigation.vision import Locator
 from vision import prepared_template
@@ -175,6 +177,8 @@ class MapMask:
         self.generation = 0
         self.next_submit = self.next_region = 0.0
         self.last_observed_at = 0.0
+        self._last_frame_sig = None
+        self._last_submit_at = 0.0
         capture_method = rt.controller.info.get("screencap_method", 0)
         background = int(MaaWin32ScreencapMethodEnum.Background)
         window_capture = (type(capture_method) is int and capture_method > 0
@@ -247,6 +251,18 @@ class MapMask:
                 self.next_region = now + (2 if self.map_id and not self.region_misses else .4)
         effective_map = None if mode == "bigmap" and self.region_misses > 0 else self.map_id
         maximum = mode == "bigmap" and self.gates["max"].hit(frame)
+        # Skip redundant submissions when minimap pixels have not visibly changed.
+        if mode == "minimap" and self.mode == "minimap" and self.submitted_map == effective_map:
+            probe = frame[20:200:12, 20:240:12, 0] if isinstance(frame, np.ndarray) and frame.ndim == 3 else None
+            sig = (int(probe.sum()), int(probe[::3, ::3].sum())) if probe is not None else None
+            if (sig is not None and sig == self._last_frame_sig
+                    and now - self._last_submit_at < 0.25):
+                self.last_observed_at = now
+                return
+            self._last_frame_sig = sig
+        else:
+            self._last_frame_sig = None
+        payload_frame = None if mode == "hidden" else frame
         with self.lock:
             # Measure continuity where screenshots arrive, not where the worker
             # consumes them: a global search can itself take over a second.
@@ -255,9 +271,12 @@ class MapMask:
                 self.generation += 1
                 self.window.hide()
             self.last_observed_at = now
+            self._last_submit_at = now
             self.mode = mode
             self.submitted_map = effective_map
-            self.latest = frame.copy(), mode, effective_map, maximum, now, self.generation
+            # Captured frames from Maa/runtime are immutable per-capture buffers;
+            # pass a zero-copy reference instead of cloning 2.76 MB every 50 ms.
+            self.latest = payload_frame, mode, effective_map, maximum, now, self.generation
         self.wake.set()
 
     def _read_region(self, frame):
@@ -318,9 +337,24 @@ class MapMask:
         last_saved_at = 0.0
         state_dirty = False
 
-        def get_context(mid):
+        def _evict_other_contexts(keep_mid):
+            stale = [k for k in contexts if k != keep_mid]
+            if not stale:
+                return
+            evicted_large = False
+            for k in stale:
+                if k == "miraland":
+                    evicted_large = True
+                contexts.pop(k, None)
+            clear_map_cache()
+            if evicted_large:
+                gc.collect()
+
+        def get_context(mid, *, evict_others: bool = True):
             ctx = contexts.get(mid)
             if ctx is None:
+                if evict_others and contexts:
+                    _evict_other_contexts(mid)
                 spec = self.specs[mid]
                 loc = Locator(replace(spec, position_score_floor=.55,
                                       bigmap_scale=BIGMAP_SCALES.get(mid, spec.bigmap_scale)))
@@ -328,6 +362,8 @@ class MapMask:
                 mm = MinimapMatcher(loc)
                 ctx = (loc, bm, mm)
                 contexts[mid] = ctx
+            elif evict_others and len(contexts) > 1:
+                _evict_other_contexts(mid)
             return ctx
 
         try:
@@ -479,12 +515,15 @@ class MapMask:
                                     matched = (primary_map, *cand, cand[2] >= 0.66 and cand[3] >= 0.022)
                                 elif map_id not in REGIONS or failures >= 4:
                                     other_map = "wanxiang" if primary_map == "miraland" else "miraland"
-                                    _, _, other_matcher = get_context(other_map)
+                                    _, _, other_matcher = get_context(other_map, evict_others=False)
                                     other_cand = other_matcher.locate_global(
                                         other_matcher.sample(frame), floor=0.58, min_peak=0.020)
                                     if other_cand is not None:
                                         matched = (other_map, *other_cand,
                                                    other_cand[2] >= 0.66 and other_cand[3] >= 0.022)
+                                        _evict_other_contexts(other_map)
+                                    else:
+                                        _evict_other_contexts(primary_map)
                                 next_recovery = time.monotonic() + (1.2 if map_id in REGIONS else 1.8)
                             if matched is None:
                                 failures += 1
@@ -560,6 +599,8 @@ class MapMask:
                     if generation == self.generation and not self.stop.is_set():
                         self.window.publish(points, window_hint, circle)
         finally:
+            contexts.clear()
+            clear_map_cache()
             if state_dirty:
                 _save_state(last_known_map, player_seeds, bigmap_seeds, bigmap_scales)
 

@@ -1,15 +1,38 @@
 """Per-role journals shared with the desktop client; game identity comes from pixels."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
+from threading import Lock
 
-from file_io import write_json
+from file_io import write_bytes, write_json
 from client_config import config_dir
+
+_ACCOUNT_CACHE_LOCK = Lock()
+_ACCOUNT_CACHE: OrderedDict[tuple[str, str, str], tuple[tuple[int, int, int], dict]] = OrderedDict()
+_ACCOUNT_CACHE_MAX = 16
+
+
+def _stat_signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _invalidate_account_cache(path: Path) -> None:
+    resolved = str(path.resolve())
+    with _ACCOUNT_CACHE_LOCK:
+        stale = [key for key in _ACCOUNT_CACHE if key[0] == resolved]
+        for key in stale:
+            _ACCOUNT_CACHE.pop(key, None)
 
 # Periodic task reset boundaries remain anchored to 4:00 AM UTC+8;
 # EU/NA server-local reset timezone adaptation is intentionally deferred.
@@ -209,6 +232,7 @@ class AccountState:
             data["identity"] = {"source": "game_uid_ocr", "confirmed_at": now}
             data["updated_at"] = now
             write_json(account.path, data)
+            _invalidate_account_cache(account.path)
             index.update(active_game_account=account.account_key, updated_at=now)
             write_json(index_path, index)
         return account
@@ -258,22 +282,47 @@ class AccountState:
                     raise ValueError("账号周期任务缺少有效的完成凭据")
         return data
 
-    def update(self, change):
+    def _load_readonly(self):
+        """Return a read-only validated account dict cached by (path, region, uid, stat)."""
+        if type(self).load is not AccountState.load or "load" in self.__dict__:
+            return self.load()
+        sig = _stat_signature(self.path)
+        if sig is None:
+            return self.load()
+        cache_key = (str(self.path.resolve()), self.region, self.uid)
+        with _ACCOUNT_CACHE_LOCK:
+            cached = _ACCOUNT_CACHE.get(cache_key)
+            if cached is not None and cached[0] == sig:
+                _ACCOUNT_CACHE.move_to_end(cache_key)
+                return cached[1]
+        data = self.load()
+        after_sig = _stat_signature(self.path)
+        if after_sig is not None:
+            with _ACCOUNT_CACHE_LOCK:
+                _ACCOUNT_CACHE[cache_key] = (after_sig, data)
+                _ACCOUNT_CACHE.move_to_end(cache_key)
+                while len(_ACCOUNT_CACHE) > _ACCOUNT_CACHE_MAX:
+                    _ACCOUNT_CACHE.popitem(last=False)
+        return data
+
+    def update(self, change, *, durable: bool = True):
         if self.runtime is not None:
             self.runtime.verify_account_uid()
         with account_lock(self.root):
             data = self.load()
             change(data)
             data["updated_at"] = datetime.now(timezone.utc).isoformat()
-            if len(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")) > 64 * 1024 * 1024:
+            payload = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+            if len(payload) > 64 * 1024 * 1024:
                 raise ValueError("账号状态 JSON 超过 64 MiB")
-            write_json(self.path, data)
+            write_bytes(self.path, payload, durable=durable)
+            _invalidate_account_cache(self.path)
 
-    def save_blessing(self, key, snapshot, *, publish=False):
+    def save_blessing(self, key, snapshot, *, publish=False, durable: bool = True):
         records = {key: deepcopy(snapshot)}
         if publish:
             records["inventory"] = deepcopy(snapshot)
-        self.update(lambda data: data["blessing"].update(records))
+        self.update(lambda data: data["blessing"].update(records), durable=durable)
 
     def record_giant_meteor(self, outcome, *, day, text=""):
         if outcome not in {"found", "not_found", "unconfirmed"} or day != game_day().isoformat():
@@ -293,11 +342,11 @@ class AccountState:
         self.update(change)
 
     def completed_items(self, task, period=None):
-        record = self.load()["tasks"].get(task, {})
+        record = self._load_readonly()["tasks"].get(task, {})
         return dict(record.get("items", {})) if record.get("period") == (period or period_key(task)) else {}
 
     def crown_progress(self):
-        record = self.load()["tasks"].get("crown", {})
+        record = self._load_readonly()["tasks"].get("crown", {})
         # Old completion receipts carry no star count. Keep them readable until
         # the next calendar observation replaces them, but never infer stars.
         if record.get("period") == period_key("crown") and "stars" in record:
@@ -334,7 +383,7 @@ class AccountState:
 
     def complete(self, task, *, target_stars=12):
         if task == "crown":
-            record = self.load()["tasks"].get("crown", {})
+            record = self._load_readonly()["tasks"].get("crown", {})
             stars = record.get("stars")
             return (record.get("period") == period_key("crown") and stars is not None
                     and stars >= target_stars
@@ -356,7 +405,7 @@ class AccountState:
         self.update(change)
 
     def redeemed_codes(self):
-        record = self.load()["tasks"].get("redeem_codes", {})
+        record = self._load_readonly()["tasks"].get("redeem_codes", {})
         items = record.get("items", {})
         return {code: receipt.get("outcome") for code, receipt in items.items()}
 
@@ -387,7 +436,7 @@ class AccountState:
         if ttl_days <= 0:
             return set(), set()
         current_day = today or game_day()
-        raw = self.load()["observations"].get("locked_teleports")
+        raw = self._load_readonly()["observations"].get("locked_teleports")
         if not isinstance(raw, dict):
             return set(), set()
 
@@ -504,7 +553,7 @@ class AccountState:
                 region_keys.add(_locked_region_key(cm, cr))
         if not region_keys and not spire_keys:
             return False
-        existing = self.load()["observations"].get("locked_teleports")
+        existing = self._load_readonly()["observations"].get("locked_teleports")
         if not isinstance(existing, dict):
             return False
         existing_regions = existing.get("regions") if isinstance(existing.get("regions"), dict) else {}

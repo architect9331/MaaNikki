@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Minus, Square, X, Copy, Box } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/stores/appStore';
 import { getInterfaceLangKey } from '@/i18n';
 import { loadIconAsDataUrl } from '@/services/contentResolver';
@@ -19,7 +20,15 @@ export function TitleBar() {
   const [iconUrl, setIconUrl] = useState<string | undefined>(undefined);
 
   const { projectInterface, language, resolveI18nText, basePath, interfaceTranslations } =
-    useAppStore();
+    useAppStore(
+      useShallow((state) => ({
+        projectInterface: state.projectInterface,
+        language: state.language,
+        resolveI18nText: state.resolveI18nText,
+        basePath: state.basePath,
+        interfaceTranslations: state.interfaceTranslations,
+      })),
+    );
 
   const langKey = getInterfaceLangKey(language);
   const translations = interfaceTranslations[langKey];

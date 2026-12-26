@@ -120,6 +120,12 @@ class LowRarityDecomposer:
                     raise
                 state = None
 
+    def _same_fields_pixels(self, first, second, keys=("count", "capacity", "particles", "filter", "gain")):
+        same_fn = getattr(self.o, "same_pixels", None)
+        if not callable(same_fn) or first is None or second is None:
+            return False
+        return all(same_fn(first, second, self.layout[k]) for k in keys)
+
     def read(self):
         if self.rt.ui.dismiss_blessing_decompose_tutorial() is False:
             raise IncompleteObservation("祝福闪光分解引导提示未能关闭")
@@ -127,6 +133,7 @@ class LowRarityDecomposer:
         if not self.rt.pause(.06):
             raise IncompleteObservation("分解材料数量、容量或粒子信息未稳定，未继续提交")
         previous = None
+        prev_frame = None
         prev_gen = None
         hold_park = False
         for attempt in range(16):
@@ -137,20 +144,28 @@ class LowRarityDecomposer:
                 if not self.rt.pause(.2):
                     break
                 previous = None
+                prev_frame = None
                 prev_gen = None
                 continue
             ready = self.rt.recognize(READY, image=frame)
             if self.o.current_generation() != gen:
                 self._park_hover(attempt + 1)
                 previous = None
+                prev_frame = None
                 prev_gen = None
                 continue
             if not ready or not ready.hit:
                 raise IncompleteObservation("未确认祝福闪光分解页面")
-            current = self.values(frame)
+            if previous is not None and prev_gen == gen and self._same_fields_pixels(prev_frame, frame):
+                # Fresh capture with identical ROI pixels across all 5 fields:
+                # skip 5 redundant OCR passes while keeping two-frame stability.
+                current = previous
+            else:
+                current = self.values(frame)
             if self.o.current_generation() != gen:
                 self._park_hover(attempt + 1)
                 previous = None
+                prev_frame = None
                 prev_gen = None
                 continue
             if current is not None and current == previous and prev_gen == gen:
@@ -170,8 +185,9 @@ class LowRarityDecomposer:
                 hold_park = True
                 self._park_hover(attempt + 1)
             previous = current
+            prev_frame = frame if current is not None else None
             prev_gen = gen
-            if not self.rt.pause(.2):
+            if not self.rt.pause(.10 if current is not None else .2):
                 break
         raise IncompleteObservation("分解材料数量、容量或粒子信息未稳定，未继续提交")
 
@@ -246,6 +262,7 @@ class LowRarityDecomposer:
         confirmed_dialog = False
         dismissed_reward = False
         previous = None
+        prev_frame = None
         hold_park = False
         attempt = 0
         while time.monotonic() < deadline:
@@ -257,6 +274,7 @@ class LowRarityDecomposer:
                 if not self.rt.pause(.2):
                     break
                 previous = None
+                prev_frame = None
                 continue
             # A possible confirmation is acted on only with a decomposition
             # prompt AND both choices, after the four-star filter was verified.
@@ -273,22 +291,35 @@ class LowRarityDecomposer:
                     clicked = self.rt.action("Click", target=list(result.box), focus_generation=focus_gen)
                 except ForegroundChanged:
                     previous = None
+                    prev_frame = None
                     continue
                 if not clicked:
                     raise RuntimeError("分解确认提交不确定，已停止且不重试")
                 confirmed_dialog = True
+                previous = None
+                prev_frame = None
             elif not dismissed_reward and self.rt.hit("MaaNikki_RewardLayer"):
                 if self.o.current_generation() != gen:
                     previous = None
+                    prev_frame = None
                     continue
                 dismissed_reward = True
+                previous = None
+                prev_frame = None
                 if not self.rt.ui.skip_reward():
                     raise RuntimeError("未能关闭分解奖励界面")
             else:
                 ready = self.rt.recognize(READY, image=frame)
-                current = self.values(frame) if ready and ready.hit else None
+                if ready and ready.hit:
+                    if previous is not None and self._same_fields_pixels(prev_frame, frame):
+                        current = previous
+                    else:
+                        current = self.values(frame)
+                else:
+                    current = None
                 if self.o.current_generation() != gen:
                     previous = None
+                    prev_frame = None
                     continue
                 if ready and ready.hit and current is None and not hold_park:
                     hold_park = True
@@ -299,7 +330,8 @@ class LowRarityDecomposer:
                     self.generation = gen
                     return current, frame
                 previous = current
-            if not self.rt.pause(.25):
+                prev_frame = frame if current is not None else None
+            if not self.rt.pause(.15 if previous is not None else .25):
                 break
         raise RuntimeError("分解后容量或粒子变化未确认，已停止且不重复分解")
 
@@ -521,6 +553,60 @@ class SurplusDecomposer(LowRarityDecomposer):
         state, _ = self.read()
         return state
 
+    def _read_selected_count(self):
+        """Lightweight two-frame check of only the material-count ROI during per-copy picking."""
+        previous = None
+        prev_frame = None
+        prev_gen = None
+        hold_park = False
+        for attempt in range(12):
+            gen = self.o.current_generation()
+            frame = self._capture_frame(attempt, park=hold_park)
+            if frame is None or frame.shape[:2] != (720, 1280):
+                if not self.rt.pause(.15):
+                    break
+                previous = None
+                prev_frame = None
+                prev_gen = None
+                continue
+            ready = self.rt.recognize(READY, image=frame)
+            if self.o.current_generation() != gen:
+                self._park_hover(attempt + 1)
+                previous = None
+                prev_frame = None
+                prev_gen = None
+                continue
+            if not ready or not ready.hit:
+                raise IncompleteObservation("未确认祝福闪光分解页面")
+            if previous is not None and prev_gen == gen and self._same_fields_pixels(prev_frame, frame, ("count",)):
+                current = previous
+            else:
+                match = re.fullmatch(r"消耗材料[（(](\d+)[/／](\d+)[）)]", self.text("count", frame))
+                if match:
+                    amount, limit = map(int, match.groups())
+                    current = amount if limit == 100 and 0 <= amount <= limit else None
+                else:
+                    current = None
+            if self.o.current_generation() != gen:
+                self._park_hover(attempt + 1)
+                previous = None
+                prev_frame = None
+                prev_gen = None
+                continue
+            if current is not None and current == previous and prev_gen == gen:
+                self.generation = gen
+                return current, frame
+            if current is None:
+                hold_park = True
+                self._park_hover(attempt + 1)
+            previous = current
+            prev_frame = frame if current is not None else None
+            prev_gen = gen
+            if not self.rt.pause(.08 if current is not None else .15):
+                break
+        state, frame = self.read()
+        return state["count"], frame
+
     def _layout_of(self, frame):
         """Card positions only: sparkle animations change pixels, never positions."""
         from .scanner import LEVEL
@@ -609,21 +695,19 @@ class SurplusDecomposer(LowRarityDecomposer):
                     continue
                 if not self.rt.action("Click", target=list(box)):
                     raise RuntimeError("点选分解材料中断")
-                if not self._park_hover() or not self.rt.pause(.25):
+                if not self._park_hover() or not self.rt.pause(.18):
                     raise RuntimeError("点选分解材料中断")
-                after = self._count()
-                if after["count"] == start["count"] + chosen:
+                after_count, frame = self._read_selected_count()
+                if after_count == start["count"] + chosen:
                     # Not selectable (for example locked in the game): skip it.
                     self.rt.log(f"「{key[0]}·{key[1]}」点选后未加入分解，已跳过。", detail=True)
-                    frame = self.rt.capture()
                     page._page_frame, page._tooltip_roi = frame, None
                     continue
-                if after["count"] != start["count"] + chosen + 1:
+                if after_count != start["count"] + chosen + 1:
                     raise RuntimeError("点选后分解材料数量与预期不符，已停止且不提交")
                 chosen += 1
                 wanted[key] -= 1
                 picks.append(list(key))
-                frame = self.rt.capture()
                 page._page_frame, page._tooltip_roi = frame, None
                 if chosen >= self.BATCH or not any(wanted.values()):
                     return chosen, picks

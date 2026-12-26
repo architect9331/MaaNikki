@@ -456,6 +456,12 @@ class Navigator:
         self._middle_disabled_until = -math.inf
         self._last_wasd_snap_at = -math.inf
         self._cursor_released = False
+        self._last_obs_frame = None
+        self._last_obs_page_ready: bool | None = None
+        self._last_obs_at = -math.inf
+        self._last_obs_pose = None
+        self._last_obs_gen = None
+        self._last_obs_ready_consumed = True
 
     def close(self):
         """Release overlay window/thread and cached reference frames idempotently."""
@@ -464,6 +470,9 @@ class Navigator:
             self.overlay = None
             overlay.close()
         self.heading_last_frame = None
+        self._last_obs_frame = None
+        self._last_obs_pose = None
+        self._last_obs_ready_consumed = True
 
     def __enter__(self):
         return self
@@ -545,6 +554,10 @@ class Navigator:
                 self.locator.heading_diagnostics = {"method": "reward_overlay"}
                 anchor = hint if hint is not None else ((self.locator.previous.x, self.locator.previous.y)
                                                        if self.locator.previous else (0.0, 0.0))
+                self._last_obs_frame = None
+                self._last_obs_page_ready = False
+                self._last_obs_pose = None
+                self._last_obs_ready_consumed = True
                 return Pose(anchor[0], anchor[1], 0.0, 0.0, None, 0.0, False)
         # Validate the page separately from map correlation. Loading/menu frames
         # must not update the position history, regardless of their match score.
@@ -634,8 +647,36 @@ class Navigator:
         self.event({"type": "pose", **pose.dict(),
                     "capture_age_seconds": time.monotonic()-self.pose_at,
                     "input_since_capture": max(0, self.motion.forward_elapsed()-self.pose_input) if self.motion else 0})
-        self.read_costs["observe"] = max(self.read_costs.get("observe", 0)*.8, time.monotonic()-begin)
+        obs_done = time.monotonic()
+        self.read_costs["observe"] = max(self.read_costs.get("observe", 0)*.8, obs_done-begin)
+        self._last_obs_frame = frame
+        self._last_obs_page_ready = bool(page_ready)
+        self._last_obs_at = obs_done
+        self._last_obs_pose = pose
+        self._last_obs_gen = _pause_generation(self.inputs)
+        self._last_obs_ready_consumed = False
         return pose
+
+    def _fresh_obs_frame(self, pose, generation, *, max_age: float = 0.35):
+        if (self._last_obs_frame is not None
+                and self._last_obs_pose is pose
+                and self._last_obs_gen == generation
+                and time.monotonic() - self._last_obs_at <= max_age):
+            return self._last_obs_frame
+        return None
+
+    def _consume_ready_state(self, pose, generation, *, max_age: float = 0.35) -> bool:
+        """Reuse page readiness verified by this tick's observe() to avoid a 2nd capture."""
+        if (self._last_obs_page_ready is not None
+                and self._last_obs_pose is pose
+                and self._last_obs_gen == generation
+                and time.monotonic() - self._last_obs_at <= max_age):
+            if self._last_obs_page_ready:
+                return True
+            if not self._last_obs_ready_consumed:
+                self._last_obs_ready_consumed = True
+                return False
+        return bool(self.read_state("ready", self.inputs.ready))
 
     def save_heading_evidence(self, frame):
         if self.heading_evidence_saved or not self.point_action:
@@ -691,10 +732,14 @@ class Navigator:
         stable_since = None
         origin = None
         lower = upper = 0.0
+        first_poll = True
         while time.monotonic() < deadline:
             self.inputs.check()
-            if self.stopped() or self.pause(.04) is False:
+            if self.stopped():
                 raise NavigationError("已停止导航。")
+            if not first_poll and self.pause(.02) is False:
+                raise NavigationError("已停止导航。")
+            first_poll = False
             pose = self.observe((pose.x, pose.y), verify_heading=False)
             if gen_fn() != generation:
                 raise SceneUnavailable("游戏已恢复前台，重新确认位置和方向。")
@@ -1220,8 +1265,9 @@ class Navigator:
         generation = gen_fn()
         if self.motion:
             self.motion.stop()
-            self.motion.jump(False, self.walking(), reason="point_facing",
-                             walking_reliable=self.walking_reliable)
+            if self.motion.jump_state != "idle":
+                self.motion.jump(False, self.walking(), reason="point_facing",
+                                 walking_reliable=self.walking_reliable)
             if self.overlay:
                 self.overlay.notify_motion(0.0, 0.0, False, cancel_jump=True)
         else:
@@ -1250,14 +1296,36 @@ class Navigator:
             raise SceneUnavailable("动作前的镜头朝向未能保持稳定，未开始交互。")
         return after
 
-    def walking(self):
-        if self.walking_detector is not None:
-            val = bool(self.read_state("walking", self.walking_detector))
+    def walking(self, *, image=None):
+        detector = (
+            self.walking_detector if self.walking_detector is not None
+            else (self.point_action.rt.ui.walking if self.point_action is not None else None)
+        )
+        if detector is None:
+            val = True
+        elif image is not None:
+            def _eval_with_image():
+                try:
+                    return bool(detector(image=image))
+                except TypeError:
+                    return bool(detector())
+            val = bool(self.read_state("walking", _eval_with_image))
         else:
-            val = bool(not self.point_action or self.read_state("walking", self.point_action.rt.ui.walking))
+            val = bool(self.read_state("walking", detector))
         if val and (self.motion is None or self.motion.jump_state == "idle"):
             self.walking_reliable = True
         return val
+
+    def _step_walking(self, pose, pause_generation, jumping: bool, motion) -> bool:
+        """Reuse this tick's capture for walking() or skip on flat ground once calibrated."""
+        if (not jumping
+                and self.walking_reliable
+                and motion.jump_state == "idle"
+                and not self._segment_from_air
+                and motion.float_canceled_at <= 0):
+            return True
+        fresh_frame = self._fresh_obs_frame(pose, pause_generation)
+        return self.walking(image=fresh_frame)
 
     def _lightspot_detector_fn(self):
         if self.lightspot_detector is not None:
@@ -1303,11 +1371,14 @@ class Navigator:
         page_ready = False
         failures = 0
         waited_for_page = False
+        first_poll = True
         while time.monotonic() < end:
             self.inputs.check()
             if self.stopped():
                 raise NavigationError("已停止导航。")
-            self.pause(.25)
+            if not first_poll:
+                self.pause(.08 if page_ready else .15)
+            first_poll = False
             if time.monotonic() >= end:
                 break
             page_ready = self.inputs.ready()
@@ -1603,7 +1674,7 @@ class Navigator:
             while motion.jump_state in motion.JUMP_PENDING:
                 self.pause(.01)
         else:
-            self.pause(.01)
+            motion.tick()
 
     def advance(self, pose, target, radius, speeds, *, recovery=False, detour_deg=0.0,
                 need_stop=False, brake_lead_override=None):
@@ -1613,8 +1684,8 @@ class Navigator:
         generation = getattr(self.inputs, "generation", 0)
         remaining = distance(pose, target)
         before_at, before_input = self.pose_at, self.pose_input
-        walking = self.walking()
         jumping = target.jump or recovery
+        walking = self._step_walking(pose, pause_generation, jumping, motion)
         single_jump = target.single_jump and not recovery
         # The movement-button icon is not a reliable airborne detector (it
         # stayed false throughout both grounded routes in the latest logs).
@@ -1758,8 +1829,8 @@ class Navigator:
         generation = getattr(self.inputs, "generation", 0)
         remaining = distance(pose, target)
         before_at, before_input = self.pose_at, self.pose_input
-        walking = self.walking()
         jumping = target.jump or recovery
+        walking = self._step_walking(pose, pause_generation, jumping, motion)
         single_jump = target.single_jump and not recovery
         mode = "jump" if (jumping and not single_jump) else "travel"
         samples = speeds[mode]
@@ -1935,8 +2006,9 @@ class Navigator:
                         and hasattr(self.point_action, "quota_reached")
                         and self.point_action.quota_reached()):
                     motion.stop()
-                    motion.jump(False, self.walking(), reason="quota_reached",
-                                walking_reliable=self.walking_reliable)
+                    if motion.jump_state != "idle":
+                        motion.jump(False, self.walking(image=self._fresh_obs_frame(pose, generation)),
+                                    reason="quota_reached", walking_reliable=self.walking_reliable)
                     if self.overlay:
                         self.overlay.notify_motion(0.0, 0.0, False, cancel_jump=True)
                     self.event({
@@ -1968,19 +2040,22 @@ class Navigator:
                     heading_rechecks = 0
                     continue
                 target = rejoin or route.points[index]
-                if (not scene_interrupted and pose.heading is None and pose.position_reliable
-                        and self.read_state("ready", self.inputs.ready)):
-                    began = time.monotonic()
-                    try:
-                        pose = self.recheck_heading(pose, deadline)
-                    except HeadingUncertain:
-                        pose = replace(pose, heading=None)
-                    except SceneUnavailable:
-                        scene_interrupted = True
-                    stuck_since += time.monotonic()-began
-                    last = None
-                    continue
-                if scene_interrupted or pose.heading is None or not self.read_state("ready", self.inputs.ready):
+                page_ready = None
+                if not scene_interrupted and pose.heading is None and pose.position_reliable:
+                    page_ready = self._consume_ready_state(pose, generation)
+                    if page_ready:
+                        began = time.monotonic()
+                        try:
+                            pose = self.recheck_heading(pose, deadline)
+                        except HeadingUncertain:
+                            pose = replace(pose, heading=None)
+                        except SceneUnavailable:
+                            scene_interrupted = True
+                        stuck_since += time.monotonic()-began
+                        last = None
+                        continue
+                if scene_interrupted or pose.heading is None or not (
+                        page_ready if page_ready is not None else self._consume_ready_state(pose, generation)):
                     scene_retries += 1
                     if scene_retries > 3:
                         raise NavigationError("路线多次中断，已停止，请检查当前位置。")
@@ -2073,21 +2148,23 @@ class Navigator:
                                   else (radius + 0.25 if is_wait else radius))
                         )
                         motion.stop()
-                        motion.jump(False, self.walking(), reason="waypoint_arrival",
-                                    walking_reliable=self.walking_reliable)
+                        if motion.jump_state != "idle":
+                            motion.jump(False, self.walking(image=self._fresh_obs_frame(pose, generation)),
+                                        reason="waypoint_arrival", walking_reliable=self.walking_reliable)
                         if self.overlay:
                             self.overlay.notify_motion(0.0, 0.0, False, cancel_jump=True)
                         settle_tol = (
                             1.0 if broad_wait
                             else (0.8 if is_wait else max(.15, min(.4, radius*.25)))
                         )
-                        # Wait up to ~0.36s while still inside accept_radius (or up to ~0.84s
-                        # after canceling Float) so landing completes before exit or dwell.
+                        # Quick initial settle check (0.04s) followed by 0.08s steps up to
+                        # ~0.28s (or ~0.68s after canceling Float) so stationary arrivals
+                        # do not stall behind a fixed 0.12s blind sleep.
                         prev_pose = pose
-                        settle_steps = 7 if motion.float_canceled_at > 0 else 3
+                        settle_steps = 9 if motion.float_canceled_at > 0 else 4
                         landed = True
-                        for _ in range(settle_steps):
-                            self.pause(.12)
+                        for settle_i in range(settle_steps):
+                            self.pause(.04 if settle_i == 0 else .08)
                             confirmed = self.observe((prev_pose.x, prev_pose.y))
                             step_drift = distance(prev_pose, confirmed)
                             settled = step_drift <= settle_tol
@@ -2156,8 +2233,9 @@ class Navigator:
                     aligned_runup = False
                     if target.action:
                         motion.stop()
-                        motion.jump(False, self.walking(), reason="point_action",
-                                    walking_reliable=self.walking_reliable)
+                        if motion.jump_state != "idle":
+                            motion.jump(False, self.walking(image=self._fresh_obs_frame(pose, generation)),
+                                        reason="point_action", walking_reliable=self.walking_reliable)
                         if self.overlay:
                             self.overlay.notify_motion(0.0, 0.0, False, cancel_jump=True)
                         outcome = self.point_action(target)
@@ -2185,8 +2263,9 @@ class Navigator:
                         if target.jump != next_point.jump or (target.jump and target.single_jump != next_point.single_jump):
                             if not next_point.jump or (not target.single_jump and next_point.single_jump):
                                 motion.stop()
-                                motion.jump(False, self.walking(), reason="segment_end",
-                                            walking_reliable=self.walking_reliable)
+                                if motion.jump_state != "idle":
+                                    motion.jump(False, self.walking(image=self._fresh_obs_frame(pose, generation)),
+                                                reason="segment_end", walking_reliable=self.walking_reliable)
                                 if self.overlay:
                                     self.overlay.notify_motion(0.0, 0.0, False, cancel_jump=True)
                                 waited = motion.float_canceled_at > 0
@@ -2225,7 +2304,10 @@ class Navigator:
                             self._segment_from_air = bool(
                                 target.jump
                                 and motion.float_canceled_at <= 0
-                                and (motion.jump_state != "idle" or (crossed and self.walking_reliable and not self.walking()))
+                                and (motion.jump_state != "idle" or (
+                                    crossed and self.walking_reliable
+                                    and not self.walking(image=self._fresh_obs_frame(pose, generation))
+                                ))
                             )
                     index += 1
                     self.current_index = index

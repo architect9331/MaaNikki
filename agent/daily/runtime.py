@@ -358,7 +358,7 @@ class Runtime:
                 succeeded = bool(inputs.click_window_point(
                     point[0], point[1], self.pause, with_cursor_pos=window_cursor_pos, capture_size=cap_size))
             if succeeded and fields.get("_ui_click", True):
-                return self.pause(.1) and self.ui.unhover()
+                return self.pause(.05) and self.ui.unhover()
             return succeeded
         if action == "TouchMove":
             point = self._target_point(fields.get("target"), "界面移动坐标")
@@ -416,32 +416,55 @@ class Runtime:
                 inputs, action, fields, cap_size=cap_size, window_cursor_pos=window_cursor_pos)
             if dispatched is not None:
                 return dispatched
-        if action == "Click" and ui_click:
+        if action == "Click" and use_window:
             point = self._target_point(fields.get("target"), "界面点击目标")
-            # Maa's rectangular Click target is random inside the box. UI
-            # icons can have dead edges, and Seize must settle after moving.
-            # When using window input, click_window_point borrows the cursor itself.
-            if (not self.action("TouchMove", target=point, focus_generation=focus_generation,
-                                window_cursor_pos=window_cursor_pos and not use_window)
-                    or not self.pause(.3)):
-                return False
-            fields = {**fields, "target": point}
-        if focus_generation is not None:
-            self.check_focus()
-            if self._focus_generation != focus_generation:
-                from task_control import ForegroundChanged
-                raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
-        inputs = self._active_inputs()
-        if inputs is not None:
-            inputs.check()
-        window_only = bool(getattr(inputs, "window_only", False))
-        use_window = self._use_window_input(inputs)
-        if use_window:
-            window_fields = {**fields, "_ui_click": ui_click} if action == "Click" else fields
+            # click_window_point already sends WM_MOUSEMOVE + 80ms Slate hover settle when
+            # borrowing the cursor; only pre-hover when window_cursor_pos is disabled.
+            if ui_click and not window_cursor_pos:
+                with measure("input.action"):
+                    moved = bool(inputs.move_window_point(
+                        point[0], point[1], capture_size=cap_size, with_cursor_pos=False))
+                if not moved or not self.pause(.06):
+                    return False
+                if focus_generation is not None:
+                    self.check_focus()
+                    if self._focus_generation != focus_generation:
+                        from task_control import ForegroundChanged
+                        raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
+            window_fields = {**fields, "target": point, "_ui_click": ui_click}
             dispatched = self._dispatch_window_action(
                 inputs, action, window_fields, cap_size=cap_size, window_cursor_pos=window_cursor_pos)
             if dispatched is not None:
                 return dispatched
+        if action == "Click" and ui_click:
+            point = self._target_point(fields.get("target"), "界面点击目标")
+            # Maa's rectangular Click target is random inside the box. UI
+            # icons can have dead edges, and Seize must settle after moving.
+            # Perform the hover move directly to avoid re-running pointer/focus validation.
+            if window_only and not inputs.foreground():
+                inputs.check(require_foreground=True)
+            with measure("input.action"):
+                hover_result = self.context.run_action("MaaNikki_Daily_Action", pipeline_override={
+                    "MaaNikki_Daily_Action": {"action": "TouchMove", "target": point}})
+            if hover_result is None or not hover_result.success or not self.pause(.3):
+                return False
+            fields = {**fields, "target": point}
+            if focus_generation is not None:
+                self.check_focus()
+                if self._focus_generation != focus_generation:
+                    from task_control import ForegroundChanged
+                    raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
+            inputs = self._active_inputs()
+            if inputs is not None:
+                inputs.check()
+            window_only = bool(getattr(inputs, "window_only", False))
+            use_window = self._use_window_input(inputs)
+            if use_window:
+                window_fields = {**fields, "_ui_click": ui_click}
+                dispatched = self._dispatch_window_action(
+                    inputs, action, window_fields, cap_size=cap_size, window_cursor_pos=window_cursor_pos)
+                if dispatched is not None:
+                    return dispatched
         if window_only and not inputs.foreground():
             # Never dispatch fallback Seize actions when the game is unfocused.
             inputs.check(require_foreground=True)
@@ -740,7 +763,7 @@ class Runtime:
                     continue
                 return False
             try:
-                return bool(self.ui.click_box(list(result.box), focus_generation=before) and self.pause(0.5))
+                return bool(self.ui.click_box(list(result.box), focus_generation=before) and self.pause(0.25))
             except ForegroundChanged:
                 self.invalidate_frame()
         return False
@@ -756,10 +779,10 @@ class Runtime:
                 recover=(lambda: self.ui.recover_page(config["source"]))
                 if config.get("source") else None)
         if wait_seconds is None:
-            delay = (self.context.get_node_data(node) or {}).get("post_delay", 500)
+            delay = (self.context.get_node_data(node) or {}).get("post_delay", 200)
             if isinstance(delay, (list, tuple)) and delay:
                 delay = max(delay)
-            wait_seconds = delay / 1000 if type(delay) in (int, float) else .5
+            wait_seconds = delay / 1000 if type(delay) in (int, float) else .2
         if not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 60:
             raise ValueError("按钮等待时间无效。")
         from task_control import ForegroundChanged

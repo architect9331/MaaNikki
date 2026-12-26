@@ -14,6 +14,7 @@ import {
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { resetCacheIndexState } from '@/services/cacheService';
@@ -58,10 +59,26 @@ export function DebugSection() {
     setTcpCompatMode,
     backendOS,
     backendArch,
-    instances,
+    logsInUse,
     logRetentionDays,
     setLogRetentionDays,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      projectInterface: state.projectInterface,
+      dataPath: state.dataPath,
+      devMode: state.devMode,
+      setDevMode: state.setDevMode,
+      saveDraw: state.saveDraw,
+      setSaveDraw: state.setSaveDraw,
+      tcpCompatMode: state.tcpCompatMode,
+      setTcpCompatMode: state.setTcpCompatMode,
+      backendOS: state.backendOS,
+      backendArch: state.backendArch,
+      logsInUse: state.instances.some((instance) => instance.isRunning),
+      logRetentionDays: state.logRetentionDays,
+      setLogRetentionDays: state.setLogRetentionDays,
+    })),
+  );
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
@@ -69,7 +86,6 @@ export function DebugSection() {
   const [storageUsage, setStorageUsage] = useState<StorageUsage | null>(null);
   const [loadingStorage, setLoadingStorage] = useState(false);
   const [pendingRetentionDays, setPendingRetentionDays] = useState<number | null>(null);
-  const logsInUse = instances.some((instance) => instance.isRunning);
 
   const loadStorageUsage = useCallback(async () => {
     if (!isTauri()) return;

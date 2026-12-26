@@ -3,8 +3,11 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.gameplay",
-    "custom_action_param": {"kind": "divination"},
+    "custom_action_param": {
+      "kind": "divination"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   }
 }

@@ -214,10 +214,77 @@ function resolveTaskEnabledForController(
   return task.enabled;
 }
 
+const LOG_IPC_BATCH_MS = 50;
+const LOG_PERSIST_THROTTLE_MS = 1000;
+
+interface PendingBackendLogItem {
+  instanceId: string;
+  entry: {
+    id: string;
+    timestamp: string;
+    type: LogEntry['type'];
+    message: string;
+    html?: string;
+  };
+}
+
+let pendingLogStateEntries: Array<{ instanceId: string; entry: LogEntry }> = [];
+let logStateFlushScheduled = false;
+
+let pendingStdoutLines: string[] = [];
+let pendingBackendLogs: PendingBackendLogItem[] = [];
+let logIpcFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let lastLogPersistScheduledAt = 0;
+
+function flushLogIpcBatch() {
+  logIpcFlushTimer = null;
+
+  if (pendingStdoutLines.length > 0) {
+    const lines = pendingStdoutLines;
+    pendingStdoutLines = [];
+    logToStdout(lines.join('\n'));
+  }
+
+  if (pendingBackendLogs.length > 0) {
+    const batch = pendingBackendLogs;
+    pendingBackendLogs = [];
+    for (const item of batch) {
+      pushLogToBackend(item.instanceId, item.entry);
+    }
+  }
+}
+
+function scheduleLogIpcFlush() {
+  if (logIpcFlushTimer !== null) return;
+  logIpcFlushTimer = setTimeout(flushLogIpcBatch, LOG_IPC_BATCH_MS);
+}
+
 function forwardLogToStdout(message: string) {
   const plain = message.replace(/<[^>]*>/g, '').trim();
   if (!plain) return;
-  logToStdout(plain);
+  pendingStdoutLines.push(plain);
+  scheduleLogIpcFlush();
+}
+
+function enqueueBackendLog(
+  instanceId: string,
+  entry: PendingBackendLogItem['entry'],
+) {
+  pendingBackendLogs.push({ instanceId, entry });
+  scheduleLogIpcFlush();
+}
+
+function dropPendingLogsForInstance(instanceId: string) {
+  if (pendingLogStateEntries.length > 0) {
+    pendingLogStateEntries = pendingLogStateEntries.filter(
+      (item) => item.instanceId !== instanceId,
+    );
+  }
+  if (pendingBackendLogs.length > 0) {
+    pendingBackendLogs = pendingBackendLogs.filter(
+      (item) => item.instanceId !== instanceId,
+    );
+  }
 }
 
 // 重新导出类型供外部使用
@@ -2236,49 +2303,92 @@ export const useAppStore = create<AppState>()(
       set({ logViewMode: mode });
     },
 
-    addLog: (instanceId, log) =>
-      set((state) => {
-        const logs = state.instanceLogs[instanceId] || [];
-        const now = new Date();
-        const newLog: LogEntry = {
-          id: generateId(),
-          timestamp: now,
-          ...log,
-        };
+    addLog: (instanceId, log) => {
+      const now = new Date();
+      const newLog: LogEntry = {
+        id: generateId(),
+        timestamp: now,
+        ...log,
+      };
 
+      // 避免把后端刚推送过来的 agent 输出再回传给后端 stdout 形成回声风暴；
+      // 其他前端日志在 50ms 窗口内合并为单次多行 log_to_stdout IPC。
+      if (newLog.type !== 'agent') {
         forwardLogToStdout(log.message);
+      }
 
-        pushLogToBackend(instanceId, {
-          id: newLog.id,
-          timestamp: now.toISOString(),
-          type: newLog.type,
-          message: newLog.message,
-          html: newLog.html,
+      enqueueBackendLog(instanceId, {
+        id: newLog.id,
+        timestamp: now.toISOString(),
+        type: newLog.type,
+        message: newLog.message,
+        html: newLog.html,
+      });
+
+      pendingLogStateEntries.push({ instanceId, entry: newLog });
+      if (!logStateFlushScheduled) {
+        logStateFlushScheduled = true;
+        queueMicrotask(() => {
+          logStateFlushScheduled = false;
+          if (pendingLogStateEntries.length === 0) return;
+          const batch = pendingLogStateEntries;
+          pendingLogStateEntries = [];
+
+          set((state) => {
+            const rawLimit = Number.isFinite(state.maxLogsPerInstance)
+              ? state.maxLogsPerInstance
+              : DEFAULT_MAX_LOGS_PER_INSTANCE;
+            const limit = Math.min(10000, Math.max(100, Math.floor(rawLimit)));
+
+            const grouped = new Map<string, LogEntry[]>();
+            for (const item of batch) {
+              const bucket = grouped.get(item.instanceId);
+              if (bucket) {
+                bucket.push(item.entry);
+              } else {
+                grouped.set(item.instanceId, [item.entry]);
+              }
+            }
+
+            const nextLogs = { ...state.instanceLogs };
+            for (const [id, incoming] of grouped) {
+              const existing = nextLogs[id] || [];
+              if (incoming.length >= limit) {
+                nextLogs[id] = incoming.slice(-limit);
+              } else {
+                const keepExisting = limit - incoming.length;
+                const trimmed =
+                  existing.length > keepExisting
+                    ? existing.slice(existing.length - keepExisting)
+                    : existing.slice();
+                trimmed.push(...incoming);
+                nextLogs[id] = trimmed;
+              }
+            }
+
+            return {
+              instanceLogs: nextLogs,
+            };
+          });
+
+          const nowMs = Date.now();
+          if (nowMs - lastLogPersistScheduledAt >= LOG_PERSIST_THROTTLE_MS) {
+            lastLogPersistScheduledAt = nowMs;
+            scheduleRuntimeLogPersistence(get);
+          }
         });
-
-        const rawLimit = Number.isFinite(state.maxLogsPerInstance)
-          ? state.maxLogsPerInstance
-          : DEFAULT_MAX_LOGS_PER_INSTANCE;
-        const limit = Math.min(10000, Math.max(100, Math.floor(rawLimit)));
-        const updatedLogs = logs.slice(1 - limit);
-        updatedLogs.push(newLog);
-        const nextLogs = {
-          ...state.instanceLogs,
-          [instanceId]: updatedLogs,
-        };
-        scheduleRuntimeLogPersistence(get);
-        return {
-          instanceLogs: nextLogs,
-        };
-      }),
+      }
+    },
 
     clearLogs: (instanceId) => {
+      dropPendingLogsForInstance(instanceId);
       clearLogsOnBackend(instanceId);
       set((state) => {
         const nextLogs = {
           ...state.instanceLogs,
           [instanceId]: [],
         };
+        lastLogPersistScheduledAt = Date.now();
         scheduleRuntimeLogPersistence(get);
         return {
           instanceLogs: nextLogs,

@@ -95,10 +95,24 @@ class FailureEvidence:
         self.frame = None
         self.frame_at = None
         self.generation = None
-        self.observations = deque(maxlen=24)
+        self._raw_observations = deque(maxlen=24)
         self.saved = 0
         self.records = deque(maxlen=24)
         self._last_saved = None
+
+    @property
+    def observations(self):
+        formatted = []
+        for ts, kind, detail in self._raw_observations:
+            try:
+                formatted.append({
+                    "time": datetime.fromtimestamp(ts).astimezone().isoformat(timespec="milliseconds"),
+                    "kind": kind,
+                    **brief(detail),
+                })
+            except Exception:
+                pass
+        return formatted
 
     def remember_frame(self, image, generation):
         # One shared reference; never copy screenshots or queue native captures.
@@ -108,8 +122,8 @@ class FailureEvidence:
 
     def observe(self, kind, **detail):
         try:
-            self.observations.append({"time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
-                                      "kind": kind, **brief(detail)})
+            # Defer datetime timezone conversion and recursive brief() until save() is invoked.
+            self._raw_observations.append((time.time(), kind, detail))
         except Exception:
             pass
 

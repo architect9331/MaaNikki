@@ -514,6 +514,100 @@ def align_zoomed_frame(
     return eval_grid(fine_tx, fine_ty)
 
 
+@lru_cache(maxsize=8)
+def _node_sample_masks(scale: float) -> dict:
+    """Precompute relative circular/annulus masks and offset indices for a zoom scale."""
+    ratio = scale / ZOOM_SCALE_MEDIUM
+    r_outer = int(round(26 * ratio))
+    r_c3 = 3.5 * ratio
+    r_c5 = 5.5 * ratio
+    r_c10 = 10.0 * ratio
+    r_bg0 = 15.0 * ratio
+    r_bg1 = 25.0 * ratio
+    r_rim0 = 4.0 * ratio
+    r_rim1 = 11.0 * ratio
+    yy, xx = np.mgrid[-r_outer:r_outer + 1, -r_outer:r_outer + 1]
+    dist = np.sqrt(xx * xx + yy * yy)
+    m_c3 = dist <= r_c3
+    m_c5 = dist <= r_c5
+    m_c10 = dist <= r_c10
+    m_bg = (dist > r_bg0) & (dist <= r_bg1)
+    m_rim = (dist > r_rim0) & (dist <= r_rim1)
+    return {
+        "r_outer": r_outer,
+        "m_c3": m_c3,
+        "m_c5": m_c5,
+        "m_c10": m_c10,
+        "m_bg": m_bg,
+        "m_rim": m_rim,
+        "c3_yx": (yy[m_c3].astype(np.int32), xx[m_c3].astype(np.int32)),
+        "c5_yx": (yy[m_c5].astype(np.int32), xx[m_c5].astype(np.int32)),
+        "c10_yx": (yy[m_c10].astype(np.int32), xx[m_c10].astype(np.int32)),
+        "bg_yx": (yy[m_bg].astype(np.int32), xx[m_bg].astype(np.int32)),
+        "rim_yx": (yy[m_rim].astype(np.int32), xx[m_rim].astype(np.int32)),
+    }
+
+
+def _classify_node_metrics(
+    version_id: int,
+    max_lv: int,
+    c3_mean: float,
+    c3_med: float,
+    c5_mean: float,
+    c5_p85: float,
+    bg_med: float,
+    ring_rb: float,
+    cyan_frac: float,
+) -> tuple[str | None, int | None, float]:
+    d_c5 = c5_mean - bg_med
+    d_p85 = c5_p85 - bg_med
+    state: str | None = None
+    level: int | None = None
+    score = 0.0
+    if max_lv > 1:
+        if version_id == 4:
+            is_maxed = cyan_frac >= 0.50 and c3_mean >= 158.0 and d_c5 >= 35.0
+        else:
+            is_maxed = ring_rb < -12.0 and d_p85 >= 55.0 and c3_med >= 100.0
+        if is_maxed:
+            state = "unlocked"
+            level = max_lv
+            score = min(1.0, cyan_frac if version_id == 4 else d_p85 / 120.0)
+        else:
+            state = "needs_level_ocr"
+            level = None
+            score = round(cyan_frac if version_id == 4 else ring_rb, 2)
+    elif version_id == 4:
+        if cyan_frac >= 0.50 and c3_mean >= 158.0 and d_c5 >= 35.0:
+            state = "unlocked"
+            level = 1
+            score = min(1.0, cyan_frac)
+        elif cyan_frac <= 0.35 or c3_mean <= 148.0 or d_c5 <= 30.0:
+            state = "locked"
+            level = 0
+            score = -min(1.0, max(0.0, 0.50 - cyan_frac) / 0.50)
+    elif version_id == 2:
+        if c3_mean >= 150.0 and c3_med >= 130.0:
+            state = "unlocked"
+            level = 1
+            score = min(1.0, (c3_mean - 135.0) / 70.0)
+        elif c3_mean <= 130.0 or c3_med <= 115.0:
+            state = "locked"
+            level = 0
+            score = -min(1.0, (140.0 - min(c3_mean, c3_med)) / 70.0)
+    else:
+        golden_rim_not_filled = (version_id == 1) and (ring_rb > -2.0) and (c3_med < 95.0)
+        if not golden_rim_not_filled and d_p85 >= 42.0 and d_c5 >= 2.0:
+            state = "unlocked"
+            level = 1
+            score = min(1.0, d_p85 / 110.0)
+        elif golden_rim_not_filled or (d_p85 <= 20.0 and d_c5 <= -5.0):
+            state = "locked"
+            level = 0
+            score = -min(1.0, max(0.0, 25.0 - d_p85) / 45.0)
+    return state, level, score
+
+
 def sample_zoomed_nodes(
     image_bgr: np.ndarray,
     version_id: int,
@@ -535,102 +629,114 @@ def sample_zoomed_nodes(
     img = _to_720_bgr(image_bgr)
     nodes, raw_x, raw_y = _node_scaled_coords(version_id, scale)
     obs: dict[int, dict] = {}
-    r_outer = int(round(26 * (scale / ZOOM_SCALE_MEDIUM)))
-    r_c3 = 3.5 * (scale / ZOOM_SCALE_MEDIUM)
-    r_c5 = 5.5 * (scale / ZOOM_SCALE_MEDIUM)
-    r_c10 = 10.0 * (scale / ZOOM_SCALE_MEDIUM)
-    r_bg0 = 15.0 * (scale / ZOOM_SCALE_MEDIUM)
-    r_bg1 = 25.0 * (scale / ZOOM_SCALE_MEDIUM)
-    r_rim0 = 4.0 * (scale / ZOOM_SCALE_MEDIUM)
-    r_rim1 = 11.0 * (scale / ZOOM_SCALE_MEDIUM)
+    if not nodes:
+        return obs
 
+    masks = _node_sample_masks(scale)
+    r_outer = masks["r_outer"]
+
+    interior: list[tuple[dict, int, int]] = []
+    clipped: list[tuple[dict, int, int]] = []
     for idx, meta in enumerate(nodes):
         x = int(round(float(raw_x[idx]) + tx))
         y = int(round(float(raw_y[idx]) + ty))
         if not _is_safe_canvas_xy(x, y):
             continue
+        if r_outer <= x < MODEL_W - r_outer and r_outer <= y < MODEL_H - r_outer:
+            interior.append((meta, x, y))
+        else:
+            clipped.append((meta, x, y))
+
+    if not interior and not clipped:
+        return obs
+
+    img_f = img.astype(np.float32)
+    lum_full = 0.114 * img_f[:, :, 0] + 0.587 * img_f[:, :, 1] + 0.299 * img_f[:, :, 2]
+
+    if interior:
+        xs = np.array([item[1] for item in interior], dtype=np.int32)
+        ys = np.array([item[2] for item in interior], dtype=np.int32)
+        dy_c3, dx_c3 = masks["c3_yx"]
+        dy_c5, dx_c5 = masks["c5_yx"]
+        dy_c10, dx_c10 = masks["c10_yx"]
+        dy_bg, dx_bg = masks["bg_yx"]
+        dy_rim, dx_rim = masks["rim_yx"]
+
+        if len(dy_c3) > 0 and len(dy_c5) > 0 and len(dy_bg) > 0:
+            c3_all = lum_full[ys[:, None] + dy_c3[None, :], xs[:, None] + dx_c3[None, :]]
+            c5_all = lum_full[ys[:, None] + dy_c5[None, :], xs[:, None] + dx_c5[None, :]]
+            bg_all = lum_full[ys[:, None] + dy_bg[None, :], xs[:, None] + dx_bg[None, :]]
+
+            c3_means = c3_all.mean(axis=1)
+            c3_meds = np.median(c3_all, axis=1)
+            c5_means = c5_all.mean(axis=1)
+            c5_p85s = np.percentile(c5_all, 85, axis=1)
+            bg_meds = np.median(bg_all, axis=1)
+
+            if len(dy_rim) > 0:
+                rim_px = img[ys[:, None] + dy_rim[None, :], xs[:, None] + dx_rim[None, :]]
+                ring_rbs = (rim_px[:, :, 2].astype(np.float32) - rim_px[:, :, 0].astype(np.float32)).mean(axis=1)
+            else:
+                ring_rbs = np.zeros(len(interior), dtype=np.float32)
+
+            if len(dy_c10) > 0:
+                core10 = img[ys[:, None] + dy_c10[None, :], xs[:, None] + dx_c10[None, :]]
+                cyan_fracs = ((core10[:, :, 0] > 180) & (core10[:, :, 1] > 170)).mean(axis=1)
+            else:
+                cyan_fracs = np.zeros(len(interior), dtype=np.float32)
+
+            r_ells = np.sqrt(((xs - 640.0) / 520.0) ** 2 + ((ys - 360.0) / 275.0) ** 2)
+
+            for i, (meta, x, y) in enumerate(interior):
+                nid = int(meta["id"])
+                max_lv = int(meta.get("max_level", 1))
+                state, level, score = _classify_node_metrics(
+                    version_id,
+                    max_lv,
+                    float(c3_means[i]),
+                    float(c3_meds[i]),
+                    float(c5_means[i]),
+                    float(c5_p85s[i]),
+                    float(bg_meds[i]),
+                    float(ring_rbs[i]),
+                    float(cyan_fracs[i]),
+                )
+                obs[nid] = {
+                    "state": state,
+                    "level": level,
+                    "score": round(float(score), 3),
+                    "r_ell": round(float(r_ells[i]), 3),
+                    "x": x,
+                    "y": y,
+                }
+
+    for meta, x, y in clipped:
         x0, x1 = max(0, x - r_outer), min(MODEL_W, x + r_outer + 1)
         y0, y1 = max(0, y - r_outer), min(MODEL_H, y + r_outer + 1)
-        patch = img[y0:y1, x0:x1].astype(np.float32)
-        yy, xx = np.mgrid[y0:y1, x0:x1]
-        dist = np.sqrt((xx - x) ** 2 + (yy - y) ** 2)
-        lum = 0.114 * patch[:, :, 0] + 0.587 * patch[:, :, 1] + 0.299 * patch[:, :, 2]
-
-        c3 = lum[dist <= r_c3]
-        c5 = lum[dist <= r_c5]
-        core10 = patch[dist <= r_c10]
-        bg = lum[(dist > r_bg0) & (dist <= r_bg1)]
-        rim_px = patch[(dist > r_rim0) & (dist <= r_rim1)]
+        mx0, mx1 = x0 - (x - r_outer), x1 - (x - r_outer)
+        my0, my1 = y0 - (y - r_outer), y1 - (y - r_outer)
+        patch = img_f[y0:y1, x0:x1]
+        lum = lum_full[y0:y1, x0:x1]
+        c3 = lum[masks["m_c3"][my0:my1, mx0:mx1]]
+        c5 = lum[masks["m_c5"][my0:my1, mx0:mx1]]
+        core10 = patch[masks["m_c10"][my0:my1, mx0:mx1]]
+        bg = lum[masks["m_bg"][my0:my1, mx0:mx1]]
+        rim_px = patch[masks["m_rim"][my0:my1, mx0:mx1]]
         if len(c3) == 0 or len(c5) == 0 or len(bg) == 0:
             continue
-
         c3_mean = float(c3.mean())
         c3_med = float(np.median(c3))
         c5_mean = float(c5.mean())
         c5_p85 = float(np.percentile(c5, 85))
         bg_med = float(np.median(bg))
-        d_c5 = c5_mean - bg_med
-        d_p85 = c5_p85 - bg_med
         ring_rb = float((rim_px[:, 2] - rim_px[:, 0]).mean()) if len(rim_px) > 0 else 0.0
         cyan_frac = float(((core10[:, 0] > 180.0) & (core10[:, 1] > 170.0)).mean()) if len(core10) > 0 else 0.0
         r_ell = float(np.sqrt(((x - 640.0) / 520.0) ** 2 + ((y - 360.0) / 275.0) ** 2))
-
         nid = int(meta["id"])
         max_lv = int(meta.get("max_level", 1))
-        state: str | None = None
-        level: int | None = None
-        score = 0.0
-
-        if max_lv > 1:
-            # Multi-level (Lv.0..10) styling nodes: maxed (Lv.10) renders filled bright cool-cyan;
-            # 0..9 renders a warm golden rim or dark locked center -> defer to Detail OCR.
-            if version_id == 4:
-                is_maxed = cyan_frac >= 0.50 and c3_mean >= 158.0 and d_c5 >= 35.0
-            else:
-                is_maxed = ring_rb < -12.0 and d_p85 >= 55.0 and c3_med >= 100.0
-            if is_maxed:
-                state = "unlocked"
-                level = max_lv
-                score = min(1.0, cyan_frac if version_id == 4 else d_p85 / 120.0)
-            else:
-                state = "needs_level_ocr"
-                level = None
-                score = round(cyan_frac if version_id == 4 else ring_rb, 2)
-        elif version_id == 4:
-            # Cicia (3.0): unlocked nodes have a filled bright cyan-blue core (cyan_frac ~0.90-0.95,
-            # c3_mean ~188-216, d_c5 ~61-90), cleanly separating them from unlockable gold-rimmed
-            # diamonds (bCurrent: cyan_frac ~0.21-0.27, c3_mean ~127-145, d_c5 <= 27) and dark
-            # locked nodes (cyan_frac <= 0.05).
-            if cyan_frac >= 0.50 and c3_mean >= 158.0 and d_c5 >= 35.0:
-                state = "unlocked"
-                level = 1
-                score = min(1.0, cyan_frac)
-            elif cyan_frac <= 0.35 or c3_mean <= 148.0 or d_c5 <= 30.0:
-                state = "locked"
-                level = 0
-                score = -min(1.0, max(0.0, 0.50 - cyan_frac) / 0.50)
-        elif version_id == 2:
-            # LOE: filled golden-white core (>=182) vs dark locked/unlockable core (<=105)
-            if c3_mean >= 150.0 and c3_med >= 130.0:
-                state = "unlocked"
-                level = 1
-                score = min(1.0, (c3_mean - 135.0) / 70.0)
-            elif c3_mean <= 130.0 or c3_med <= 115.0:
-                state = "locked"
-                level = 0
-                score = -min(1.0, (140.0 - min(c3_mean, c3_med)) / 70.0)
-        else:
-            # Wishing & StarSea: bright cool-glow core above local bg vs dark core below local bg
-            golden_rim_not_filled = (version_id == 1) and (ring_rb > -2.0) and (c3_med < 95.0)
-            if not golden_rim_not_filled and d_p85 >= 42.0 and d_c5 >= 2.0:
-                state = "unlocked"
-                level = 1
-                score = min(1.0, d_p85 / 110.0)
-            elif golden_rim_not_filled or (d_p85 <= 20.0 and d_c5 <= -5.0):
-                state = "locked"
-                level = 0
-                score = -min(1.0, max(0.0, 25.0 - d_p85) / 45.0)
-
+        state, level, score = _classify_node_metrics(
+            version_id, max_lv, c3_mean, c3_med, c5_mean, c5_p85, bg_med, ring_rb, cyan_frac
+        )
         obs[nid] = {
             "state": state,
             "level": level,
@@ -828,24 +934,32 @@ class InfiniteHeartScanner:
         """Zoom all the way out to GLOBAL (minimum zoom) where camera translation is locked to (0, 0)."""
         if self.rt.stopped:
             raise TaskStopped()
-        for _ in range(5):
+        # Snap directly to the minimum track first, then issue two fast '-' clicks
+        # without per-click ui_click hover/unhover overhead (at most 2 zoom levels exist).
+        if not self.rt.action("TouchMove", target=ZOOM_MIN_TRACK) or not self.rt.pause(0.05):
+            return False
+        if not self.rt.action("Click", target=ZOOM_MIN_TRACK, ui_click=False) or not self.rt.pause(0.10):
+            return False
+        if not self.rt.action("TouchMove", target=ZOOM_OUT_BTN) or not self.rt.pause(0.05):
+            return False
+        for _ in range(2):
             if self.rt.stopped:
                 raise TaskStopped()
-            if not self.rt.action("Click", target=ZOOM_OUT_BTN) or not self.rt.pause(0.16):
+            if not self.rt.action("Click", target=ZOOM_OUT_BTN, ui_click=False) or not self.rt.pause(0.08):
                 return False
-        if not self.rt.action("Click", target=ZOOM_MIN_TRACK):
-            return False
-        return bool(self.rt.pause(0.75))
+        return bool(self.rt.pause(0.45))
 
     def _zoom_in_once(self) -> bool:
         """Step up one zoom level (`+` button) and wait for the 0.6s scale animation to settle."""
         if self.rt.stopped:
             raise TaskStopped()
-        if not self.rt.action("Click", target=ZOOM_IN_BTN):
+        if not self.rt.action("TouchMove", target=ZOOM_IN_BTN) or not self.rt.pause(0.05):
             return False
-        return bool(self.rt.pause(0.75))
+        if not self.rt.action("Click", target=ZOOM_IN_BTN, ui_click=False):
+            return False
+        return bool(self.rt.pause(0.55))
 
-    def _drag_canvas(self, dx: int, dy: int, duration: int = 420) -> bool:
+    def _drag_canvas(self, dx: int, dy: int, duration: int = 300, *, settle: float = 0.28) -> bool:
         """Drag the zoomed map canvas by (dx, dy) pixels inside the safe central area and wait for inertia."""
         if self.rt.stopped:
             raise TaskStopped()
@@ -858,7 +972,7 @@ class InfiniteHeartScanner:
         y1 = y0 + dy
         if not self.rt.action("Swipe", begin=[x0, y0], end=[x1, y1], duration=duration):
             return False
-        return bool(self.rt.pause(0.45))
+        return bool(self.rt.pause(settle))
 
     def _capture_zoomed_stop(
         self,
@@ -975,11 +1089,12 @@ class InfiniteHeartScanner:
         if vid == 1:
             # Wishing: Center (0 drags, covers all 24 group_all nodes) -> Bottom clamp -> Top clamp -> optional Styling OCR
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_center")
-            for _ in range(2):
-                self._drag_canvas(0, -400)
+            self._drag_canvas(0, -400, settle=0.10)
+            self._drag_canvas(0, -400)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_bottom")
-            for _ in range(3):
-                self._drag_canvas(0, 400)
+            self._drag_canvas(0, 400, settle=0.10)
+            self._drag_canvas(0, 400, settle=0.10)
+            self._drag_canvas(0, 400)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_top")
 
             # Check if any of the 5 multi-level styling nodes is not maxed (Lv.10)
@@ -996,17 +1111,18 @@ class InfiniteHeartScanner:
         elif vid == 2:
             # LOE: Center -> Top clamp -> Bottom clamp -> Left-Center -> Right-Center (100% of 222 nodes in central zone)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_center")
-            for _ in range(2):
-                self._drag_canvas(0, 400)
-            self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_top")
-            for _ in range(3):
-                self._drag_canvas(0, -400)
-            self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_bottom")
+            self._drag_canvas(0, 400, settle=0.10)
             self._drag_canvas(0, 400)
+            self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_top")
+            self._drag_canvas(0, -400, settle=0.10)
+            self._drag_canvas(0, -400, settle=0.10)
+            self._drag_canvas(0, -400)
+            self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_bottom")
+            self._drag_canvas(0, 400, settle=0.10)
             self._drag_canvas(360, 0)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_left")
-            for _ in range(2):
-                self._drag_canvas(-360, 0)
+            self._drag_canvas(-360, 0, settle=0.10)
+            self._drag_canvas(-360, 0)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_right")
 
         elif vid == 3:
@@ -1014,28 +1130,28 @@ class InfiniteHeartScanner:
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_center")
             self._drag_canvas(-360, 360)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_tr")
-            for _ in range(2):
-                self._drag_canvas(0, -400)
+            self._drag_canvas(0, -400, settle=0.10)
+            self._drag_canvas(0, -400)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_br")
-            for _ in range(2):
-                self._drag_canvas(360, 0)
+            self._drag_canvas(360, 0, settle=0.10)
+            self._drag_canvas(360, 0)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_bl")
-            for _ in range(2):
-                self._drag_canvas(0, 400)
+            self._drag_canvas(0, 400, settle=0.10)
+            self._drag_canvas(0, 400)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_tl")
 
         elif vid == 4:
             # Cicia (3.0): Center -> Top clamp -> Left-Center -> Bottom clamp -> Bottom-Right (100% of 111 nodes;
             # ending at Bottom-Right puts all 5 multi-level styling nodes 4050101..4050105 in view for DETAIL OCR).
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_center")
-            for _ in range(2):
-                self._drag_canvas(0, 400)
+            self._drag_canvas(0, 400, settle=0.10)
+            self._drag_canvas(0, 400)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_top")
-            self._drag_canvas(0, -400)
+            self._drag_canvas(0, -400, settle=0.10)
             self._drag_canvas(360, 0)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_left")
-            for _ in range(2):
-                self._drag_canvas(0, -400)
+            self._drag_canvas(0, -400, settle=0.10)
+            self._drag_canvas(0, -400, settle=0.10)
             self._drag_canvas(-360, 0)
             self._capture_zoomed_stop(vid, ZOOM_SCALE_MEDIUM, zoomed_obs, "z1_bottom")
             self._drag_canvas(-360, 0)

@@ -69,6 +69,12 @@ class ForegroundSession:
         self._focus_lost_cache = None
         self._exclude_cache = None
         self._hud_mode_cache = None
+        self._wait_ok_perf = 0.0
+        self._wait_ok_mono = 0.0
+        self._clock_check_interval = 0.05
+        self._hud_last_mode = None
+        self._hud_paused = None
+        self._hud_forced = None
         self.frame_validated = False
         self.account_uid = None
         self.account_generation = None
@@ -216,14 +222,68 @@ class ForegroundSession:
                 hud.clear_forced()
                 hud.clear_route()
                 hud.clear_exploration_hint()
+                self._hud_paused = False
+                self._hud_forced = False
+                self._hud_last_mode = None
             manage_hud = not self._background_observation or self._manage_observation_hud
+            mode = self._control_mode() if manage_hud else None
             hud.set_context(
-                control_mode=self._control_mode() if manage_hud else None,
+                control_mode=mode,
                 task_label=self._task_label or None,
                 stage_label=self._stage_label,
                 step_text=self._step_text if manage_hud else None,
             )
+            if manage_hud:
+                self._hud_last_mode = mode
         return hud
+
+    def _hud_sync_mode(self, hud, manage_hud):
+        if hud is not None and manage_hud:
+            mode = self._control_mode()
+            if mode != self._hud_last_mode:
+                hud.set_context(control_mode=mode)
+                self._hud_last_mode = mode
+
+    def _hud_set_paused(self, hud, paused, *, reason=None):
+        if hud is None:
+            return
+        if paused:
+            hud.set_paused(True, reason=reason)
+            self._hud_paused = True
+        elif self._hud_paused is not False:
+            hud.set_paused(False)
+            self._hud_paused = False
+
+    def _hud_set_forced(self, hud, reason, *, active=True):
+        if hud is None:
+            return
+        if not active or self._hud_forced != reason:
+            hud.set_forced(reason, active=active)
+            self._hud_forced = reason if active else False
+
+    def _hud_clear_forced(self, hud, **kwargs):
+        if hud is None:
+            return
+        if kwargs or self._hud_forced is not False:
+            hud.clear_forced(**kwargs)
+            self._hud_forced = False
+
+    def _mark_wait_ok(self):
+        self._wait_ok_perf = wall_time.perf_counter()
+        self._wait_ok_mono = wall_time.monotonic()
+
+    def _clock_fast_ok(self) -> bool:
+        if self.waiting:
+            return True
+        if not self.started or self._frame_failure or self._cached_stopping or self.adapter is None:
+            return False
+        perf_now = wall_time.perf_counter()
+        if perf_now - self._wait_ok_perf >= self._clock_check_interval:
+            return False
+        mono_now = wall_time.monotonic()
+        if mono_now - self._wait_ok_mono >= self._clock_check_interval or mono_now < self._wait_ok_mono:
+            return False
+        return True
 
     def set_task_label(self, label, *, reset_stage=False):
         clean = str(label or "").strip()
@@ -347,6 +407,8 @@ class ForegroundSession:
         self.generation += 1
         if paused:
             self.pause_generation += 1
+        self._wait_ok_perf = 0.0
+        self._wait_ok_mono = 0.0
 
     @contextmanager
     def background_observation(self, *, hud_mode="observation", manage_hud=True):
@@ -360,7 +422,7 @@ class ForegroundSession:
         self._observed_foreground = None
         self.bump_generation(paused=True)
         if self._hud is not None and self._manage_observation_hud:
-            self._hud.set_context(control_mode=self._control_mode())
+            self._hud_sync_mode(self._hud, True)
         try:
             yield
         finally:
@@ -370,7 +432,7 @@ class ForegroundSession:
             self._observed_foreground = None
             self.bump_generation(paused=True)
             if self._hud is not None and (not self._background_observation or self._manage_observation_hud):
-                self._hud.set_context(control_mode=self._control_mode())
+                self._hud_sync_mode(self._hud, True)
 
     @contextmanager
     def suspend_background_observation(self):
@@ -383,7 +445,7 @@ class ForegroundSession:
         self._observed_foreground = None
         self.bump_generation(paused=True)
         if self._hud is not None:
-            self._hud.set_context(control_mode=self._control_mode())
+            self._hud_sync_mode(self._hud, True)
         try:
             yield
         finally:
@@ -391,7 +453,7 @@ class ForegroundSession:
             self._observed_foreground = None
             self.bump_generation(paused=True)
             if self._hud is not None and (not self._background_observation or self._manage_observation_hud):
-                self._hud.set_context(control_mode=self._control_mode())
+                self._hud_sync_mode(self._hud, True)
 
     @contextmanager
     def foreground_required(self, *, message=None):
@@ -403,7 +465,8 @@ class ForegroundSession:
             self._foreground_pause_message = message
         bg_mode = self._background_mode()
         if self._hud is not None and bg_mode and self._foreground_required_depth == 1:
-            self._hud.set_forced(
+            self._hud_set_forced(
+                self._hud,
                 self._foreground_pause_message or "当前阶段需要使用物理鼠标或视角控制",
                 active=True,
             )
@@ -414,12 +477,13 @@ class ForegroundSession:
             self._foreground_required_depth = max(0, self._foreground_required_depth - 1)
             if self._foreground_required_depth == 0 and self._hud is not None:
                 if bg_mode and not self.stopped():
-                    self._hud.clear_forced(
+                    self._hud_clear_forced(
+                        self._hud,
                         recovered_msg="物理鼠标/视角阶段已完成，可随时切回其他窗口",
                         recovered_seconds=3.5,
                     )
                 else:
-                    self._hud.clear_forced()
+                    self._hud_clear_forced(self._hud)
 
     @staticmethod
     def _bring_to_foreground(adapter):
@@ -526,7 +590,7 @@ class ForegroundSession:
                     notified_stall = True
                     write_message("游戏窗口暂时未响应，正在等待恢复。", None)
                     if hud is not None and manage_hud:
-                        hud.set_paused(True, reason="游戏窗口暂时未响应，正在等待恢复…")
+                        self._hud_set_paused(hud, True, reason="游戏窗口暂时未响应，正在等待恢复…")
                 if elapsed >= HUNG_WINDOW_TIMEOUT:
                     self.window_hung(
                         details=self._hung_evidence_details(
@@ -542,9 +606,9 @@ class ForegroundSession:
             self.paused_seconds += wall_time.monotonic() - hung_begin
             self.waiting = False
             if notified_stall and hud is not None and manage_hud:
-                hud.set_paused(False)
+                self._hud_set_paused(hud, False)
                 if self.stopped():
-                    hud.clear_forced()
+                    self._hud_clear_forced(hud)
 
     def _wait_until(self, adapter, ready, pause_message, resume_message, *, check_hung, bring_back):
         if self.stopped():
@@ -573,7 +637,7 @@ class ForegroundSession:
                         notified_hung = True
                         write_message("游戏窗口暂时未响应，正在等待恢复。", None)
                         if self._hud is not None:
-                            self._hud.set_paused(True, reason="游戏窗口暂时未响应，正在等待恢复…")
+                            self._hud_set_paused(self._hud, True, reason="游戏窗口暂时未响应，正在等待恢复…")
                     if elapsed_hung >= HUNG_WINDOW_TIMEOUT:
                         self.window_hung(
                             details=self._hung_evidence_details(
@@ -605,9 +669,9 @@ class ForegroundSession:
             self.paused_seconds += wall_time.monotonic()-begin
             self.waiting = False
             if self._hud is not None:
-                self._hud.set_paused(False)
+                self._hud_set_paused(self._hud, False)
                 if self.stopped():
-                    self._hud.clear_forced()
+                    self._hud_clear_forced(self._hud)
 
     def wait(self, adapter=None, *, require_foreground=False, require_capturable=False):
         if self.waiting:
@@ -619,11 +683,10 @@ class ForegroundSession:
         if adapter is None:
             adapter = self.ensure_adapter()
         hud = self.ensure_hud(getattr(adapter, "hwnd", 0))
-        if hud is not None and manage_hud:
-            hud.set_context(control_mode=self._control_mode())
-        if not adapter.window_alive():
-            self.window_closed()
+        self._hud_sync_mode(hud, manage_hud)
         if not self.started:
+            if not adapter.window_alive():
+                self.window_closed()
             if self.stopped():
                 raise TaskStopped("任务已停止。")
             self.started = True
@@ -655,7 +718,8 @@ class ForegroundSession:
                         else "游戏已离开前台且当前截图方式需要前台画面，任务暂停；切回无限暖暖后自动继续。"
                     )
                     if hud is not None:
-                        hud.set_paused(
+                        self._hud_set_paused(
+                            hud,
                             True,
                             reason=("游戏窗口已最小化，请恢复窗口后继续"
                                     if adapter.minimized()
@@ -686,9 +750,10 @@ class ForegroundSession:
                     if state == "paused":
                         continue
                 if hud is not None and (manage_hud or self._foreground_required_depth > 0):
-                    hud.set_paused(False)
+                    self._hud_set_paused(hud, False)
                     if self._foreground_required_depth == 0:
-                        hud.clear_forced()
+                        self._hud_clear_forced(hud)
+                self._mark_wait_ok()
                 return
             allow_auto_focus = not self._background_observation
             bg_temp_fg = allow_auto_focus and bg_mode and effective_foreground
@@ -704,19 +769,19 @@ class ForegroundSession:
                         pause_if_uncapturable=False,
                         bring_back=bring_back,
                     )
-                    if state == "paused":
+                    if state == "paused" or not adapter.foreground():
                         continue
-                if not adapter.foreground():
-                    continue
                 if hud is not None:
-                    hud.set_paused(False)
+                    self._hud_set_paused(hud, False)
                     if bg_mode and self._foreground_required_depth > 0:
-                        hud.set_forced(
+                        self._hud_set_forced(
+                            hud,
                             self._foreground_pause_message or "当前阶段需要使用物理鼠标或视角控制",
                             active=True,
                         )
                     elif self._foreground_required_depth == 0:
-                        hud.clear_forced()
+                        self._hud_clear_forced(hud)
+                self._mark_wait_ok()
                 return
             pause_message = (
                 (self._foreground_pause_message
@@ -729,14 +794,16 @@ class ForegroundSession:
             )
             if hud is not None:
                 if bg_temp_fg:
-                    hud.set_forced(
+                    self._hud_set_forced(
+                        hud,
                         self._foreground_pause_message or "当前操作需要使用物理鼠标或视角控制",
                         active=True,
                     )
                 elif return_fg:
-                    hud.set_forced("已开启「回到游戏」模式，正在自动拉回游戏窗口", active=True)
+                    self._hud_set_forced(hud, "已开启「回到游戏」模式，正在自动拉回游戏窗口", active=True)
                 else:
-                    hud.set_paused(
+                    self._hud_set_paused(
+                        hud,
                         True,
                         reason=("当前动作需要在前台执行，切回游戏后继续"
                                 if bg_active else "游戏已离开前台自动暂停，切回窗口后继续"),
@@ -750,11 +817,13 @@ class ForegroundSession:
                 bring_back=bring_back,
             )
             if hud is not None and return_fg and not self.stopped():
-                hud.clear_forced(
+                self._hud_clear_forced(
+                    hud,
                     flash_reason="已开启「回到游戏」模式，游戏离开前台时会自动切回（可在设置中改为「自动暂停」或「后台运行」）",
                     flash_seconds=4.5,
                 )
             if bring_back:
+                self._mark_wait_ok()
                 return
 
 
@@ -830,6 +899,11 @@ def task_session(context, task_id, *, node_name=""):
             session._focus_lost_cache = None
             session._exclude_cache = None
             session._hud_mode_cache = None
+            session._wait_ok_perf = 0.0
+            session._wait_ok_mono = 0.0
+            session._hud_last_mode = None
+            session._hud_paused = None
+            session._hud_forced = None
             session._stop_checked_at = None
             session._cached_stopping = False
             session.adapter = session._controller = session.context = None
@@ -842,8 +916,10 @@ class TaskTime:
     def monotonic(self):
         session = active_session()
         if session is not None:
-            session.wait()
-        return wall_time.monotonic()-(session.paused_seconds if session else 0)
+            if not session._clock_fast_ok():
+                session.wait()
+            return wall_time.monotonic() - session.paused_seconds
+        return wall_time.monotonic()
 
     def sleep_for(self, seconds, *, check=None, aborted=None):
         """Sleep for `seconds` of active time, running `check` once per wakeup tick."""

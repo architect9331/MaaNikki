@@ -7,7 +7,8 @@
     "custom_action": "nikki.gameplay",
     "custom_action_param": {
       "kind": "dig"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Dig_Open": {
     "recognition": "OCR",
@@ -19,13 +20,14 @@
     ],
     "expected": "美鸭梨挖掘",
     "action": "Custom",
-    "post_delay": 1500,
+    "post_delay": 0,
     "next": [],
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "ready": "MaaNikki_Dig_PageReady",
       "source": "MaaNikki_MenuReady"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Dig_Gather": {
     "recognition": "TemplateMatch",
@@ -38,12 +40,13 @@
     "template": "game/dig/gather.png",
     "threshold": 0.68,
     "action": "Custom",
-    "post_delay": 1000,
+    "post_delay": 0,
     "next": [],
     "focus": {
       "Node.Action.Starting": "打开美鸭梨挖掘收取界面。"
     },
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   },
   "MaaNikki_Dig_GatherConfirm": {
     "recognition": "TemplateMatch",
@@ -56,9 +59,10 @@
     "template": "game/dig/gather_confirm.png",
     "threshold": 0.68,
     "action": "Custom",
-    "post_delay": 1200,
+    "post_delay": 250,
     "next": [],
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   },
   "MaaNikki_Dig_SkipReward": {
     "recognition": "TemplateMatch",
@@ -82,7 +86,8 @@
     "custom_action": "nikki.game_key",
     "custom_action_param": {
       "name": "skip"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Dig_Again": {
     "enabled": true,
@@ -96,8 +101,9 @@
     "template": "game/dig/again.png",
     "threshold": 0.68,
     "action": "Custom",
-    "post_delay": 800,
+    "post_delay": 250,
     "next": [],
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   }
 }

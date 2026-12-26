@@ -10,6 +10,7 @@ import {
   ToggleLeft,
   ToggleRight,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/stores/appStore';
 import type { SchedulePolicy } from '@/types/interface';
 import clsx from 'clsx';
@@ -41,7 +42,7 @@ function PolicyCard({
   onToggleExpand: () => void;
 }) {
   const { t } = useTranslation();
-  const { confirmBeforeDelete } = useAppStore();
+  const confirmBeforeDelete = useAppStore((state) => state.confirmBeforeDelete);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [timeDraft, setTimeDraft] = useState('08:00');
 
@@ -316,10 +317,17 @@ function PolicyCard({
 export function SchedulePanel({ instanceId, onClose }: SchedulePanelProps) {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
-  const { getActiveInstance, updateInstance } = useAppStore();
+  const { instance, updateInstance } = useAppStore(
+    useShallow((state) => ({
+      instance:
+        state.instances.find((i) => i.id === instanceId) ??
+        state.instances.find((i) => i.id === state.activeInstanceId) ??
+        null,
+      updateInstance: state.updateInstance,
+    })),
+  );
   const [expandedPolicyId, setExpandedPolicyId] = useState<string | null>(null);
 
-  const instance = getActiveInstance();
   const policies = instance?.schedulePolicies || [];
   const anyEnabled = policies.some((p) => p.enabled);
 

@@ -3,10 +3,46 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import time
+
+_JSON_CACHE: dict[str, tuple[float, tuple[int, int] | None, dict | None]] = {}
+_PI_CONTROLLER_CACHE: tuple[str, dict | None] | None = None
+_ACTIVE_CONTROLLER_CACHE: dict[tuple[str, str | None, str | None], tuple[float, dict | None]] = {}
+_INTERFACE_STAT_TTL = 5.0
+_ACTIVE_CONTROLLER_TTL = 1.0
+
+
+def clear_config_cache() -> None:
+    global _PI_CONTROLLER_CACHE
+    _JSON_CACHE.clear()
+    _ACTIVE_CONTROLLER_CACHE.clear()
+    _PI_CONTROLLER_CACHE = None
 
 
 def read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _read_json_cached(path: Path, *, stat_ttl: float = 0.0) -> dict | None:
+    key = os.fspath(path)
+    now = time.monotonic()
+    cached = _JSON_CACHE.get(key)
+    if stat_ttl > 0.0 and cached is not None and 0.0 <= now - cached[0] < stat_ttl:
+        return cached[2]
+    try:
+        st = os.stat(key)
+    except OSError:
+        _JSON_CACHE[key] = (now, None, None)
+        return None
+    sig = (st.st_mtime_ns, st.st_size)
+    if cached is not None and cached[1] == sig:
+        _JSON_CACHE[key] = (now, sig, cached[2])
+        return cached[2]
+    data = read_json(Path(key))
+    if len(_JSON_CACHE) > 64:
+        _JSON_CACHE.clear()
+    _JSON_CACHE[key] = (now, sig, data)
+    return data
 
 
 def parse_custom_param(payload, label: str = "参数") -> dict:
@@ -72,7 +108,7 @@ def node_action_params(context, name: str) -> dict:
 
 def mxu_config(root: Path) -> dict | None:
     path = config_dir(root) / "mxu-MaaNikki.json"
-    return read_json(path) if path.is_file() else None
+    return _read_json_cached(path, stat_ttl=0.0)
 
 
 def active_instance(root: Path) -> tuple[str, dict] | None:
@@ -86,18 +122,40 @@ def active_instance(root: Path) -> tuple[str, dict] | None:
 
 def active_controller(root: Path) -> dict | None:
     """The submitted controller overrides the tab currently saved by the UI."""
+    global _PI_CONTROLLER_CACHE
     value = os.environ.get("PI_CONTROLLER")
     if value is not None:
+        cached = _PI_CONTROLLER_CACHE
+        if cached is not None and cached[0] == value:
+            return cached[1]
         try:
             controller = json.loads(value)
-            return controller if isinstance(controller, dict) else None
+            parsed = controller if isinstance(controller, dict) else None
         except (ValueError, TypeError):
-            return None
+            parsed = None
+        _PI_CONTROLLER_CACHE = (value, parsed)
+        return parsed
+    cache_key = (
+        os.fspath(root),
+        os.environ.get("MAANIKKI_DATA_DIR"),
+        os.environ.get("MAANIKKI_CONFIG_DIR"),
+    )
+    now = time.monotonic()
+    cached_ctrl = _ACTIVE_CONTROLLER_CACHE.get(cache_key)
+    if cached_ctrl is not None and 0.0 <= now - cached_ctrl[0] < _ACTIVE_CONTROLLER_TTL:
+        return cached_ctrl[1]
     saved = active_instance(root)
     if saved is None:
-        return None
-    return next((item for item in read_json(root / "interface.json").get("controller", [])
-                 if item.get("name") == saved[1].get("controllerName")), None)
+        resolved = None
+    else:
+        interface_data = _read_json_cached(root / "interface.json", stat_ttl=_INTERFACE_STAT_TTL) or {}
+        controller_name = saved[1].get("controllerName")
+        resolved = next((item for item in interface_data.get("controller", [])
+                         if item.get("name") == controller_name), None)
+    if len(_ACTIVE_CONTROLLER_CACHE) > 16:
+        _ACTIVE_CONTROLLER_CACHE.clear()
+    _ACTIVE_CONTROLLER_CACHE[cache_key] = (now, resolved)
+    return resolved
 
 
 def supports_foreground_inputs(controller):
