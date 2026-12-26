@@ -1,3 +1,5 @@
+import { timingSafeEqual } from 'node:crypto';
+
 const seconds = () => Math.floor(Date.now() / 1000);
 
 const VERIFY_BASE_URL = 'https://qqbot.maanikki.cn';
@@ -7,6 +9,12 @@ const VERIFY_TIMEOUT_SECONDS = 5 * 60; // 5 minutes to complete verification bef
 const CODE_TTL_SECONDS = VERIFY_TIMEOUT_SECONDS;
 const KICK_PERMISSION_CODES = new Set([40103011, 40103012, 11253]);
 const STATE_TTL_SECONDS = 300;
+const VERIFY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const VERIFY_CODE_LENGTH = 10;
+const VERIFY_CODE_RE = /^[A-HJ-NP-Z2-9]{10}$/;
+const START_RATE_LIMIT_MAX = 10;
+const START_RATE_LIMIT_WINDOW_SEC = 600;
+const OAUTH_STATE_COOKIE = 'dev_verify_state';
 const MIN_ACCOUNT_AGE_DAYS = 30;
 const RECENT_EVENT_WINDOW_DAYS = 180;
 const DEV_EVENT_TYPES = new Set([
@@ -40,10 +48,74 @@ function randomHex(bytes = 24) {
   return Array.from(buf, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-function randomSixDigitCode() {
-  const buf = new Uint32Array(1);
-  crypto.getRandomValues(buf);
-  return String(100000 + (buf[0] % 900000));
+function normalizeVerifyCode(raw) {
+  return String(raw ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function randomVerificationCode() {
+  const len = VERIFY_CODE_ALPHABET.length;
+  const limit = Math.floor(256 / len) * len;
+  let out = '';
+  const buf = new Uint8Array(16);
+  while (out.length < VERIFY_CODE_LENGTH) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && out.length < VERIFY_CODE_LENGTH; i++) {
+      if (buf[i] < limit) {
+        out += VERIFY_CODE_ALPHABET[buf[i] % len];
+      }
+    }
+  }
+  return out;
+}
+
+function equalSecret(actual, expected) {
+  const left = Buffer.from(String(actual ?? ''), 'utf8');
+  const right = Buffer.from(String(expected ?? ''), 'utf8');
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function parseCookies(cookieHeader) {
+  const map = new Map();
+  for (const part of String(cookieHeader || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) map.set(key, val);
+  }
+  return map;
+}
+
+function makeStateCookie(state) {
+  return `${OAUTH_STATE_COOKIE}=${state}; HttpOnly; Secure; SameSite=Lax; Path=/dev-verify; Max-Age=${STATE_TTL_SECONDS}`;
+}
+
+function clearStateCookie() {
+  return `${OAUTH_STATE_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/dev-verify; Max-Age=0`;
+}
+
+async function checkStartRateLimit(env, request) {
+  const ip = String(request.headers.get('cf-connecting-ip') || 'unknown').trim();
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dev-verify:${ip}`));
+  const ipKey = Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16).padStart(2, '0')).join('');
+  const key = `dev-verify-rl:${ipKey}`;
+  const now = seconds();
+  try {
+    const row = await env.DB.prepare('SELECT value, expires_at FROM runtime_state WHERE key=?').bind(key).first();
+    let count = 0;
+    let expiresAt = now + START_RATE_LIMIT_WINDOW_SEC;
+    if (row && Number(row.expires_at) > now) {
+      count = Number.parseInt(String(row.value || '0'), 10) || 0;
+      expiresAt = Number(row.expires_at);
+    }
+    if (count >= START_RATE_LIMIT_MAX) return false;
+    await env.DB.prepare(
+      'INSERT INTO runtime_state(key,value,expires_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at',
+    ).bind(key, String(count + 1), expiresAt).run();
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 export async function checkGroupMuteCapability(env, qqAccessToken, groupId) {
@@ -294,7 +366,7 @@ async function issueVerificationCode(env, groupId, memberOpenid, memberName = ''
     .bind(groupId, memberOpenid).run().catch(() => {});
 
   for (let i = 0; i < 8; i++) {
-    const code = randomSixDigitCode();
+    const code = randomVerificationCode();
     const res = await env.DB.prepare(
       `INSERT OR IGNORE INTO dev_verifications(code,group_id,member_openid,member_name,status,created,expires_at)
        VALUES(?,?,?,?,'pending',?,?)`,
@@ -539,9 +611,9 @@ export async function sweepExpiredDevVerifications(env, { qqAccessToken }, { tar
 }
 
 export async function manualUnmuteByCode(env, { qqAccessToken }, groupId, rawCode) {
-  const code = String(rawCode ?? '').replace(/\D/g, '');
-  if (!/^\d{6}$/.test(code)) {
-    return '验证码格式不正确，请输入 6 位数字验证码（用法：@机器人 手动解禁 123456 绑定码）。';
+  const code = normalizeVerifyCode(rawCode);
+  if (!VERIFY_CODE_RE.test(code)) {
+    return '验证码格式不正确，请输入 10 位验证码（用法：@机器人 手动解禁 验证码 绑定码）。';
   }
   const row = await env.DB.prepare('SELECT * FROM dev_verifications WHERE code=? AND group_id=?').bind(code, groupId).first();
   if (!row) return `未在本群找到验证码 ${code} 对应的入群记录。`;
@@ -655,7 +727,7 @@ async function evaluateGithubDeveloper(accessToken) {
   };
 }
 
-function renderPage({ title, badge, badgeTone = 'info', heading, bodyHtml, status = 200 }) {
+function renderPage({ title, badge, badgeTone = 'info', heading, bodyHtml, status = 200, headers = {} }) {
   const toneColors = {
     info: { bg: '#e8f1ff', fg: '#1d4ed8' },
     success: { bg: '#e6f7ee', fg: '#15803d' },
@@ -702,8 +774,8 @@ function renderPage({ title, badge, badgeTone = 'info', heading, bodyHtml, statu
     .box ul { margin: 6px 0 0; padding-left: 18px; }
     label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
     input[type="text"] {
-      width: 100%; padding: 12px 14px; font-size: 22px; letter-spacing: 6px; text-align: center;
-      font-weight: 700; border: 1.5px solid #cbd5e1; border-radius: 10px; outline: none;
+      width: 100%; padding: 12px 14px; font-size: 19px; letter-spacing: 3px; text-align: center;
+      font-weight: 700; text-transform: uppercase; border: 1.5px solid #cbd5e1; border-radius: 10px; outline: none;
     }
     input[type="text"]:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15); }
     button, .btn {
@@ -733,12 +805,17 @@ function renderPage({ title, badge, badgeTone = 'info', heading, bodyHtml, statu
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      ...headers,
     },
   });
 }
 
-function renderIndexPage(prefillCode = '', errorMsg = '') {
-  const cleanCode = String(prefillCode || '').replace(/\D/g, '').slice(0, 6);
+function renderIndexPage(prefillCode = '', errorMsg = '', status = 200) {
+  const cleanCode = normalizeVerifyCode(prefillCode).slice(0, VERIFY_CODE_LENGTH);
   const errHtml = errorMsg
     ? `<div class="box" style="border-color:#fca5a5;color:#b91c1c;">${escapeHtml(errorMsg)}</div>`
     : '';
@@ -747,12 +824,13 @@ function renderIndexPage(prefillCode = '', errorMsg = '') {
     badge: '开发群入群验证',
     badgeTone: 'info',
     heading: 'GitHub 开发者身份验证',
+    status,
     bodyHtml: `
-      <p>输入机器人 <strong>Arc9332</strong> 在开发群内发送给你的 6 位数字验证码，并通过 GitHub 授权完成校验，通过后将自动解除禁言。<strong>入群后 5 分钟内未完成验证将自动移出开发群。</strong></p>
+      <p>输入机器人 <strong>Arc9332</strong> 在开发群内发送给你的 10 位入群验证码，并通过 GitHub 授权完成校验，通过后将自动解除禁言。<strong>入群后 5 分钟内未完成验证将自动移出开发群。</strong></p>
       ${errHtml}
-      <form method="GET" action="/dev-verify/start">
-        <label for="code">6 位入群验证码</label>
-        <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" value="${escapeHtml(cleanCode)}" required autofocus />
+      <form method="POST" action="/dev-verify/start">
+        <label for="code">10 位入群验证码</label>
+        <input id="code" name="code" type="text" autocomplete="off" spellcheck="false" pattern="[A-Za-z0-9]{10}" maxlength="10" placeholder="A2B3C4D5E6" value="${escapeHtml(cleanCode)}" required autofocus />
         <button type="submit">使用 GitHub 登录并验证</button>
       </form>
       <div class="box">
@@ -776,39 +854,34 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
     return renderIndexPage(url.searchParams.get('code') || '');
   }
 
-  if ((request.method === 'GET' || request.method === 'POST') && path === '/dev-verify/start') {
-    let rawCode = url.searchParams.get('code') || '';
-    if (request.method === 'POST') {
-      const form = await request.formData().catch(() => null);
-      if (form) rawCode = String(form.get('code') || rawCode);
-    }
-    const code = String(rawCode).replace(/\D/g, '');
-    if (!/^\d{6}$/.test(code)) {
-      return renderIndexPage(code, '请输入有效的 6 位数字验证码。');
-    }
-    const row = await env.DB.prepare('SELECT * FROM dev_verifications WHERE code=?').bind(code).first();
-    if (!row) {
-      return renderIndexPage(code, '未找到该验证码，请核对开发群内机器人发送的 6 位数字。');
-    }
-    if (row.status === 'verified' || row.status === 'manual') {
-      return renderPage({
-        title: '已完成验证 · MaaPetit 开发群',
-        badge: '已通过验证',
-        badgeTone: 'success',
-        heading: '你已经通过开发者验证',
-        bodyHtml: `
-          <p>验证码 <span class="code-pill">${escapeHtml(code)}</span> 对应的群成员已完成验证${row.github_login ? `（GitHub: <strong>@${escapeHtml(row.github_login)}</strong>）` : ''}，可以直接返回 QQ 开发群发言。</p>
-        `,
+  if (path === '/dev-verify/start') {
+    if (request.method !== 'POST') {
+      return new Response('Method Not Allowed', {
+        status: 405,
+        headers: { Allow: 'POST', 'Cache-Control': 'no-store' },
       });
     }
-    if (row.status === 'kicked') {
-      return renderIndexPage('', '该验证码对应成员因超过 5 分钟未完成验证已被移出开发群，如需参与开发交流请重新申请入群并在 5 分钟内完成验证。');
+    if (!await checkStartRateLimit(env, request)) {
+      return renderPage({
+        title: '请求过于频繁 · MaaPetit 开发群',
+        badge: '频率限制',
+        badgeTone: 'warn',
+        heading: '验证请求过于频繁',
+        bodyHtml: '<p>短时间内尝试次数过多，请稍等几分钟后再试。</p>',
+        status: 429,
+      });
     }
-    if (row.status === 'left') {
-      return renderIndexPage('', '该验证码对应成员已离开开发群，如需验证请重新入群获取新验证码。');
+    const form = await request.formData().catch(() => null);
+    const code = normalizeVerifyCode(form ? form.get('code') : '');
+    if (!VERIFY_CODE_RE.test(code)) {
+      return renderIndexPage(code, '请输入有效的 10 位入群验证码。', 400);
     }
-    if (row.status === 'expired' || row.expires_at < seconds()) {
-      return renderIndexPage('', '该验证码已过期（有效期 5 分钟），请重新进群获取新验证码或联系群主处理。');
+    const row = await env.DB.prepare('SELECT * FROM dev_verifications WHERE code=?').bind(code).first();
+    const isActivePending = Boolean(
+      row && (row.status === 'pending' || row.status === 'rejected') && Number(row.expires_at) >= seconds(),
+    );
+    if (!isActivePending) {
+      return renderIndexPage('', '验证码无效、已过期或已使用，请核对开发群内机器人发送的最新 10 位验证码，或联系群主处理。', 400);
     }
 
     const clientId = String(env.GITHUB_OAUTH_CLIENT_ID || '').trim();
@@ -834,10 +907,18 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
     authUrl.searchParams.set('redirect_uri', CALLBACK_URL);
     authUrl.searchParams.set('scope', 'read:user');
     authUrl.searchParams.set('state', state);
-    return Response.redirect(authUrl.toString(), 302);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: authUrl.toString(),
+        'Set-Cookie': makeStateCookie(state),
+        'Cache-Control': 'no-store',
+      },
+    });
   }
 
   if (request.method === 'GET' && path === '/dev-verify/callback') {
+    const clearCookieHeaders = { 'Set-Cookie': clearStateCookie() };
     const oauthError = url.searchParams.get('error');
     if (oauthError) {
       return renderPage({
@@ -849,19 +930,23 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
           <p>GitHub 返回：<code>${escapeHtml(oauthError)}</code>。如需重新验证，请返回验证首页重新输入验证码。</p>
           <a class="btn" href="/dev-verify">返回重新验证</a>
         `,
+        headers: clearCookieHeaders,
       });
     }
 
     const oauthCode = String(url.searchParams.get('code') || '').trim();
     const state = String(url.searchParams.get('state') || '').trim();
-    if (!oauthCode || !/^[0-9a-f]{32,64}$/i.test(state)) {
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const cookieState = String(cookies.get(OAUTH_STATE_COOKIE) || '').trim();
+    if (!oauthCode || !/^[0-9a-f]{32,64}$/i.test(state) || !cookieState || !equalSecret(cookieState, state)) {
       return renderPage({
         title: '无效请求 · MaaPetit 开发群',
         badge: '参数异常',
         badgeTone: 'error',
-        heading: '验证回调参数无效或已失效',
-        bodyHtml: '<p>请不要重复刷新回调链接，返回验证页重新发起即可。</p><a class="btn" href="/dev-verify">返回验证页</a>',
+        heading: '验证回调参数无效或会话不匹配',
+        bodyHtml: '<p>请在同一浏览器中重新发起验证，不要跨浏览器或重复刷新回调链接。</p><a class="btn" href="/dev-verify">返回验证页</a>',
         status: 400,
+        headers: clearCookieHeaders,
       });
     }
 
@@ -874,8 +959,9 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
         badge: '会话过期',
         badgeTone: 'warn',
         heading: '本次登录验证会话已过期',
-        bodyHtml: '<p>授权会话有效期为 10 分钟，请返回重新输入 6 位验证码再次验证。</p><a class="btn" href="/dev-verify">重新验证</a>',
+        bodyHtml: '<p>授权会话有效期为 5 分钟，请返回重新输入 10 位验证码再次验证。</p><a class="btn" href="/dev-verify">重新验证</a>',
         status: 400,
+        headers: clearCookieHeaders,
       });
     }
 
@@ -892,6 +978,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
         heading: '入群验证码已失效',
         bodyHtml: '<p>该验证码已超过 5 分钟有效期或成员已移出开发群，请重新进群获取新验证码或联系群主处理。</p>',
         status: 400,
+        headers: clearCookieHeaders,
       });
     }
 
@@ -925,6 +1012,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
         heading: '无法完成 GitHub 授权换取令牌',
         bodyHtml: `<p>${escapeHtml(error?.message || '网络波动，请稍后重试。')}</p><a class="btn" href="/dev-verify?code=${escapeHtml(verifyCode)}">重试验证</a>`,
         status: 502,
+        headers: clearCookieHeaders,
       });
     }
 
@@ -939,6 +1027,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
         heading: '读取 GitHub 资料时出错',
         bodyHtml: `<p>${escapeHtml(error?.message || '请稍后重试。')}</p><a class="btn" href="/dev-verify?code=${escapeHtml(verifyCode)}">重试验证</a>`,
         status: 502,
+        headers: clearCookieHeaders,
       });
     }
 
@@ -959,6 +1048,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
           <p class="muted">如系本人换号，请联系群主并提供验证码 <span class="code-pill">${escapeHtml(verifyCode)}</span> 人工处理。</p>
         `,
         status: 403,
+        headers: clearCookieHeaders,
       });
     }
 
@@ -982,6 +1072,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
           <a class="btn" href="/dev-verify?code=${escapeHtml(verifyCode)}">重新检查</a>
         `,
         status: 403,
+        headers: clearCookieHeaders,
       });
     }
 
@@ -1009,6 +1100,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
             自动解除禁言时 QQ 接口返回异常（${escapeHtml(unmute.message || `HTTP ${unmute.status}`)}），通常是因为机器人尚未被设为群管理员。请将本页截图或验证码 <span class="code-pill">${escapeHtml(verifyCode)}</span> 发给群主即可秒解。
           </div>
         `,
+        headers: clearCookieHeaders,
       });
     }
 
@@ -1034,6 +1126,7 @@ export async function handleDevVerifyRequest(request, env, { qqAccessToken }) {
           <p style="margin:6px 0 0;">${escapeHtml(evalResult.summary)}</p>
         </div>
       `,
+      headers: clearCookieHeaders,
     });
   }
 

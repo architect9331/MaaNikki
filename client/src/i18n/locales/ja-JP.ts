@@ -408,6 +408,10 @@ export default {
     importProjectMismatch: 'インポート失敗：プロジェクトが一致しません',
     importVersionUnsupported:
       'インポート失敗：この設定はより新しいバージョンの{{projectName}}でエクスポートされました。{{projectName}}を更新してから再試行してください',
+    importPayloadTooLarge:
+      'インポート失敗：設定データが大きすぎるか、異常な圧縮が検出されました',
+    importDangerousStrippedWarning:
+      'セキュリティのため、共有コードに含まれる {{count}} 件の高リスクなシステム操作（事前実行、カスタム起動、電源・プロセス制御、Webhook）を自動的に除外しました',
     exportSuccess: '設定をクリップボードにコピーしました',
     exportFailed: 'エクスポート失敗：クリップボードに書き込めません',
     exportFileSuccess: '設定を txt ファイルとしてエクスポートしました',

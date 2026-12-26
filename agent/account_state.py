@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,8 @@ from threading import Lock
 
 from file_io import write_bytes, write_json
 from client_config import config_dir
+
+_LOGGER = logging.getLogger(__name__)
 
 _ACCOUNT_CACHE_LOCK = Lock()
 _ACCOUNT_CACHE: OrderedDict[tuple[str, str, str], tuple[tuple[int, int, int], dict]] = OrderedDict()
@@ -107,11 +110,14 @@ def account_lock(root):
         try:
             yield
         finally:
-            handle.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            try:
+                handle.seek(0)
+                if os.name == "nt":
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError as exc:
+                _LOGGER.warning("释放账号状态锁失败：%s", exc)
 
 
 def parse_account_key(key) -> tuple[str, str] | None:
@@ -140,16 +146,16 @@ def resolve_uid_region(root: Path | str, uid: str) -> str:
                 and status["region"] in VALID_REGIONS
             ):
                 return status["region"]
-    except Exception:
-        pass
+    except (OSError, ValueError) as exc:
+        _LOGGER.warning("读取大区状态文件 %s 失败，将尝试其他大区线索：%s", cfg_root / "map-mask" / "status.json", exc)
     try:
         index = read_json(cfg_root / "accounts/index.json")
         if isinstance(index, dict):
             parsed = parse_account_key(index.get("active_game_account"))
             if parsed is not None and parsed[1] == uid:
                 return parsed[0]
-    except Exception:
-        pass
+    except (OSError, ValueError) as exc:
+        _LOGGER.warning("读取账号索引文件 %s 失败，将回退到目录扫描或默认大区 CN：%s", cfg_root / "accounts/index.json", exc)
     matches = []
     accounts_root = cfg_root / "accounts"
     for region in VALID_REGIONS:

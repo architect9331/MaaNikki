@@ -413,6 +413,10 @@ export default {
     importProjectMismatch: 'Import failed: project mismatch',
     importVersionUnsupported:
       'Import failed: this config was exported by a newer version of {{projectName}}, please update {{projectName}} and try again',
+    importPayloadTooLarge:
+      'Import failed: configuration payload is too large or abnormally compressed',
+    importDangerousStrippedWarning:
+      'For security reasons, {{count}} high-risk system action(s) in the share code (pre-actions, custom launch, power/process control, or webhook) were automatically stripped',
     exportSuccess: 'Config copied to clipboard',
     exportFailed: 'Export failed: unable to write to clipboard',
     exportFileSuccess: 'Config exported as txt file',

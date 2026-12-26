@@ -382,8 +382,13 @@ pub fn run() {
             commands::system::get_os,
             commands::system::get_system_info,
             commands::system::get_web_server_port,
+            commands::system::get_web_server_token,
             commands::system::get_local_lan_ip,
             commands::system::get_webview2_dir,
+            // 安全凭据存储命令（OS 原生 DPAPI / Keychain）
+            commands::secret_store::secret_protect,
+            commands::secret_store::secret_unprotect,
+            commands::secret_store::secret_delete,
             // 托盘相关命令
             commands::tray::set_minimize_to_tray,
             commands::tray::update_tray_icon,

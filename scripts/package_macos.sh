@@ -137,13 +137,24 @@ cp -R "$python_home" "$bin_dir/python"
 # The copy is ours: drop the uv/PEP 668 marker so pip may install into it.
 rm -f "$bin_dir"/python/lib/python3.*/EXTERNALLY-MANAGED
 py="$bin_dir/python/bin/python3"
+req_file="requirements.txt"
+hash_args=()
+if [[ -f requirements-macos-arm64.lock ]]; then
+  req_file="requirements-macos-arm64.lock"
+  hash_args=(--require-hashes)
+elif [[ "${REQUIRE_MACOS_HASHES:-0}" == "1" ]]; then
+  echo "REQUIRE_MACOS_HASHES=1 is set, but requirements-macos-arm64.lock is missing." >&2
+  exit 1
+else
+  echo "WARN: requirements-macos-arm64.lock not found; installing requirements.txt with --only-binary=:all: (set REQUIRE_MACOS_HASHES=1 to enforce hashed lockfile)." >&2
+fi
 if "$py" -m pip --version >/dev/null 2>&1; then
-  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location -r requirements.txt
+  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location --only-binary=:all: "${hash_args[@]}" -r "$req_file"
 elif command -v uv >/dev/null 2>&1; then
-  uv pip install --quiet --system --python "$py" -r requirements.txt
+  uv pip install --quiet --system --python "$py" --only-binary=:all: "${hash_args[@]}" -r "$req_file"
 else
   "$py" -m ensurepip --upgrade
-  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location -r requirements.txt
+  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location --only-binary=:all: "${hash_args[@]}" -r "$req_file"
 fi
 find "$bin_dir/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
 

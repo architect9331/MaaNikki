@@ -28,6 +28,7 @@ DB_PATH = Path(os.environ.get("CHANNEL_STATE_DB", "/opt/qq-card-renderer/channel
 CLI_BIN = os.environ.get("CHANNEL_CLI_BIN", "").strip() or (shutil.which("tencent-channel-cli") or "tencent-channel-cli")
 
 _SYNC_LOCK = threading.Lock()
+_RETRY_SEMAPHORE = threading.BoundedSemaphore(8)
 
 
 def _init_db() -> sqlite3.Connection:
@@ -344,11 +345,19 @@ def _execute_sync(req: dict[str, Any], allow_retry_queue: bool = True) -> dict[s
 
 
 def _schedule_delayed_retry(req: dict[str, Any]) -> None:
+    if not _RETRY_SEMAPHORE.acquire(blocking=False):
+        sys.stderr.write("[qq-channel-sync] delayed_retry_dropped: retry queue full (max 8)\n")
+        sys.stderr.flush()
+        return
+
     def _worker() -> None:
-        time.sleep(72)
-        res = _execute_sync(req, allow_retry_queue=False)
-        sys.stdout.write(f"[qq-channel-sync] delayed_retry result={json.dumps(res, ensure_ascii=False)}\n")
-        sys.stdout.flush()
+        try:
+            time.sleep(72)
+            res = _execute_sync(req, allow_retry_queue=False)
+            sys.stdout.write(f"[qq-channel-sync] delayed_retry result={json.dumps(res, ensure_ascii=False)}\n")
+            sys.stdout.flush()
+        finally:
+            _RETRY_SEMAPHORE.release()
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()

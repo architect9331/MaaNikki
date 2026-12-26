@@ -244,6 +244,23 @@ def yield_for_user_mouse(
     return not (stopped and stopped()) and (ready is None or bool(ready()))
 
 
+def _terminate_process(proc: subprocess.Popen) -> None:
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    except OSError:
+        pass
+
+
 _MARKER_CACHE: dict[str, tuple[int, int, bool]] = {}
 _MARKER_LOCK = threading.Lock()
 
@@ -425,10 +442,7 @@ class _NativeMouseGuard:
             k32.WaitForSingleObject(ack_ev, rem_ms)
 
         if not ready:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+            _terminate_process(proc)
             k32.CloseHandle(wake_ev)
             k32.CloseHandle(ack_ev)
             k32.UnmapViewOfFile(view)
@@ -533,10 +547,7 @@ class _NativeMouseGuard:
                 try:
                     self._proc.wait(timeout=0.3)
                 except Exception:
-                    try:
-                        self._proc.terminate()
-                    except OSError:
-                        pass
+                    _terminate_process(self._proc)
                 self._proc = None
             if k32 is not None:
                 if self._wake_event:

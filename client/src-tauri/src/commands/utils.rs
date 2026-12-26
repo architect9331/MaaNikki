@@ -4,7 +4,8 @@
 
 use super::types::{MaaCallbackEvent, MaaState, StateChangedEvent};
 use crate::ws_broadcast::{WsBroadcast, WsEvent};
-use std::path::PathBuf;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -420,22 +421,94 @@ pub fn write_atomic(path: &std::path::Path, bytes: impl AsRef<[u8]>) -> Result<(
     write_res
 }
 
+/// 判断 IPv4 地址是否属于禁止 Webhook 访问的本机/未指定/链路本地/云元数据段。
+fn is_blocked_webhook_ipv4(v4: Ipv4Addr) -> bool {
+    v4.is_loopback()
+        || v4.is_unspecified()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.octets()[0] == 0
+}
+
+/// 判断 IPv6 地址是否属于禁止 Webhook 访问的本机/未指定/链路本地/云元数据段。
+fn is_blocked_webhook_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_blocked_webhook_ipv4(mapped);
+    }
+    let segments = v6.segments();
+    // fe80::/10 链路本地地址
+    let is_unicast_link_local = (segments[0] & 0xffc0) == 0xfe80;
+    // AWS EC2 IPv6 IMDS (fd00:ec2::254)
+    let is_aws_imds_v6 = segments == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || is_unicast_link_local
+        || is_aws_imds_v6
+}
+
+/// 校验 Webhook URL 的协议与目标地址，防止 SSRF 访问本机回环、链路本地或云元数据服务。
+pub fn is_safe_webhook_url(raw: &str) -> Result<reqwest::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("推送地址不能为空".to_string());
+    }
+    let url = reqwest::Url::parse(trimmed).map_err(|_| "推送地址格式无效".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("推送地址仅支持 http:// 或 https://".to_string());
+    }
+    let Some(raw_host) = url.host_str() else {
+        return Err("推送地址缺少有效主机名".to_string());
+    };
+    let host_unbracketed = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    let host_lower = host_unbracketed.trim_end_matches('.').to_ascii_lowercase();
+    if host_lower.is_empty()
+        || host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower == "ip6-localhost"
+        || host_lower == "ip6-loopback"
+        || host_lower == "metadata.google.internal"
+        || host_lower == "metadata.goog"
+    {
+        return Err("推送地址不允许指向本机或元数据服务".to_string());
+    }
+    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        let blocked = match ip {
+            IpAddr::V4(v4) => is_blocked_webhook_ipv4(v4),
+            IpAddr::V6(v6) => is_blocked_webhook_ipv6(v6),
+        };
+        if blocked {
+            return Err("推送地址不允许指向回环、链路本地或未指定地址".to_string());
+        }
+    }
+    Ok(url)
+}
+
+/// 校验 `candidate` 经符号链接解析后的规范路径严格位于规范 `root` 目录之内。
+pub fn canonical_subpath(root: &Path, candidate: &Path) -> Result<PathBuf, String> {
+    let canon_root = std::fs::canonicalize(root)
+        .map_err(|e| format!("无法解析根目录 [{}]: {}", root.display(), e))?;
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        root.join(candidate)
+    };
+    let canon_target = std::fs::canonicalize(&joined)
+        .map_err(|e| format!("无法解析目标路径 [{}]: {}", joined.display(), e))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(format!("路径超出允许目录范围: {}", candidate.display()));
+    }
+    Ok(canon_target)
+}
+
 /// 构建启动程序的 Command
 ///
+/// - 始终直接以 `Command::new(program)` 启动，严禁通过 `cmd.exe /c` 间接调用以避免命令注入。
 /// - 子进程的 stdout/stderr 设为 null，避免继承父进程的标准流。
-/// - 当 `use_cmd` 为 true 时（仅 Windows），通过 `cmd /c` 启动并设置
-///   `CREATE_NO_WINDOW` 标志隐藏控制台窗口。
-///
-/// 注意：曾经使用 `CREATE_BREAKAWAY_FROM_JOB` 使子进程脱离父进程 Job 对象，
-/// 但 Windows 计划任务创建的 Job 默认不允许 breakaway（未设置
-/// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`），导致 `CreateProcessW` 返回
-/// `ERROR_ACCESS_DENIED (os error 5)`。
-///
-/// 手动启动 MXU 时，MXU 不在任何 Job Object 中，该标志没有 Job 可脱离，
-/// 被 Windows 静默忽略，因此不会报错——但这只是巧合，不代表该标志真正生效。
-/// 计划任务启动时，MXU 被关在限制性 Job 中，该标志才真正触发错误。
-///
-/// `cmd /c` 本身已改变了 PPID 链，进程树隔离目的已达成，因此移除该标志。
 pub fn build_launch_command(
     program: &str,
     args: &[String],
@@ -443,20 +516,14 @@ pub fn build_launch_command(
 ) -> std::process::Command {
     use std::process::Stdio;
 
-    let mut cmd = if cfg!(target_os = "windows") && use_cmd {
-        let mut c = std::process::Command::new("cmd.exe");
-        c.arg("/c").arg(program);
-        if !args.is_empty() {
-            c.args(args);
-        }
-        c
-    } else {
-        let mut c = std::process::Command::new(program);
-        if !args.is_empty() {
-            c.args(args);
-        }
-        c
-    };
+    if use_cmd {
+        log::warn!("build_launch_command: use_cmd=true is ignored for security; launching directly");
+    }
+
+    let mut cmd = std::process::Command::new(program);
+    if !args.is_empty() {
+        cmd.args(args);
+    }
 
     // 不继承父进程的标准流
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
@@ -469,4 +536,62 @@ pub fn build_launch_command(
     }
 
     cmd
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn webhook_url_allows_public_http_and_https() {
+        assert!(is_safe_webhook_url("https://hooks.example.com/notify?token=abc").is_ok());
+        assert!(is_safe_webhook_url("http://93.184.216.34:8080/hook").is_ok());
+    }
+
+    #[test]
+    fn webhook_url_blocks_schemes_loopback_and_metadata() {
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "ftp://example.com/a",
+            "http://localhost/api/config",
+            "http://sub.localhost:12701/api",
+            "http://127.0.0.1:12701/api/config",
+            "http://127.1.2.3/test",
+            "http://2130706433/test",
+            "http://0.0.0.0/test",
+            "http://[::1]:12701/api",
+            "http://[::ffff:127.0.0.1]/api",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/test",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ] {
+            assert!(
+                is_safe_webhook_url(bad).is_err(),
+                "expected webhook url to be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_subpath_enforces_containment() {
+        let base = std::env::temp_dir().join(format!("mxu-subpath-{}", std::process::id()));
+        let nested = base.join("inner");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file = nested.join("ok.txt");
+        std::fs::write(&file, b"ok").unwrap();
+
+        assert!(canonical_subpath(&base, Path::new("inner/ok.txt")).is_ok());
+        assert!(canonical_subpath(&base, &file).is_ok());
+        assert!(canonical_subpath(&nested, &base).is_err());
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn build_launch_command_never_uses_cmd_exe() {
+        let cmd = build_launch_command("C:\\Games\\Launcher.exe", &["--foo".to_string()], true);
+        assert_eq!(cmd.get_program(), "C:\\Games\\Launcher.exe");
+    }
 }

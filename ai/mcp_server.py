@@ -41,8 +41,14 @@ def load_interface():
     tasks, options, presets, pretasks, global_options = (
         list(data.get("task", [])), dict(data.get("option", {})), list(data.get("preset", [])),
         list(data.get("pretask", [])), list(data.get("global_option", [])))
+    root_resolved = ROOT.resolve()
     for name in data.get("import", []):
-        part = read_json(ROOT / name)
+        if not isinstance(name, str):
+            raise ValueError(f"无效的接口导入路径：{name!r}")
+        part_path = (ROOT / name).resolve()
+        if not part_path.is_relative_to(root_resolved):
+            raise ValueError(f"接口导入路径越界：{name}")
+        part = read_json(part_path)
         tasks += part.get("task", [])
         options.update(part.get("option", {}))
         presets += part.get("preset", [])
@@ -144,12 +150,14 @@ def checked_value(key, definition, value):
         return {"type": "checkbox", "caseNames": value}
     if kind in ("input", "hotkey"):
         entries = definition.get("inputs" if kind == "input" else "hotkeys", [])
-        if not isinstance(value, dict) or any(not isinstance(item, str) for item in value.values()):
+        if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(item, str) for k, item in value.items()):
             raise ToolError(f"选项 {key} 需要字段名到字符串的对象：{[item['name'] for item in entries]}")
         allowed = {item["name"]: item for item in entries}
         for name, text in value.items():
             if name not in allowed:
                 raise ToolError(f"选项 {key} 没有字段 {name}。")
+            if len(text) > 1024:
+                raise ToolError(f"{key}.{name} 的长度不能超过 1024 个字符。")
             pattern = allowed[name].get("verify")
             if pattern and not re.search(pattern, text):
                 raise ToolError(f"{key}.{name} 的值不符合要求：{allowed[name].get('pattern_msg') or pattern}")
@@ -249,6 +257,10 @@ def writable_config():
 
 def set_task_enabled(args):
     config = writable_config()
+    interface = load_interface()
+    definition = task_definitions(interface).get(args["task"])
+    if not definition or not visible(definition):
+        raise ToolError(f"没有任务 {args['task']}，可以先调用 list_tasks。")
     page = page_of(config, args["page"])
     task = task_of(page, args["task"])
     if not isinstance(args["enabled"], bool):
@@ -276,8 +288,8 @@ def set_task_option(args):
     page = page_of(config, args["page"])
     interface = load_interface()
     definition = task_definitions(interface).get(args["task"])
-    if not definition:
-        raise ToolError(f"没有任务 {args['task']}。")
+    if not definition or not visible(definition):
+        raise ToolError(f"没有任务 {args['task']}，可以先调用 list_tasks。")
     allowed = []
     for key in definition.get("option", []):
         option_keys(key, interface["options"], allowed)
@@ -292,11 +304,12 @@ def set_task_option(args):
 def set_game_keys(args):
     config = writable_config()
     interface = load_interface()
-    if args["option"] not in interface["global_options"] or not args["option"].startswith("GameKeys"):
+    option = args.get("option")
+    if not isinstance(option, str) or option not in interface["global_options"] or not option.startswith("GameKeys"):
         raise ToolError(f"按键选项只能是 {[key for key in interface['global_options'] if key.startswith('GameKeys')]}。")
-    value = checked_value(args["option"], interface["options"][args["option"]], args["values"])
-    config.setdefault("globalOptionValues", {})[args["option"]] = value
-    return {"option": args["option"], "stored": value, "backup": save_config(config)}
+    value = checked_value(option, interface["options"][option], args["values"])
+    config.setdefault("globalOptionValues", {})[option] = value
+    return {"option": option, "stored": value, "backup": save_config(config)}
 
 
 PAGE = {"type": "string", "description": "配置页名称，来自 get_setup_status"}
@@ -328,7 +341,18 @@ def schema(name, entry):
 
 
 def handle(message):
-    method, params = message.get("method"), message.get("params") or {}
+    if not isinstance(message, dict):
+        raise TypeError("JSON-RPC message must be an object")
+    method = message.get("method")
+    if not isinstance(method, str):
+        raise ValueError("JSON-RPC method must be a string")
+    raw_params = message.get("params")
+    if raw_params is None:
+        params = {}
+    elif isinstance(raw_params, dict):
+        params = raw_params
+    else:
+        raise ValueError("JSON-RPC params must be an object")
     if method == "initialize":
         return {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}},
                 "serverInfo": {"name": "maanikki", "version": load_interface()["version"]},
@@ -338,16 +362,26 @@ def handle(message):
     if method == "tools/list":
         return {"tools": [schema(name, entry) for name, entry in tools().items()]}
     if method == "tools/call":
-        entry = tools().get(params.get("name"))
+        tool_name = params.get("name")
+        if not isinstance(tool_name, str):
+            raise ValueError("tools/call requires string name")
+        raw_arguments = params.get("arguments")
+        if raw_arguments is None:
+            arguments = {}
+        elif isinstance(raw_arguments, dict):
+            arguments = raw_arguments
+        else:
+            raise ValueError("tools/call arguments must be an object")
+        entry = tools().get(tool_name)
         if not entry:
-            return text_result(f"没有工具 {params.get('name')}。", True)
+            return text_result(f"没有工具 {tool_name}。", True)
         try:
-            return text_result(json.dumps(entry[0](params.get("arguments") or {}), ensure_ascii=False, indent=2))
+            return text_result(json.dumps(entry[0](arguments), ensure_ascii=False, indent=2))
         except ToolError as error:
             return text_result(str(error), True)
         except KeyError as error:
             return text_result(f"缺少参数 {error}。", True)
-        except (OSError, ValueError) as error:
+        except (OSError, TypeError, ValueError) as error:
             return text_result(f"读取或写入失败：{error}", True)
     raise LookupError(method)
 
@@ -371,13 +405,17 @@ def main():
             message = json.loads(line)
         except ValueError:
             continue
-        if "id" not in message:
-            continue  # Notifications need no reply.
+        if not isinstance(message, dict) or "id" not in message:
+            continue  # Notifications and non-object frames need no reply.
         reply = {"jsonrpc": "2.0", "id": message["id"]}
         try:
             reply["result"] = handle(message)
         except LookupError:
             reply["error"] = {"code": -32601, "message": f"Method not found: {message.get('method')}"}
+        except (TypeError, ValueError) as error:
+            reply["error"] = {"code": -32602, "message": f"Invalid params: {error}"}
+        except Exception:
+            reply["error"] = {"code": -32603, "message": "Internal error"}
         print(json.dumps(reply, ensure_ascii=False), flush=True)
 
 
