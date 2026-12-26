@@ -296,6 +296,34 @@ class FarmingTests(unittest.TestCase):
             self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 2}))
         self.assertEqual(events, ["calendar", 17, 82, "scan", "scan", "calendar", 17, 82, "scan"])
 
+    def test_follow_key_waits_for_hud_after_burst_cutscene(self):
+        events = []
+        cutscene = [False] * 5 + [True, False] + [True] * 20
+
+        def hold(inputs, key, seconds):
+            events.append(key.code)
+            if key.code == 17:
+                self.rt.hit.side_effect = lambda *args, **kwargs: events.append("hud") or cutscene.pop(0)
+            else:
+                self.rt.hit.side_effect = None
+
+        self.rt._hold_binding.side_effect = hold
+        with patch.object(farm, "refresh_monsters"), patch.object(self.rt, "_wait_dragon_return"), \
+             patch.object(farm, "spirit_visible", return_value=True):
+            self.assertTrue(self.rt.run({"suit": "dragonbone", "rounds": 1}))
+        self.assertEqual(events, [17] + ["hud"] * 9 + [82])
+
+    def test_dragon_waits_for_burst_end_and_landing(self):
+        rt, events = self.rt, []
+        rt._hold_binding.side_effect = lambda inputs, key, seconds: events.append(key.code)
+        waits = {farm.DRAGON_BURST_SETTLE_SECONDS: "settle", farm.DRAGON_LANDING_SECONDS: "land"}
+        with patch.object(farm, "refresh_monsters", side_effect=lambda rt: events.append("calendar")), \
+             patch.object(rt, "_wait_dragon_return"), patch.object(farm, "spirit_visible", return_value=True), \
+             patch.object(rt, "_wait_and_poll_toasts",
+                          side_effect=lambda inputs, seconds, *a, **k: events.append(waits.get(seconds))):
+            self.assertTrue(rt.run({"suit": "dragonbone", "rounds": 2}))
+        self.assertEqual([e for e in events if e], ["calendar", 17, "settle", 82, "land"] * 2)
+
     def test_missing_banner_stops_without_repeating_r_or_calendar(self):
         rt = self.rt
         with patch.object(farm, "refresh_monsters") as refresh, patch.object(farm, "time") as clock, \

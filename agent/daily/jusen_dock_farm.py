@@ -109,6 +109,14 @@ DRAGON_SPOTS = {
     "recorded": _DragonSpot("jusen_dock_dragonbone", (3768.12, 9573.38), 1.2, None, 5.0),
 }
 
+# The burst cutscene hides the HUD for about 7 s on macOS, longer than the fixed 4 s wait.
+DRAGON_BURST_HUD_TIMEOUT_SECONDS = 12.0
+# The burst keeps hitting for about 2.5 s after the HUD returns and swallows the follow key.
+DRAGON_BURST_SETTLE_SECONDS = 3.0
+# She lands about 2.8 s after the banner; the calendar opens about 1.5 s after this wait. Opening it
+# in mid-air makes the contest refuse entry ("当前状态无法进入").
+DRAGON_LANDING_SECONDS = 2.5
+
 MAX_CONSECUTIVE_REALM_FAILURES = 3
 MAX_REVIVE_RECOVERIES = 3
 REALM_LOAD_TIMEOUT_SECONDS = 30.0
@@ -1261,6 +1269,7 @@ class JusenDockFarmRun(Runtime):
         for _ in range(4):
             self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
 
+        self._wait_dragon_burst_end(inputs, stats, last_poll)
         if self.stopped:
             return
         self.log(f"龙骨大招释放后按 {follow_label}，等待右上角「心向万灵」。", detail=True)
@@ -1268,6 +1277,29 @@ class JusenDockFarmRun(Runtime):
         # R completes the attack. The banner only gates opening the next calendar.
         if not self._should_stop_on_cap(stats["stop_mode"], stats):
             self._wait_dragon_spirit(inputs, stats, last_poll)
+            if not self.stopped and not self._should_stop_on_cap(stats["stop_mode"], stats):
+                self._wait_and_poll_toasts(
+                    inputs, DRAGON_LANDING_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
+                )
+
+    def _wait_dragon_burst_end(self, inputs, stats, last_poll):
+        """Wait for the HUD to return: the game drops the follow key during the burst cutscene."""
+        deadline = time.monotonic() + DRAGON_BURST_HUD_TIMEOUT_SECONDS
+        stable = 0
+        while not self.stopped and time.monotonic() < deadline:
+            frame = self.capture()
+            if frame is not None and self.hit("MaaNikki_MainDetected", image=frame):
+                stable += 1
+                if stable >= 2:
+                    self._wait_and_poll_toasts(
+                        inputs, DRAGON_BURST_SETTLE_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
+                    )
+                    return
+            else:
+                stable = 0
+            self._wait_and_poll_toasts(inputs, 0.2, stats, last_poll_at=last_poll, check_center_notice=True)
+        if not self.stopped:
+            self.log("龙骨大招动画后未确认主界面，仍按收尾键继续。", detail=True)
 
     def _wait_dragon_spirit(self, inputs, stats, last_poll):
         deadline = time.monotonic() + 12
