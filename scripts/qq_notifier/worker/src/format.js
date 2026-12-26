@@ -91,6 +91,7 @@ export function formatEvent(type, payload, env, project = null) {
   } else if (type === 'issues' || type === 'pull_request') {
     if (!['opened', 'closed', 'reopened', 'ready_for_review'].includes(action)) return null;
     const item = payload[type === 'issues' ? 'issue' : 'pull_request'] ?? {};
+    if (type === 'pull_request' && item.draft) return null;
     const kind = type === 'issues' ? 'Issue' : 'PR';
     const verb = kind === 'PR' && action === 'closed' && item.merged ? '合并'
       : { opened: '新建', closed: '关闭', reopened: '重新打开', ready_for_review: '请求评审' }[action];
@@ -104,12 +105,7 @@ export function formatEvent(type, payload, env, project = null) {
     if (showLinks && payload.release?.html_url) lines.push(payload.release.html_url);
     return lines.join('\n');
   } else if (type === 'workflow_run') {
-    if (action !== 'completed') return null;
-    const run = payload.workflow_run ?? {};
-    const result = { failure: '失败', timed_out: '超时', action_required: '需要处理', startup_failure: '启动失败' }[run.conclusion];
-    if (!result) return null;
-    lines = [header, `工作流 ${text(run.name)}：${result}`, `分支：${text(run.head_branch)} · #${run.run_number ?? ''}`];
-    url = run.html_url;
+    return null;
   } else return null;
   if (showLinks && url) lines.push(url);
   return lines.filter(Boolean).join('\n').slice(0, 1800);

@@ -4,7 +4,7 @@
 
 ## 功能概览
 
-1. **GitHub 仓库通知**：订阅 `release`（`published`，含预发布）、提交、Issue、PR 及工作流异常告警，Release 长公告自动分条编号发送。
+1. **GitHub 仓库通知**：订阅 `release`（`published`，含预发布）、提交、Issue 与正式 PR 动态（已忽略草稿 PR 与 CI 工作流告警），Release 长公告自动分条编号发送。
 2. **《无限暖暖》活动与兑换码推送**：
    - 定时同步 SRA 公共 API（`https://starrailassistant.top/api/v1/activity/infinitynikki.json`），在新版本或新活动开启时推送通知，并在活动结束前 72 小时 / 24 小时（北京时间 09:00–22:00 之间）发出到期提醒。
    - 双源监测《无限暖暖》B站百科兑换码合集与微博兑换码转存频道（`infinity_nikki_weibo_code`），自动过滤推广贴并去重合并后在群内推送新兑换码及游戏内兑换路径。

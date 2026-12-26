@@ -305,28 +305,25 @@ export function buildGitHubCardNotification(type, payload, env, project, publicO
     };
   }
 
-  // ---- 2. Pull Request (opened / closed / reopened / ready_for_review)
+  // ---- 2. Pull Request (opened / closed / reopened / ready_for_review; skip draft PRs)
   if (type === 'pull_request') {
     if (!['opened', 'closed', 'reopened', 'ready_for_review'].includes(action)) return null;
     const pr = payload.pull_request ?? {};
+    if (pr.draft) return null;
     const num = pr.number ?? '';
     const title = clean(pr.title, 180, true) || '(无标题)';
     const url = String(pr.html_url || '');
     const merged = action === 'closed' && Boolean(pr.merged);
-    const isDraft = action === 'opened' && Boolean(pr.draft);
     const badgeState = merged ? '已合并'
       : action === 'closed' ? '已关闭'
-      : isDraft ? '草稿'
       : action === 'ready_for_review' ? '请求评审'
       : action === 'reopened' ? '重新打开'
       : '新建';
     const tone = merged ? 'purple'
       : action === 'closed' ? 'red'
-      : isDraft ? 'slate'
       : action === 'ready_for_review' ? 'blue'
       : 'green';
     const verb = merged ? '合并'
-      : isDraft ? '新建草稿'
       : { opened: '新建', closed: '关闭', reopened: '重新打开', ready_for_review: '请求评审' }[action];
     const parsed = parseMarkdownBlocks(pr.body, action === 'closed' ? 6 : 14);
     if (!parsed.blocks.length && !parsed.imageCount) {
@@ -388,6 +385,7 @@ export function buildGitHubCardNotification(type, payload, env, project, publicO
     const issue = payload.issue ?? {};
     const comment = payload.comment ?? {};
     const isPr = Boolean(issue.pull_request);
+    if (isPr && issue.draft) return null;
     const num = issue.number ?? '';
     const parentTitle = clean(issue.title, 160, true) || '(无标题)';
     const url = String(comment.html_url || issue.html_url || '');
@@ -438,6 +436,7 @@ export function buildGitHubCardNotification(type, payload, env, project, publicO
   if (type === 'pull_request_review') {
     if (action !== 'submitted' || isBotSender(payload)) return null;
     const pr = payload.pull_request ?? {};
+    if (pr.draft) return null;
     const review = payload.review ?? {};
     const state = String(review.state || '').toLowerCase();
     const hasBody = Boolean(String(review.body || '').trim());
@@ -500,6 +499,7 @@ export function buildGitHubCardNotification(type, payload, env, project, publicO
   if (type === 'pull_request_review_comment') {
     if (action !== 'created' || isBotSender(payload)) return null;
     const pr = payload.pull_request ?? {};
+    if (pr.draft) return null;
     const comment = payload.comment ?? {};
     const num = pr.number ?? '';
     const parentTitle = clean(pr.title, 160, true) || '(无标题)';
@@ -610,58 +610,9 @@ export function buildGitHubCardNotification(type, payload, env, project, publicO
     };
   }
 
-  // ---- 7. Workflow Run (failure / timed_out / action_required / startup_failure)
+  // ---- 7. Workflow Run notifications disabled
   if (type === 'workflow_run') {
-    if (action !== 'completed') return null;
-    const run = payload.workflow_run ?? {};
-    const resultMap = {
-      failure: { label: '失败', tone: 'red' },
-      timed_out: { label: '超时', tone: 'red' },
-      action_required: { label: '待审批', tone: 'amber' },
-      startup_failure: { label: '启动失败', tone: 'red' },
-    };
-    const resMeta = resultMap[run.conclusion];
-    if (!resMeta) return null;
-    const wfName = clean(run.name || 'Workflow', 120, true);
-    const branch = clean(run.head_branch || '', 50, true);
-    const url = String(run.html_url || '');
-    const headCommit = run.head_commit
-      ? [{
-        sha: String(run.head_sha || run.head_commit.id || '').slice(0, 7),
-        message: clean(String(run.head_commit.message || '').split('\n')[0], 140, true),
-        author: clean(run.head_commit.author?.name || actor, 30, true),
-      }]
-      : [];
-    const spec = {
-      kind: 'workflow',
-      project: appName,
-      repo,
-      brand,
-      badge: `CI · ${resMeta.label}`,
-      tone: resMeta.tone,
-      timestamp: formatBeijingTime(run.updated_at || run.created_at),
-      title: `工作流 ${wfName} #${run.run_number ?? ''}`,
-      actionLabel: `触发者 @${actor} · 事件 ${clean(run.event || 'push', 24, true)}`,
-      branch: branch ? { head: branch } : null,
-      commits: headCommit,
-      blocks: headCommit.length ? [] : [{ type: 'paragraph', text: `运行结果：${resMeta.label}，请点击链接查看完整日志。` }],
-      footerPath: stripProtocol(url) || `github.com/${repo}/actions`,
-    };
-    const captionLines = [
-      `【${appName} · CI ${resMeta.label}】${wfName}（${branch || 'default'} · #${run.run_number ?? ''}）`,
-      showLinks && url ? url : '',
-    ];
-    const fallbackLines = [
-      `【GitHub · ${repo}】`,
-      `工作流 ${wfName}：${resMeta.label}`,
-      `分支：${branch} · #${run.run_number ?? ''}`,
-      showLinks && url ? url : '',
-    ];
-    return {
-      spec,
-      parts: [makeMediaPart({ publicOrigin, cardId, captionLines, fallbackLines })],
-      devOnly: baseDevOnly,
-    };
+    return null;
   }
 
   // ---- 8. Release without prebuilt release-card.png asset (fallback dynamic Release Card!)
@@ -733,10 +684,13 @@ function cleanMarkdownForChannelPost(rawBody, maxChars = 4200) {
 }
 
 export function shouldNotifyQqGroup(type, payload, project, hasChannelSync) {
+  if (type === 'workflow_run') return false;
+  if (type === 'pull_request' && payload?.pull_request?.draft) return false;
+  if ((type === 'pull_request_review' || type === 'pull_request_review_comment') && payload?.pull_request?.draft) return false;
+  if (type === 'issue_comment' && payload?.issue?.pull_request && payload?.issue?.draft) return false;
   if (!hasChannelSync || project?.id !== 'maapetit') return true;
   const action = String(payload?.action || '');
   if (type === 'release') return true;
-  if (type === 'workflow_run') return true;
   if (type === 'issues') return action === 'opened';
   if (type === 'pull_request') {
     return action === 'opened' || action === 'ready_for_review' || (action === 'closed' && Boolean(payload?.pull_request?.merged));
