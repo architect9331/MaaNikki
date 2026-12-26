@@ -30,8 +30,29 @@ from client_config import logs_dir
 from collection.backpack import read_top_bling
 from data_paths import data_path
 from file_io import write_json
-from game_keys import Binding, format_key_label, parse_key
+from game_keys import Binding, MOUSE, SPECIAL, format_key_label, parse_key
 from navigation.ability import Ability, VALID_ABILITY_PLANS
+
+_MOUSE_CODE_NAMES = {code: name for name, code in MOUSE.items() if name.startswith("MOUSE")}
+_SPECIAL_CODE_NAMES = {}
+for _kname, _kcode in SPECIAL.items():
+    _SPECIAL_CODE_NAMES.setdefault(_kcode, _kname)
+
+
+def _binding_label(binding: Binding) -> str:
+    raw = getattr(binding, "name", None)
+    if raw:
+        return format_key_label(raw)
+    if binding.kind == "mouse":
+        return format_key_label(_MOUSE_CODE_NAMES.get(binding.code, f"Mouse{binding.code}"))
+    code = binding.code
+    if 65 <= code <= 90 or 48 <= code <= 57:
+        return format_key_label(chr(code))
+    if 112 <= code <= 135:
+        return format_key_label(f"F{code - 111}")
+    if 96 <= code <= 105:
+        return format_key_label(f"NUMPAD{code - 96}")
+    return format_key_label(_SPECIAL_CODE_NAMES.get(code, str(code)))
 from navigation.controller import ForegroundInput, MAX_CAMERA_PIXELS, relative_camera
 from navigation.frames import reference_frame
 from navigation.heading import difference as heading_difference
@@ -535,7 +556,7 @@ class JusenDockFarmRun(Runtime):
             self._hold_movement_keys(inputs, keys, pulse)
             if self.stopped:
                 return False
-            inputs.wait(0.18, restore=False)
+            inputs.wait(0.12, restore=False)
         pose = self._locate_camp(target_x, target_y, max_radius_px=CAMP_VERIFY_RADIUS_PX)
         return bool(pose is not None and math.hypot(target_x - pose.x, target_y - pose.y) <= arrive_radius_px + 1.2)
 
@@ -577,7 +598,7 @@ class JusenDockFarmRun(Runtime):
             return "stopped" if self.stopped else "failed"
 
         click_at = time.monotonic()
-        if not self.pause(0.35):
+        if not self.pause(0.15):
             return "stopped"
 
         deadline = click_at + REALM_LOAD_TIMEOUT_SECONDS
@@ -601,7 +622,7 @@ class JusenDockFarmRun(Runtime):
                     loading_started_at is not None
                     and (now - loading_started_at) >= REALM_ENTER_LOAD_MIN_SECONDS
                 ):
-                    if not self.pause(0.35):
+                    if not self.pause(0.15):
                         return "stopped"
                     if self.hit("MaaNikki_Navigation_MapFeature"):
                         return "map_redirect"
@@ -633,7 +654,7 @@ class JusenDockFarmRun(Runtime):
                         ):
                             click_at = time.monotonic()
                             deadline = max(deadline, click_at + REALM_LOAD_TIMEOUT_SECONDS)
-                            if not self.pause(0.35):
+                            if not self.pause(0.18):
                                 return "stopped"
                             continue
                 else:
@@ -647,7 +668,7 @@ class JusenDockFarmRun(Runtime):
                             )
                             deadline = max(deadline, now + REALM_LOAD_TIMEOUT_SECONDS)
 
-            if not self.pause(0.25):
+            if not self.pause(0.12):
                 return "stopped"
 
         return "stopped" if self.stopped else "failed"
@@ -686,17 +707,17 @@ class JusenDockFarmRun(Runtime):
                 if self._try_click_exit_modal(frame):
                     modal_clicked = True
                     loading_started_at = time.monotonic()
-                    if not self.pause(0.35):
+                    if not self.pause(0.18):
                         return False
                     continue
-            if not self.pause(0.25):
+            if not self.pause(0.12):
                 return False
         return False
 
     def _try_single_backspace_exit(self, inputs: ForegroundInput, *, watch_seconds: float = EXIT_CONFIRM_WAIT_SECONDS) -> bool:
         """Press Backspace once and return True only if a real exit loading transition completes."""
         inputs.hold("exit", 0.12, restore=False)
-        if not self.pause(0.35):
+        if not self.pause(0.15):
             return False
 
         modal_clicked = False
@@ -709,13 +730,13 @@ class JusenDockFarmRun(Runtime):
                 if not modal_clicked and self._try_click_exit_modal(frame):
                     modal_clicked = True
                     watch_deadline = time.monotonic() + watch_seconds
-                    if not self.pause(0.35):
+                    if not self.pause(0.18):
                         return False
                     continue
                 if self._wait_exit_loading_finish(time.monotonic()):
-                    return bool(self.pause(0.5))
+                    return bool(self.pause(0.15))
                 return False
-            if not self.pause(0.2):
+            if not self.pause(0.12):
                 return False
         return False
 
@@ -726,7 +747,7 @@ class JusenDockFarmRun(Runtime):
         loading screen begins, so camp minimap matching is only valid *after*
         observing MainDetected disappear into a real loading transition and return.
         """
-        if not self.pause(0.85):
+        if not self.pause(0.25):
             return False
 
         for attempt in range(1, 4):
@@ -739,7 +760,7 @@ class JusenDockFarmRun(Runtime):
                         return False
                     if self._locate_camp(max_radius_px=CAMP_VERIFY_RADIUS_PX) is not None:
                         return True
-                    if not self.pause(0.35):
+                    if not self.pause(0.18):
                         return False
                 # A confirmed exit loading transition already returned to the overworld HUD;
                 # do not press Backspace again or walk backward blindly off the cliff.
@@ -1060,12 +1081,12 @@ class JusenDockFarmRun(Runtime):
         self._toast_tracker.reset()
         last_poll_at = [0.0]
 
-        inputs.wait(0.45, restore=False)
+        inputs.wait(0.12, restore=False)
         self._face_monsters(inputs)
         if self.stopped:
             return
         self._hold_binding(inputs, skill_binding, 0.11)
-        self._wait_and_poll_toasts(inputs, 0.55, stats, last_poll_at=last_poll_at)
+        self._wait_and_poll_toasts(inputs, 0.42, stats, last_poll_at=last_poll_at)
 
         clicks = _BURST_CLICKS + (_BATCH_TAIL_CLICKS if with_batch_tail else ())
         for idx, (hold_s, gap_s) in enumerate(clicks):
@@ -1081,9 +1102,9 @@ class JusenDockFarmRun(Runtime):
                 last_poll_at=last_poll_at,
                 check_center_notice=(idx == len(clicks) - 1),
             )
-        # Brief trailing poll window so late-arriving monster drop toasts settle before opening menus.
-        if not self.stopped:
-            self._wait_and_poll_toasts(inputs, 0.85, stats, last_poll_at=last_poll_at)
+        # Compact trailing poll window (skipped immediately when daily cap is already detected).
+        if not self.stopped and not self._should_stop_on_cap(stats.get("stop_mode", "bling_cap"), stats):
+            self._wait_and_poll_toasts(inputs, 0.35, stats, last_poll_at=last_poll_at)
 
     def _face_monsters(self, inputs: ForegroundInput, *, bearing=MONSTER_BEARING_DEG,
                        read_heading=None, tolerance=FACE_MONSTERS_TOLERANCE_DEG) -> bool:
@@ -1116,7 +1137,7 @@ class JusenDockFarmRun(Runtime):
             if not relative_camera(inputs.controller, pixels, 0):
                 return False
             previous = (heading, pixels)
-            inputs.wait(0.4, restore=False)
+            inputs.wait(0.18, restore=False)
         return False
 
     def _apply_plan(self, inputs, plan):
@@ -1210,7 +1231,7 @@ class JusenDockFarmRun(Runtime):
                 if stable >= 3:
                     self.log(f"大世界定位已稳定：{self._describe_pose(*self._dragon_spot.point)}。", detail=True)
                     return
-            self.pause(0.4)
+            self.pause(0.2)
         if self.stopped:
             return
         if frame is None or not self.hit("MaaNikki_MainDetected", image=frame):
@@ -1232,8 +1253,8 @@ class JusenDockFarmRun(Runtime):
         if self.stopped:
             return
         self._toast_tracker.reset()
-        burst_label = format_key_label(burst_key.name)
-        follow_label = format_key_label(follow_key.name)
+        burst_label = _binding_label(burst_key)
+        follow_label = _binding_label(follow_key)
         self.log(f"已确认龙骨镜头方向，按 {burst_label} 释放大招。", detail=True)
         self._hold_binding(inputs, burst_key, 0.12)
         last_poll = [0.0]

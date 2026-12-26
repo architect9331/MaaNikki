@@ -4,6 +4,7 @@ import { Info, Mail, FileText, Loader2, Sparkles, Star, ExternalLink } from 'luc
 import clsx from 'clsx';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/stores/appStore';
 import { ManualWelcomeDialog } from '@/components/WelcomeDialog';
 import { getInterfaceLangKey } from '@/i18n';
@@ -24,7 +25,14 @@ interface ResolvedContent {
 
 export function AboutSection() {
   const { t } = useTranslation();
-  const { projectInterface, interfaceTranslations, basePath, language } = useAppStore();
+  const { projectInterface, interfaceTranslations, basePath, language } = useAppStore(
+    useShallow((state) => ({
+      projectInterface: state.projectInterface,
+      interfaceTranslations: state.interfaceTranslations,
+      basePath: state.basePath,
+      language: state.language,
+    })),
+  );
 
   const [resolvedContent, setResolvedContent] = useState<ResolvedContent>({
     description: '',

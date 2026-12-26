@@ -5,7 +5,9 @@
     "custom_action": "nikki.daily_config",
     "custom_action_param": {
       "value": 3
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Zhaoxi": {
     "recognition": "DirectHit",
@@ -13,7 +15,9 @@
     "custom_action": "nikki.daily_tasks",
     "custom_action_param": {
       "mode": "zhaoxi"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Zhaoxi_Entrance": {
     "recognition": "TemplateMatch",
@@ -26,13 +30,14 @@
     "template": "game/daily/zhaoxi_entry.png",
     "threshold": 0.68,
     "action": "Custom",
-    "post_delay": 1000,
+    "post_delay": 0,
     "next": [],
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "ready": "MaaNikki_Zhaoxi_DailyReady",
       "source": "MaaNikki_CalendarReady"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Zhaoxi_Score": {
     "recognition": "OCR",
@@ -49,13 +54,21 @@
     "next": [],
     "focus": {
       "Node.Recognition.Succeeded": "已读取朝夕心愿积分。"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CollectStarlightCrystals": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.collect_starlight_crystals",
-    "custom_action_param": {"route": false, "tree": false, "drain_storage": false}
+    "custom_action_param": {
+      "route": false,
+      "tree": false,
+      "drain_storage": false
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai": {
     "recognition": "DirectHit",
@@ -63,7 +76,9 @@
     "custom_action": "nikki.daily_tasks",
     "custom_action_param": {
       "mode": "xinghai"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Entrance": {
     "recognition": "TemplateMatch",
@@ -76,13 +91,14 @@
     "template": "game/daily/xinghai_entry.png",
     "threshold": 0.68,
     "action": "Custom",
-    "post_delay": 1000,
+    "post_delay": 0,
     "next": [],
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "ready": "MaaNikki_Xinghai_DailyReady",
       "source": "MaaNikki_CalendarReady"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Xinghai_Score": {
     "recognition": "OCR",
@@ -96,7 +112,9 @@
     "expected": "^(0|[1-5]00)$",
     "action": "DoNothing",
     "timeout": 3000,
-    "next": []
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_OpenEscMenu": {
     "recognition": "DirectHit",
@@ -106,7 +124,8 @@
     "custom_action": "nikki.gameplay",
     "custom_action_param": {
       "kind": "lookbook"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Xinghai_OpenLookbook": {
     "recognition": "OCR",
@@ -118,13 +137,14 @@
     ],
     "expected": "星绘图册",
     "action": "Custom",
-    "post_delay": 1500,
+    "post_delay": 0,
     "next": [],
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "ready": "MaaNikki_Xinghai_LookbookReady",
       "source": "MaaNikki_MenuReady"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Xinghai_LookbookReady": {
     "recognition": "OCR",
@@ -135,7 +155,9 @@
       45
     ],
     "expected": "星绘图册",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_PhotoReady": {
     "recognition": "OCR",
@@ -146,12 +168,14 @@
       45
     ],
     "expected": "详情界面",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_SelectPhoto": {
     "recognition": "DirectHit",
     "action": "Custom",
-    "post_delay": 1800,
+    "post_delay": 0,
     "next": [],
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
@@ -161,7 +185,8 @@
       ],
       "ready": "MaaNikki_Xinghai_PhotoReady",
       "source": "MaaNikki_Xinghai_LookbookReady"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Xinghai_Like": {
     "recognition": "TemplateMatch",
@@ -179,7 +204,8 @@
     "action": "Custom",
     "post_delay": 500,
     "next": [],
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   },
   "MaaNikki_MonthlyPass": {
     "recognition": "DirectHit",
@@ -189,11 +215,17 @@
     "custom_action": "nikki.gameplay",
     "custom_action_param": {
       "kind": "monthly"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_MenuEntrance": {
     "recognition": "OCR",
-    "roi": [70, 130, 660, 460],
+    "roi": [
+      70,
+      130,
+      660,
+      460
+    ],
     "expected": "^奇迹之旅$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -202,7 +234,8 @@
       "source": "MaaNikki_MenuReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_IntroSkipIcon": {
     "enabled": true,
@@ -228,7 +261,9 @@
         0.73
       ]
     },
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_IntroSkipText": {
     "enabled": true,
@@ -240,7 +275,9 @@
       80
     ],
     "expected": "跳过",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_IntroSkip": {
     "enabled": true,
@@ -256,7 +293,8 @@
     "custom_action_param": {
       "name": "skip",
       "seconds": 3
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_Start": {
     "recognition": "OCR",
@@ -268,13 +306,14 @@
     ],
     "expected": "开启探索",
     "action": "Custom",
-    "post_delay": 700,
+    "post_delay": 0,
     "next": [],
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "ready": "MaaNikki_Monthly_PageReady",
       "source": "MaaNikki_Monthly_Start"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_ToTravel": {
     "recognition": "OCR",
@@ -292,7 +331,8 @@
       "source": "MaaNikki_Monthly_PageReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_ToParadise": {
     "recognition": "OCR",
@@ -310,7 +350,8 @@
       "source": "MaaNikki_Monthly_PageReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_TaskTab": {
     "enabled": false,
@@ -325,7 +366,8 @@
     "action": "Custom",
     "post_delay": 650,
     "next": [],
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_ClaimTask": {
     "recognition": "TemplateMatch",
@@ -338,9 +380,10 @@
     "template": "game/monthly/claim.png",
     "threshold": 0.65,
     "action": "Custom",
-    "post_delay": 900,
+    "post_delay": 250,
     "next": [],
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_ParadiseClaim": {
     "recognition": "TemplateMatch",
@@ -354,8 +397,9 @@
     "threshold": 0.65,
     "action": "Custom",
     "custom_action": "nikki.ui_click",
-    "post_delay": 900,
-    "next": []
+    "post_delay": 250,
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_ParadiseClaimEmpty": {
     "recognition": "OCR",
@@ -366,7 +410,9 @@
       90
     ],
     "expected": "^进行中(的)?$|^已领取$",
-    "next": []
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_ParadiseTaskOngoing": {
     "recognition": "TemplateMatch",
@@ -379,7 +425,9 @@
     "template": "game/monthly/paradise_task_ongoing.png",
     "threshold": 0.85,
     "action": "DoNothing",
-    "next": []
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_ParadiseTaskCompleted": {
     "recognition": "TemplateMatch",
@@ -392,7 +440,9 @@
     "template": "game/monthly/paradise_task_completed.png",
     "threshold": 0.85,
     "action": "DoNothing",
-    "next": []
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_ParadiseTaskFull": {
     "recognition": "OCR",
@@ -404,7 +454,9 @@
     ],
     "expected": "已满",
     "action": "DoNothing",
-    "next": []
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_TreasureTab": {
     "enabled": false,
@@ -419,7 +471,8 @@
     "action": "Custom",
     "post_delay": 650,
     "next": [],
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_ClaimTreasure": {
     "recognition": "TemplateMatch",
@@ -432,13 +485,16 @@
     "template": "game/monthly/claim.png",
     "threshold": 0.65,
     "action": "Custom",
-    "post_delay": 900,
+    "post_delay": 250,
     "next": [],
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   },
   "MaaNikki_Monthly_ParadiseEnabled": {
     "recognition": "DirectHit",
-    "enabled": false
+    "enabled": false,
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_ParadiseTaskTab": {
     "enabled": false,
@@ -451,8 +507,9 @@
     ],
     "expected": "旅行任务|乐园纪事",
     "action": "Custom",
-    "post_delay": 650,
+    "post_delay": 250,
     "next": [],
-    "custom_action": "nikki.ui_click"
+    "custom_action": "nikki.ui_click",
+    "pre_delay": 0
   }
 }

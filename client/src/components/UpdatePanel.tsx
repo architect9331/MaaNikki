@@ -9,6 +9,7 @@ import {
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore, type DownloadProgress } from '@/stores/appStore';
 import { simpleMarkdownToHtml } from '@/services/contentResolver';
 import {
@@ -43,7 +44,20 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
     setDownloadSavePath,
     resetDownloadState,
     setShowInstallConfirmModal,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      updateInfo: state.updateInfo,
+      proxySettings: state.proxySettings,
+      mirrorChyanSettings: state.mirrorChyanSettings,
+      downloadStatus: state.downloadStatus,
+      downloadProgress: state.downloadProgress,
+      setDownloadStatus: state.setDownloadStatus,
+      setDownloadProgress: state.setDownloadProgress,
+      setDownloadSavePath: state.setDownloadSavePath,
+      resetDownloadState: state.resetDownloadState,
+      setShowInstallConfirmModal: state.setShowInstallConfirmModal,
+    })),
+  );
 
   // 开始下载
   const startDownload = useCallback(async () => {

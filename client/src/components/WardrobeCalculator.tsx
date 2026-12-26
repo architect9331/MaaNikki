@@ -693,6 +693,10 @@ export function WardrobeCalculator({ refreshToken, onOpenRead }: { refreshToken:
   const [copied, setCopied] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const worker = useRef<Worker | null>(null);
+  const workerRequestIdRef = useRef(0);
+  const workerCatalogRef = useRef<ScoringCatalog | null>(null);
+  const workerRunningRef = useRef(false);
+  const activeRunMetaRef = useRef<{ requestId: number; key: object; matchId: string } | null>(null);
   const draftRef = useRef({ settings, saved });
   const payloadRef = useRef(payload);
   const contextKey = useMemo(() => ({}), [payload, settings, matchId, choice, goal, planScope, excludedIds]);
@@ -722,11 +726,23 @@ export function WardrobeCalculator({ refreshToken, onOpenRead }: { refreshToken:
     return () => { cancelled = true; };
   }, [activeUid, refreshToken, renewalUpdatedAt]);
 
+  const disposeWorker = () => {
+    worker.current?.terminate();
+    worker.current = null;
+    workerCatalogRef.current = null;
+    workerRunningRef.current = false;
+    activeRunMetaRef.current = null;
+  };
+
   useEffect(() => {
-    worker.current?.terminate(); worker.current = null;
-    setStage('');
+    // 仅在正在执行耗时计算时才中断并回收旧 Worker；空闲时保留持久化 Worker 与已缓存的 3MB catalog
+    if (workerRunningRef.current) {
+      workerRequestIdRef.current += 1;
+      disposeWorker();
+      setStage('');
+    }
   }, [settings, payload, matchId, choice, goal, planScope, excludedIds]);
-  useEffect(() => () => { worker.current?.terminate(); }, []);
+  useEffect(() => () => { disposeWorker(); }, []);
   useEffect(() => { setLevelLimit(LEVEL_PAGE); }, [query, levelFilter, matchId]);
 
   const dirty = !!payload && JSON.stringify(settings) !== saved;
@@ -816,34 +832,76 @@ export function WardrobeCalculator({ refreshToken, onOpenRead }: { refreshToken:
     pendingAutoRunRef.current = false;
     run();
   }, [settings]);
-  function run(overrideExcluded?: string[]) {
-    if (!payload || !profile || !match) return;
-    const activeExcluded = overrideExcluded ?? excludedIds;
-    worker.current?.terminate();
-    const task = new Worker(new URL('../services/scoring/calculator.worker.ts', import.meta.url), { type: 'module' });
-    worker.current = task; setError(''); setStage('正在准备搭配');
-    const key = contextKey;
-    const target = matchId;
-    task.onmessage = (event: MessageEvent<{ stage?: string; result?: CalculationResult; error?: string }>) => {
+  function ensureWorker(): Worker {
+    if (worker.current) return worker.current;
+    const task = new Worker(new URL('../services/scoring/calculator.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    task.onmessage = (
+      event: MessageEvent<{
+        requestId?: number;
+        stage?: string;
+        result?: CalculationResult;
+        error?: string;
+      }>,
+    ) => {
       if (worker.current !== task) return;
-      if (event.data.stage) setStage(event.data.stage);
-      if (event.data.result) setCompleted({ value: event.data.result, key, matchId: target });
-      if (event.data.error) setError(event.data.error);
-      if (event.data.result || event.data.error) { setStage(''); task.terminate(); worker.current = null; }
+      const { requestId, stage: nextStage, result: nextResult, error: nextError } = event.data;
+      if (requestId !== undefined && requestId !== workerRequestIdRef.current) return;
+      const meta = activeRunMetaRef.current;
+      if (nextStage) setStage(nextStage);
+      if (nextResult && meta && (requestId === undefined || meta.requestId === requestId)) {
+        setCompleted({ value: nextResult, key: meta.key, matchId: meta.matchId });
+      }
+      if (nextError) setError(nextError);
+      if (nextResult || nextError) {
+        workerRunningRef.current = false;
+        setStage('');
+      }
     };
     task.onerror = (event) => {
       if (worker.current !== task) return;
-      setError(event.message || '计算进程启动失败，请重试。'); setStage(''); task.terminate(); worker.current = null;
+      setError(event.message || '计算进程启动失败，请重试。');
+      setStage('');
+      disposeWorker();
     };
+    worker.current = task;
+    workerCatalogRef.current = null;
+    return task;
+  }
+
+  function run(overrideExcluded?: string[]) {
+    if (!payload || !profile || !match) return;
+    const activeExcluded = overrideExcluded ?? excludedIds;
+    // 若上一次重计算仍在阻塞 Worker 线程，先终止旧线程以立刻响应新请求；空闲时直接复用
+    if (workerRunningRef.current) {
+      disposeWorker();
+    }
+    const task = ensureWorker();
+    const requestId = ++workerRequestIdRef.current;
+    workerRunningRef.current = true;
+    activeRunMetaRef.current = { requestId, key: contextKey, matchId };
+    setError('');
+    setStage('正在准备搭配');
+
+    // 静态计分目录（~3.04 MB）仅在首次或目录版本变化时发送一次并缓存在 Worker 内部
+    if (workerCatalogRef.current !== payload.catalog) {
+      task.postMessage({ type: 'initCatalog', catalog: payload.catalog });
+      workerCatalogRef.current = payload.catalog;
+    }
+
     task.postMessage({
-      catalog: payload.catalog,
-      owned: profile.items,
-      settings,
-      matchId,
-      matchIds: planScope === 'series' && seriesMatchIds.length > 1 ? seriesMatchIds : undefined,
-      excludedIds: activeExcluded,
-      choice,
-      goal,
+      type: 'calculate',
+      requestId,
+      payload: {
+        owned: profile.items,
+        settings,
+        matchId,
+        matchIds: planScope === 'series' && seriesMatchIds.length > 1 ? seriesMatchIds : undefined,
+        excludedIds: activeExcluded,
+        choice,
+        goal,
+      },
     });
   }
   function toggleExclude(id: string) {
@@ -927,7 +985,7 @@ export function WardrobeCalculator({ refreshToken, onOpenRead }: { refreshToken:
               });
             }} />
           </label>)}</div></div>}
-        <button onClick={stage ? () => { worker.current?.terminate(); worker.current = null; setStage(''); } : () => run()} disabled={!profile.items.length || !match}
+        <button onClick={stage ? () => { workerRequestIdRef.current += 1; disposeWorker(); setStage(''); } : () => run()} disabled={!profile.items.length || !match}
           className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-40">
           {stage ? <Square className="h-4 w-4" /> : stale ? <RefreshCw className="h-4 w-4" /> : <Calculator className="h-4 w-4" />}{stage ? '停止计算' : stale ? '重新计算' : planScope === 'series' && seriesMatchIds.length > 1 ? `计算当前及整期 ${seriesMatchIds.length} 场` : '开始计算'}</button>
         {stage && <p className="flex items-center gap-1.5 text-xs text-text-secondary"><Loader2 className="h-3.5 w-3.5 animate-spin" />{stage}</p>}

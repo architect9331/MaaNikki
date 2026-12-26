@@ -1,13 +1,19 @@
 import { useTranslation } from 'react-i18next';
 import { Keyboard, Play, StopCircle, AlertCircle, Globe } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/stores/appStore';
 import { SwitchButton, buildHotkeyCombo } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
 
 export function HotkeySection() {
   const { t } = useTranslation();
-  const { hotkeys, setHotkeys } = useAppStore();
-  const globalHotkeyError = useAppStore((state) => state.globalHotkeyError);
+  const { hotkeys, setHotkeys, globalHotkeyError } = useAppStore(
+    useShallow((state) => ({
+      hotkeys: state.hotkeys,
+      setHotkeys: state.setHotkeys,
+      globalHotkeyError: state.globalHotkeyError,
+    })),
+  );
 
   return (
     <section id="section-hotkeys" className="space-y-4 scroll-mt-4">

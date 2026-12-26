@@ -5,7 +5,9 @@
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": true
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_TallWindowScan": {
     "recognition": "DirectHit",
@@ -13,7 +15,9 @@
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": true
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_FocusLost": {
     "recognition": "DirectHit",
@@ -21,7 +25,9 @@
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "mode": "pause"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_NavigationSteering": {
     "recognition": "DirectHit",
@@ -29,7 +35,9 @@
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "mode": "wasd"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RouteOverlay": {
     "recognition": "DirectHit",
@@ -37,7 +45,9 @@
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "mode": "full"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_TaskHud": {
     "recognition": "DirectHit",
@@ -45,6 +55,8 @@
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "mode": "adaptive"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

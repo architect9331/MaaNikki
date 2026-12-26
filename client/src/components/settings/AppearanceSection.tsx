@@ -12,6 +12,7 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, rectSortingStrategy } from '@dnd-kit/sortable';
 
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/stores/appStore';
 import { getAccentInfoList, type AccentColor, type CustomAccent } from '@/themes';
 import { SortableAccentTile } from './SortableAccentTile';
@@ -42,7 +43,22 @@ export function AppearanceSection({
     setBackgroundImage,
     backgroundOpacity,
     setBackgroundOpacity,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      theme: state.theme,
+      setTheme: state.setTheme,
+      accentColor: state.accentColor,
+      setAccentColor: state.setAccentColor,
+      customAccents: state.customAccents,
+      reorderCustomAccents: state.reorderCustomAccents,
+      language: state.language,
+      setLanguage: state.setLanguage,
+      backgroundImage: state.backgroundImage,
+      setBackgroundImage: state.setBackgroundImage,
+      backgroundOpacity: state.backgroundOpacity,
+      setBackgroundOpacity: state.setBackgroundOpacity,
+    })),
+  );
 
   // 获取强调色列表（包含自定义强调色）
   const accentColors = useMemo(

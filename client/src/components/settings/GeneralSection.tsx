@@ -18,6 +18,7 @@ import {
   Settings2,
 } from 'lucide-react';
 
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/stores/appStore';
 import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { defaultAddTaskPanelHeight, defaultWindowSize } from '@/types/config';
@@ -58,7 +59,39 @@ export function GeneralSection() {
     setHelpImproveTaskStats,
     setCurrentPage,
     projectInterface,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      showOptionPreview: state.showOptionPreview,
+      setShowOptionPreview: state.setShowOptionPreview,
+      confirmBeforeDelete: state.confirmBeforeDelete,
+      setConfirmBeforeDelete: state.setConfirmBeforeDelete,
+      minimizeToTray: state.minimizeToTray,
+      setMinimizeToTray: state.setMinimizeToTray,
+      setRightPanelWidth: state.setRightPanelWidth,
+      setRightPanelCollapsed: state.setRightPanelCollapsed,
+      setAddTaskPanelHeight: state.setAddTaskPanelHeight,
+      instances: state.instances,
+      autoStartInstanceId: state.autoStartInstanceId,
+      setAutoStartInstanceId: state.setAutoStartInstanceId,
+      autoRunOnLaunch: state.autoRunOnLaunch,
+      setAutoRunOnLaunch: state.setAutoRunOnLaunch,
+      autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
+      autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
+      setAutoClearLogsOnLaunch: state.setAutoClearLogsOnLaunch,
+      helpImproveSoftware: state.helpImproveSoftware,
+      helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
+      helpImproveBlessingStats: state.helpImproveBlessingStats,
+      helpImproveTaskStats: state.helpImproveTaskStats,
+      runResultWebhook: state.runResultWebhook,
+      setRunResultWebhook: state.setRunResultWebhook,
+      setHelpImproveSoftware: state.setHelpImproveSoftware,
+      setHelpImproveRouteTelemetry: state.setHelpImproveRouteTelemetry,
+      setHelpImproveBlessingStats: state.setHelpImproveBlessingStats,
+      setHelpImproveTaskStats: state.setHelpImproveTaskStats,
+      setCurrentPage: state.setCurrentPage,
+      projectInterface: state.projectInterface,
+    })),
+  );
 
   // 调试 / 开发版本禁用遥测开关（不可开启）
   const telemetryBlocked = isTelemetryBlockedByBuild(projectInterface);

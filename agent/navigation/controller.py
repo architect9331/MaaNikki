@@ -6,7 +6,9 @@ from ctypes import wintypes
 import os
 import re
 import sys
+import threading
 import time as wall_time
+import weakref
 from task_control import task_time as time
 
 from .models import GameWindowClosed, NavigationError
@@ -325,7 +327,7 @@ class ForegroundInput:
             self._last_hung_probe = None
             return False
         now = wall_time.monotonic()
-        if now < self._hung_probe_ok_until:
+        if now < getattr(self, "_hung_probe_ok_until", 0.0):
             return False
         probe = probe_window_responsiveness(
             self.user32,
@@ -1329,6 +1331,39 @@ class BackgroundInput(ForegroundInput):
         return True
 
 
+_RELATIVE_CAMERA_LOCK = threading.Lock()
+_RELATIVE_CAMERA_CACHE: dict[int, tuple[object, object, object]] = {}
+_RELATIVE_CAMERA_CACHE_MAX = 16
+
+
+def _get_relative_camera_adapter(controller):
+    """Cache ForegroundInput per controller so relative_camera avoids repeated IPC/WinDLL init."""
+    cls = ForegroundInput
+    key = id(controller)
+    with _RELATIVE_CAMERA_LOCK:
+        entry = _RELATIVE_CAMERA_CACHE.get(key)
+        if entry is not None:
+            ref, cached_cls, adapter = entry
+            alive_ctrl = ref() if isinstance(ref, weakref.ref) else ref
+            if alive_ctrl is controller and cached_cls is cls:
+                try:
+                    if adapter.window_alive():
+                        return adapter
+                except Exception:
+                    pass
+            _RELATIVE_CAMERA_CACHE.pop(key, None)
+    adapter = cls(controller, lambda: False)
+    try:
+        ctrl_ref = weakref.ref(controller)
+    except TypeError:
+        ctrl_ref = controller
+    with _RELATIVE_CAMERA_LOCK:
+        if len(_RELATIVE_CAMERA_CACHE) >= _RELATIVE_CAMERA_CACHE_MAX:
+            _RELATIVE_CAMERA_CACHE.clear()
+        _RELATIVE_CAMERA_CACHE[key] = (ctrl_ref, cls, adapter)
+    return adapter
+
+
 def relative_camera(controller, dx: int, dy: int) -> bool:
     """Prefer native Maa relative motion; bounded fallback for older Seize builds.
 
@@ -1338,7 +1373,7 @@ def relative_camera(controller, dx: int, dy: int) -> bool:
     if (type(dx) is not int or type(dy) is not int
             or abs(dx) > MAX_CAMERA_PIXELS or abs(dy) > 300):
         return False
-    adapter = ForegroundInput(controller, lambda: False)
+    adapter = _get_relative_camera_adapter(controller)
     from task_control import active_session
     if active_session() is not None:
         adapter.check()

@@ -16,6 +16,7 @@ from daily.settings import ROOT
 from data_paths import data_path
 from tall_window import clamp_capture_park_point, tall_window
 from task_control import TaskStopped
+from .model import load_cached_json
 from .scanner import PEAR_PAL_NEXT_PAGE, PEAR_PAL_PREV_PAGE
 
 # ---------------------------------------------------------------------------
@@ -120,7 +121,7 @@ def _load_makeup_index() -> dict[str, list[str]]:
     score. Recognizing them prevents already-crafted makeup sketches from polluting unmatched counts.
     """
     try:
-        labels = json.loads(data_path("resource/model/wardrobe/labels.json").read_text(encoding="utf-8"))
+        labels = load_cached_json(data_path("resource/model/wardrobe/labels.json"), default={})
     except (OSError, ValueError):
         return {}
     by_makeup: dict[str, list[str]] = {}
@@ -139,7 +140,7 @@ def _load_makeup_index() -> dict[str, list[str]]:
 
 def _load_crafting_index() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str]]:
     """Build normalized name lookup tables and suit_key -> suit_id map from crafting_catalog.json."""
-    catalog = json.loads(data_path("resource/data/crafting_catalog.json").read_text(encoding="utf-8"))
+    catalog = load_cached_json(data_path("resource/data/crafting_catalog.json"), default={})
     by_suit: dict[str, list[str]] = {}
     by_piece: dict[str, list[str]] = {}
     suit_id_by_key: dict[str, str] = {}
@@ -163,7 +164,7 @@ def _load_suit_evo_ownership(
 ) -> tuple[set[str], set[str], set[str]]:
     """Return (evolvable_suit_keys, base_owned_suit_keys, final_evo_owned_suit_keys) from wardrobe."""
     try:
-        scoring = json.loads(data_path("resource/data/wardrobe_scoring.json").read_text(encoding="utf-8"))
+        scoring = load_cached_json(data_path("resource/data/wardrobe_scoring.json"), default={})
     except (OSError, ValueError):
         return set(), set(), set()
 
@@ -398,6 +399,7 @@ class SketchScanner:
         self.extra_craftable: dict[tuple[str, str], dict[str, str]] = {}
         self.scanned_labels: set[str] = set()
         self.unmatched_labels: set[str] = set()
+        self._last_scan_tail_short: bool = False
         self.summary: dict[str, Any] = {
             "complete": False,
             "tall_mode": False,
@@ -481,7 +483,7 @@ class SketchScanner:
             if self.rt.stopped:
                 return None
             prev = self._grid_compare_slice(frame, x, top, w).copy()
-            nxt = self._scroll_grid(up_dy, wait_s=0.25)
+            nxt = self._scroll_grid(up_dy, wait_s=0.18)
             if nxt is None:
                 return None
             curr = self._grid_compare_slice(nxt, x, top, w)
@@ -681,6 +683,29 @@ class SketchScanner:
             reached_end = True
         return merged, reached_end
 
+    def _update_tail_hint(
+        self,
+        frame: np.ndarray,
+        card_positions: list[tuple[int, int]],
+        *,
+        cols: int,
+        empty_tail_margin: int,
+    ) -> bool:
+        """Detect list-end directly from visible card positions to avoid 3.34s stalled retries.
+
+        Returns True when the lowest row already leaves at least one full empty card row
+        before the viewport bottom (so no further downward scroll is needed).
+        """
+        self._last_scan_tail_short = False
+        if not card_positions:
+            return False
+        max_ny = max(ny for _, ny in card_positions)
+        bottom_cols = sorted({col for col, ny in card_positions if abs(ny - max_ny) <= 45})
+        if 0 < len(bottom_cols) < cols and bottom_cols == list(range(len(bottom_cols))):
+            self._last_scan_tail_short = True
+        usable_bottom = max(0, frame.shape[0] - 30)
+        return (usable_bottom - max_ny) >= empty_tail_margin
+
     def _scan_suit_frame(self, frame: np.ndarray) -> bool:
         """Scan all visible rows in a 720p or tall-mode suit frame; returns True if list ended mid-frame."""
         rows, reached_end = self._ocr_strips_merged(frame, SUIT_GRID_X, SUIT_GRID_TOP, SUIT_GRID_W)
@@ -696,6 +721,7 @@ class SketchScanner:
                 continue
             name_candidates.append((raw, xywh))
 
+        card_positions: list[tuple[int, int]] = []
         for raw, box in name_candidates:
             nx, ny, nw, nh = box
             # Card must have enough headroom above its title for the top-left badge to be visible.
@@ -706,6 +732,7 @@ class SketchScanner:
             col_cx = SUIT_COL_CX0 + col * SUIT_COL_PITCH
             if abs(cx - col_cx) > 85:
                 continue
+            card_positions.append((col, ny))
             matched_key, ids = _lookup_name(_norm(raw), self.by_suit)
             if not matched_key or not ids:
                 if len(raw) >= 2:
@@ -747,11 +774,14 @@ class SketchScanner:
                 self.game_craftable_ids.update(ids)
             elif badge == "partial":
                 self.game_partial_suit_ids.update(ids)
+        if self._update_tail_hint(frame, card_positions, cols=5, empty_tail_margin=295):
+            reached_end = True
         return reached_end
 
     def _scan_item_frame(self, frame: np.ndarray, tab_label: str) -> bool:
         """Scan all visible rows in a 720p or tall-mode item frame; returns True if list ended mid-frame."""
         rows, reached_end = self._ocr_strips_merged(frame, ITEM_GRID_X, ITEM_GRID_TOP, ITEM_GRID_W)
+        card_positions: list[tuple[int, int]] = []
         for raw, xywh in rows:
             if len(raw) < 2 or _RE_IGNORE.match(raw) or not _has_cjk(raw):
                 continue
@@ -763,6 +793,7 @@ class SketchScanner:
             col_cx = ITEM_COL_CX0 + col * ITEM_COL_PITCH
             if abs(cx - col_cx) > 75:
                 continue
+            card_positions.append((col, ny))
 
             bx0 = int(round(ITEM_BADGE_X0 + col * ITEM_COL_PITCH))
             by0 = int(ny + ITEM_BADGE_DY)
@@ -790,6 +821,8 @@ class SketchScanner:
                         self.scanned_labels.add(f"makeup:{matched_makeup}")
                     else:
                         self.unmatched_labels.add(raw)
+        if self._update_tail_hint(frame, card_positions, cols=6, empty_tail_margin=245):
+            reached_end = True
         return reached_end
 
     def _scroll_and_scan_grid(self, tab_kind: str, label: str, is_tall: bool) -> None:
@@ -826,10 +859,16 @@ class SketchScanner:
             if self._grid_moved(prev, nxt, gx, gtop, gw):
                 frame = nxt
                 continue
-            # The grid did not move. Suit tabs normally end this way, but a scroll can
-            # also be dropped mid-list (12-06 / 12-20: 珍奇单品 stopped at 697 / 726 of ~950). A list that
-            # really ended stays put however often we retry; a dropped scroll moves again.
-            retried = self._retry_stalled_scroll(prev, scroll_dy, gx, gtop, gw)
+            # Fast end-of-list check: if the bottom row is already cleanly short (partial row)
+            # and a downward scroll produced zero pixel movement, the list has ended.
+            if self._last_scan_tail_short:
+                break
+            # The grid did not move on a full bottom row. Try an alternate scroll point once
+            # (or twice on the long 珍奇单品 tab) to recover from dropped mid-list wheel input
+            # without wasting 3.34s stalling on every normal tab bottom.
+            retried = self._retry_stalled_scroll(
+                prev, scroll_dy, gx, gtop, gw, allow_second_point=(label == "珍奇单品")
+            )
             if retried is None:
                 break
             if not recovered:
@@ -844,12 +883,23 @@ class SketchScanner:
         return float(np.mean(np.abs(curr.astype(np.float32) - prev.astype(np.float32)))) >= 1.5
 
     def _retry_stalled_scroll(
-        self, prev: np.ndarray, dy: int, x: int, top: int, w: int
+        self,
+        prev: np.ndarray,
+        dy: int,
+        x: int,
+        top: int,
+        w: int,
+        *,
+        allow_second_point: bool = False,
     ) -> np.ndarray | None:
-        # 12-20: right after a game start the 珍奇单品 grid stopped taking wheel input at
-        # SCROLL_POINT on the same row every time (waiting up to 12 s did not help), while
-        # the same scroll from another point in the grid went through at once.
-        for wait_s, point in ((0.8, None), (1.0, STALL_RETRY_POINTS[0]), (1.0, STALL_RETRY_POINTS[1])):
+        # 12-20: when 珍奇单品 dropped wheel input at SCROLL_POINT, waiting longer at the
+        # same point did not help, while scrolling at an alternate grid point moved at once.
+        attempts = (
+            ((0.35, STALL_RETRY_POINTS[0]), (0.4, STALL_RETRY_POINTS[1]))
+            if allow_second_point
+            else ((0.35, STALL_RETRY_POINTS[0]),)
+        )
+        for wait_s, point in attempts:
             if self.rt.stopped:
                 return None
             nxt = self._scroll_grid(dy, wait_s=wait_s, point=point)

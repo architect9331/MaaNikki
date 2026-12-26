@@ -13,11 +13,88 @@ const resCallbackCache = new Map<number, CallbackResult>();
 // 任务执行结果缓存
 const taskCallbackCache = new Map<number, CallbackResult>();
 
+// 等待中的控制器连接结果订阅者
+const ctrlResultWaiters = new Map<number, Set<(result: CallbackResult) => void>>();
+// 等待中的资源加载结果订阅者
+const resResultWaiters = new Map<number, Set<(result: CallbackResult) => void>>();
 // 等待中的任务结果订阅者
 const taskResultWaiters = new Map<number, Set<(result: CallbackResult) => void>>();
 
 // 缓存清理超时时间（30秒）
 const CACHE_CLEANUP_TIMEOUT = 30000;
+
+function recordAndNotifyResult(
+  cache: Map<number, CallbackResult>,
+  waiterMap: Map<number, Set<(result: CallbackResult) => void>>,
+  id: number,
+  result: CallbackResult,
+) {
+  const waiters = waiterMap.get(id);
+  if (waiters && waiters.size > 0) {
+    waiterMap.delete(id);
+    cache.delete(id);
+    waiters.forEach((resolve) => resolve(result));
+    return;
+  }
+
+  cache.set(id, result);
+  setTimeout(() => cache.delete(id), CACHE_CLEANUP_TIMEOUT);
+}
+
+function waitForCachedCallbackResult(
+  cache: Map<number, CallbackResult>,
+  waiterMap: Map<number, Set<(result: CallbackResult) => void>>,
+  id: number,
+  timeoutMs: number,
+): Promise<CallbackResult> {
+  void startGlobalCallbackListener().catch(() => {});
+
+  // 先检查缓存
+  const cached = cache.get(id);
+  if (cached) {
+    cache.delete(id);
+    return Promise.resolve(cached);
+  }
+
+  // 缓存中没有，挂入事件等待队列（零轮询）
+  return new Promise((resolve) => {
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      const waiters = waiterMap.get(id);
+      if (waiters) {
+        waiters.delete(handleResult);
+        if (waiters.size === 0) {
+          waiterMap.delete(id);
+        }
+      }
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+
+    const handleResult = (result: CallbackResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      cache.delete(id);
+      resolve(result);
+    };
+
+    const waiters = waiterMap.get(id) || new Set<(result: CallbackResult) => void>();
+    waiters.add(handleResult);
+    waiterMap.set(id, waiters);
+
+    timeoutId = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve('failed'); // 超时视为失败
+    }, timeoutMs);
+  });
+}
 
 // 全局监听器是否已启动
 let globalListenerStarted = false;
@@ -40,25 +117,21 @@ export function startGlobalCallbackListener(): Promise<void> {
 
   globalListenerPromise = maaService
     .onCallback((message, details) => {
-      // 缓存控制器连接结果
+      // 缓存控制器连接结果并唤醒等待者
       if (details.ctrl_id !== undefined) {
         if (message === 'Controller.Action.Succeeded') {
-          ctrlCallbackCache.set(details.ctrl_id, 'succeeded');
-          setTimeout(() => ctrlCallbackCache.delete(details.ctrl_id!), CACHE_CLEANUP_TIMEOUT);
+          recordAndNotifyResult(ctrlCallbackCache, ctrlResultWaiters, details.ctrl_id, 'succeeded');
         } else if (message === 'Controller.Action.Failed') {
-          ctrlCallbackCache.set(details.ctrl_id, 'failed');
-          setTimeout(() => ctrlCallbackCache.delete(details.ctrl_id!), CACHE_CLEANUP_TIMEOUT);
+          recordAndNotifyResult(ctrlCallbackCache, ctrlResultWaiters, details.ctrl_id, 'failed');
         }
       }
 
-      // 缓存资源加载结果
+      // 缓存资源加载结果并唤醒等待者
       if (details.res_id !== undefined) {
         if (message === 'Resource.Loading.Succeeded') {
-          resCallbackCache.set(details.res_id, 'succeeded');
-          setTimeout(() => resCallbackCache.delete(details.res_id!), CACHE_CLEANUP_TIMEOUT);
+          recordAndNotifyResult(resCallbackCache, resResultWaiters, details.res_id, 'succeeded');
         } else if (message === 'Resource.Loading.Failed') {
-          resCallbackCache.set(details.res_id, 'failed');
-          setTimeout(() => resCallbackCache.delete(details.res_id!), CACHE_CLEANUP_TIMEOUT);
+          recordAndNotifyResult(resCallbackCache, resResultWaiters, details.res_id, 'failed');
         }
       }
 
@@ -99,71 +172,23 @@ export function startGlobalCallbackListener(): Promise<void> {
 }
 
 /**
- * 等待控制器连接结果（先查缓存，没有则等待回调）
+ * 等待控制器连接结果（先查缓存，没有则挂入事件等待队列）
  */
-export async function waitForCtrlResult(
+export function waitForCtrlResult(
   ctrlId: number,
   timeoutMs: number = 30000,
 ): Promise<CallbackResult> {
-  void startGlobalCallbackListener().catch(() => {});
-
-  // 先检查缓存
-  const cached = ctrlCallbackCache.get(ctrlId);
-  if (cached) {
-    ctrlCallbackCache.delete(ctrlId);
-    return cached;
-  }
-
-  // 缓存中没有，等待回调
-  return new Promise((resolve) => {
-    const startTime = Date.now();
-
-    const checkInterval = setInterval(() => {
-      const result = ctrlCallbackCache.get(ctrlId);
-      if (result) {
-        clearInterval(checkInterval);
-        ctrlCallbackCache.delete(ctrlId);
-        resolve(result);
-      } else if (Date.now() - startTime > timeoutMs) {
-        clearInterval(checkInterval);
-        resolve('failed'); // 超时视为失败
-      }
-    }, 50);
-  });
+  return waitForCachedCallbackResult(ctrlCallbackCache, ctrlResultWaiters, ctrlId, timeoutMs);
 }
 
 /**
- * 等待资源加载结果（先查缓存，没有则等待回调）
+ * 等待资源加载结果（先查缓存，没有则挂入事件等待队列）
  */
-export async function waitForResResult(
+export function waitForResResult(
   resId: number,
   timeoutMs: number = 30000,
 ): Promise<CallbackResult> {
-  void startGlobalCallbackListener().catch(() => {});
-
-  // 先检查缓存
-  const cached = resCallbackCache.get(resId);
-  if (cached) {
-    resCallbackCache.delete(resId);
-    return cached;
-  }
-
-  // 缓存中没有，等待回调
-  return new Promise((resolve) => {
-    const startTime = Date.now();
-
-    const checkInterval = setInterval(() => {
-      const result = resCallbackCache.get(resId);
-      if (result) {
-        clearInterval(checkInterval);
-        resCallbackCache.delete(resId);
-        resolve(result);
-      } else if (Date.now() - startTime > timeoutMs) {
-        clearInterval(checkInterval);
-        resolve('failed');
-      }
-    }, 50);
-  });
+  return waitForCachedCallbackResult(resCallbackCache, resResultWaiters, resId, timeoutMs);
 }
 
 export class TaskResultWaitAbortedError extends Error {

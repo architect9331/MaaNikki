@@ -3,18 +3,29 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.gameplay",
-    "custom_action_param": {"kind": "paint_coins"},
+    "custom_action_param": {
+      "kind": "paint_coins"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_PaintCoins_Target": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"value": 4}
+    "custom_action_param": {
+      "value": 4
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_PaintCoins_Limit": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"value": 0}
+    "custom_action_param": {
+      "value": 0
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

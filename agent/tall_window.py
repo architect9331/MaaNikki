@@ -104,53 +104,64 @@ class WindowSnapshot:
     client_size: tuple[int, int] | None
 
 
+_USER32 = None
+_USER32_LOCK = Lock()
+
+
 def _user32():
-    u32 = ctypes.WinDLL("user32", use_last_error=True)
-    u32.IsWindow.argtypes = [wintypes.HWND]
-    u32.IsWindow.restype = wintypes.BOOL
-    u32.IsIconic.argtypes = [wintypes.HWND]
-    u32.IsIconic.restype = wintypes.BOOL
-    u32.IsZoomed.argtypes = [wintypes.HWND]
-    u32.IsZoomed.restype = wintypes.BOOL
-    u32.GetForegroundWindow.argtypes = []
-    u32.GetForegroundWindow.restype = wintypes.HWND
-    u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-    u32.ShowWindow.restype = wintypes.BOOL
-    u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-    u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-    u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-    u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-    u32.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
-    u32.GetWindowPlacement.restype = wintypes.BOOL
-    u32.SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
-    u32.SetWindowPlacement.restype = wintypes.BOOL
-    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-    u32.GetWindowRect.restype = wintypes.BOOL
-    u32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-    u32.GetClientRect.restype = wintypes.BOOL
-    u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(POINT)]
-    u32.ClientToScreen.restype = wintypes.BOOL
-    u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
-    u32.MonitorFromWindow.restype = wintypes.HMONITOR
-    u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
-    u32.GetMonitorInfoW.restype = wintypes.BOOL
-    u32.SetWindowPos.argtypes = [
-        wintypes.HWND, wintypes.HWND,
-        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-        wintypes.UINT,
-    ]
-    u32.SetWindowPos.restype = wintypes.BOOL
-    try:
-        u32.SetThreadDpiAwarenessContext.argtypes = [wintypes.HANDLE]
-        u32.SetThreadDpiAwarenessContext.restype = wintypes.HANDLE
-    except Exception:
-        pass
-    try:
-        u32.GetDpiForWindow.argtypes = [wintypes.HWND]
-        u32.GetDpiForWindow.restype = wintypes.UINT
-    except Exception:
-        pass
-    return u32
+    global _USER32
+    if _USER32 is not None:
+        return _USER32
+    with _USER32_LOCK:
+        if _USER32 is not None:
+            return _USER32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindow.argtypes = [wintypes.HWND]
+        u32.IsWindow.restype = wintypes.BOOL
+        u32.IsIconic.argtypes = [wintypes.HWND]
+        u32.IsIconic.restype = wintypes.BOOL
+        u32.IsZoomed.argtypes = [wintypes.HWND]
+        u32.IsZoomed.restype = wintypes.BOOL
+        u32.GetForegroundWindow.argtypes = []
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.ShowWindow.restype = wintypes.BOOL
+        u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u32.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+        u32.GetWindowPlacement.restype = wintypes.BOOL
+        u32.SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+        u32.SetWindowPlacement.restype = wintypes.BOOL
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        u32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetClientRect.restype = wintypes.BOOL
+        u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(POINT)]
+        u32.ClientToScreen.restype = wintypes.BOOL
+        u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        u32.MonitorFromWindow.restype = wintypes.HMONITOR
+        u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+        u32.GetMonitorInfoW.restype = wintypes.BOOL
+        u32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.UINT,
+        ]
+        u32.SetWindowPos.restype = wintypes.BOOL
+        try:
+            u32.SetThreadDpiAwarenessContext.argtypes = [wintypes.HANDLE]
+            u32.SetThreadDpiAwarenessContext.restype = wintypes.HANDLE
+        except Exception:
+            pass
+        try:
+            u32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            u32.GetDpiForWindow.restype = wintypes.UINT
+        except Exception:
+            pass
+        _USER32 = u32
+        return u32
 
 
 @contextmanager

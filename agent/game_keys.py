@@ -140,14 +140,17 @@ class GameKeys:
         return value
 
     def get(self, name):
-        value = self._resolve(name)
         key = "interact" if (name == "skip" and "skip" not in self.values) else name
-        if key not in self.cache:
-            try:
-                self.cache[key] = parse_key(value)
-            except ValueError as error:
-                raise ValueError(f"游戏键位“{DEFAULTS[key][1]}”：{error}") from error
-        return self.cache[key]
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
+        value = self._resolve(name)
+        try:
+            binding = parse_key(value)
+        except ValueError as error:
+            raise ValueError(f"游戏键位“{DEFAULTS[key][1]}”：{error}") from error
+        self.cache[key] = binding
+        return binding
 
     def label(self, name):
         """Return the configured display key name for `name`, falling back cleanly on invalid input."""

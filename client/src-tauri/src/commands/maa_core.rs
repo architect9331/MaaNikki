@@ -1897,12 +1897,15 @@ pub fn maa_is_running(state: State<Arc<MaaState>>, instance_id: String) -> Resul
 
 /// 发起点击请求（内部实现）
 pub fn post_click_impl(state: &MaaState, instance_id: &str, x: i32, y: i32) -> Result<i64, String> {
-    let instances = state.instances.lock().map_err(|e| e.to_string())?;
-    let instance = instances.get(instance_id).ok_or("Instance not found")?;
-    let controller = instance
-        .controller
-        .as_ref()
-        .ok_or("Controller not connected")?;
+    let controller = {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get(instance_id).ok_or("Instance not found")?;
+        instance
+            .controller
+            .as_ref()
+            .ok_or("Controller not connected")?
+            .clone()
+    };
     controller.post_click(x, y).map_err(|e| e.to_string())
 }
 
@@ -1923,12 +1926,15 @@ pub fn maa_post_click(
 
 /// 发起截图请求（内部实现）
 pub fn post_screencap_impl(state: &MaaState, instance_id: &str) -> Result<i64, String> {
-    let instances = state.instances.lock().map_err(|e| e.to_string())?;
-    let instance = instances.get(instance_id).ok_or("Instance not found")?;
-    let controller = instance
-        .controller
-        .as_ref()
-        .ok_or("Controller not connected")?;
+    let controller = {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get(instance_id).ok_or("Instance not found")?;
+        instance
+            .controller
+            .as_ref()
+            .ok_or("Controller not connected")?
+            .clone()
+    };
     controller.post_screencap().map_err(|e| e.to_string())
 }
 
@@ -1938,36 +1944,55 @@ pub fn maa_post_screencap(state: State<Arc<MaaState>>, instance_id: String) -> R
     post_screencap_impl(&state, &instance_id)
 }
 
-/// 获取缓存的截图（内部实现，返回 base64 编码的 PNG 图像）
-pub fn get_cached_image_impl(state: &MaaState, instance_id: &str) -> Result<String, String> {
-    let instances = state.instances.lock().map_err(|e| e.to_string())?;
-    let instance = instances.get(instance_id).ok_or("Instance not found")?;
-    let controller = instance
-        .controller
-        .as_ref()
-        .ok_or("Controller not connected")?;
+/// 获取缓存的截图原始 PNG 字节（内部实现，锁外执行 FFI 取图，免 Base64 编码）
+pub fn get_cached_image_bytes_impl(
+    state: &MaaState,
+    instance_id: &str,
+) -> Result<Vec<u8>, String> {
+    let controller = {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get(instance_id).ok_or("Instance not found")?;
+        instance
+            .controller
+            .as_ref()
+            .ok_or("Controller not connected")?
+            .clone()
+    };
 
     let buffer = controller.cached_image().map_err(|e| e.to_string())?;
     let data = buffer
         .to_vec()
-        .ok_or("Failed to convert image buffer".to_string())?;
+        .ok_or_else(|| "Failed to convert image buffer".to_string())?;
 
     if data.is_empty() {
         return Err("No image data available".to_string());
     }
 
+    Ok(data)
+}
+
+/// 获取缓存的截图（内部实现，返回 base64 编码的 PNG 图像）
+pub fn get_cached_image_impl(state: &MaaState, instance_id: &str) -> Result<String, String> {
+    let data = get_cached_image_bytes_impl(state, instance_id)?;
+
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let base64_str = STANDARD.encode(&data);
-    Ok(format!("data:image/png;base64,{}", base64_str))
+    const PREFIX: &str = "data:image/png;base64,";
+    let mut out = String::with_capacity(PREFIX.len() + ((data.len() + 2) / 3) * 4);
+    out.push_str(PREFIX);
+    STANDARD.encode_string(&data, &mut out);
+    Ok(out)
 }
 
 /// 获取缓存的截图（返回 base64 编码的 PNG 图像）
 #[tauri::command]
-pub fn maa_get_cached_image(
-    state: State<Arc<MaaState>>,
+pub async fn maa_get_cached_image(
+    state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<String, String> {
-    get_cached_image_impl(&state, &instance_id)
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || get_cached_image_impl(&state, &instance_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 订阅实例的实时截图（后端统一驱动截图循环）

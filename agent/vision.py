@@ -3,12 +3,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import os
 from pathlib import Path
+import time
 
 import cv2
 import numpy as np
 
 from performance import count, measure
+
+_BUNDLED_IMAGE_PREFIX = (
+    os.path.normcase(str((Path(__file__).resolve().parents[1] / "resource" / "image").resolve()))
+    + os.sep
+)
+_BUNDLED_STAT_TTL = 5.0
+_STAT_CACHE: dict[str, tuple[float, tuple[int, int]]] = {}
+_STAT_CACHE_MAX = 512
 
 
 @dataclass(frozen=True)
@@ -71,15 +81,36 @@ def _prepare(path, revision, scale, gray, color, grayscale):
         return Template(image, mask)
 
 
-def prepared_template(path, *, scale=1, gray=None, color=None, grayscale=False):
-    path = Path(path)
+def _stat_revision(path_str: str, stat_ttl: float) -> tuple[int, int]:
+    if stat_ttl > 0.0:
+        now = time.monotonic()
+        cached = _STAT_CACHE.get(path_str)
+        if cached is not None and 0.0 <= now - cached[0] < stat_ttl:
+            return cached[1]
+        st = os.stat(path_str)
+        revision = (st.st_mtime_ns, st.st_size)
+        if len(_STAT_CACHE) >= _STAT_CACHE_MAX:
+            _STAT_CACHE.clear()
+        _STAT_CACHE[path_str] = (now, revision)
+        return revision
+    st = os.stat(path_str)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def prepared_template(path, *, scale=1, gray=None, color=None, grayscale=False, stat_ttl=None):
+    path_str = os.fspath(path)
     count("template.requests")
-    stat = path.stat()
-    return _prepare(str(path), (stat.st_mtime_ns, stat.st_size), scale,
+    if stat_ttl is None:
+        ttl = _BUNDLED_STAT_TTL if os.path.normcase(path_str).startswith(_BUNDLED_IMAGE_PREFIX) else 0.0
+    else:
+        ttl = float(stat_ttl)
+    revision = _stat_revision(path_str, ttl)
+    return _prepare(path_str, revision, scale,
                     tuple(gray) if gray else None,
                     tuple(tuple(bound) for bound in color) if color else None, grayscale)
 
 
 def clear_template_cache():
+    _STAT_CACHE.clear()
     _prepare.cache_clear()
     _decode.cache_clear()

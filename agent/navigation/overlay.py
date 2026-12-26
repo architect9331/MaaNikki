@@ -708,6 +708,18 @@ class MinimapHudSurface:
         self.select = bind(self.gdi, "SelectObject", w.HANDLE, w.HDC, w.HANDLE)
         self.delete = bind(self.gdi, "DeleteObject", w.BOOL, w.HANDLE)
         self.delete_dc = bind(self.gdi, "DeleteDC", w.BOOL, w.HDC)
+        self._create_font = bind(
+            self.gdi, "CreateFontW", w.HFONT, *([ctypes.c_int] * 5), *([w.DWORD] * 8), w.LPCWSTR)
+        self._text_out = bind(
+            self.gdi, "TextOutW", w.BOOL, w.HDC, ctypes.c_int, ctypes.c_int, w.LPCWSTR, ctypes.c_int)
+        self._set_bk_mode = bind(self.gdi, "SetBkMode", ctypes.c_int, w.HDC, ctypes.c_int)
+        self._set_text_color = bind(self.gdi, "SetTextColor", w.DWORD, w.HDC, w.DWORD)
+        self._gdi_flush = bind(self.gdi, "GdiFlush", w.BOOL)
+        self._font_cache: dict[tuple[int, int], int] = {}
+        self._circle_clip_key: tuple[float, float, float] | None = None
+        self._circle_clip: np.ndarray | None = None
+        self._mm_bgr = np.zeros((self.mm_h, self.mm_w, 3), dtype=np.uint8)
+        self._mm_alpha = np.zeros((self.mm_h, self.mm_w), dtype=np.uint8)
         try:
             self.dc = checked(bind(self.gdi, "CreateCompatibleDC", w.HDC, w.HDC)(None),
                               "创建小地图路线遮罩绘图缓冲")
@@ -731,8 +743,36 @@ class MinimapHudSurface:
                            ctypes.POINTER(w.POINT), ctypes.POINTER(w.SIZE), w.HDC,
                            ctypes.POINTER(w.POINT), w.DWORD, ctypes.POINTER(Blend), w.DWORD)
 
+    def _get_font(self, height_px: int, weight: int):
+        key = (int(height_px), int(weight))
+        h_font = self._font_cache.get(key)
+        if h_font:
+            return h_font
+        h_font = checked(
+            self._create_font(-key[0], 0, 0, 0, key[1], 0, 0, 0, 1, 0, 0, 5, 0, FONT_FAMILY),
+            "创建导航遮罩字体",
+        )
+        self._font_cache[key] = h_font
+        return h_font
+
+    def _get_circle_clip(self, cx_ref: float, cy_ref: float, r_ref: float) -> np.ndarray:
+        key = (round(float(cx_ref), 3), round(float(cy_ref), 3), round(float(r_ref), 3))
+        if self._circle_clip is not None and self._circle_clip_key == key:
+            return self._circle_clip
+        yy, xx = np.ogrid[:self.mm_h, :self.mm_w]
+        dist_circle = np.hypot(xx / self.sx - cx_ref, yy / self.sy - cy_ref)
+        self._circle_clip = np.clip(r_ref + 0.5 - dist_circle, 0.0, 1.0).astype(np.float32)
+        self._circle_clip_key = key
+        return self._circle_clip
+
     def close(self):
         self.pixels = None
+        for h_font in self._font_cache.values():
+            if h_font:
+                self.delete(h_font)
+        self._font_cache.clear()
+        self._circle_clip = None
+        self._circle_clip_key = None
         if self.old_bitmap:
             self.select(self.dc, self.old_bitmap)
             self.old_bitmap = None
@@ -752,14 +792,12 @@ class MinimapHudSurface:
         _, _, base_s = hud_scale(self.width, self.height)
         s = base_s * font_scale
         f_h = max(10, round(font_px * s))
-        font_fn = bind(self.gdi, "CreateFontW", w.HFONT, *([ctypes.c_int] * 5), *([w.DWORD] * 8), w.LPCWSTR)
-        h_font = checked(font_fn(-f_h, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, FONT_FAMILY), "测量导航标签字体")
+        h_font = self._get_font(f_h, 700)
         old = checked(self.select(self.dc, h_font), "选择测量字体")
         try:
             tw, th = _gdi_text_extent(self.dc, self.gdi, text)
         finally:
             self.select(self.dc, old)
-            self.delete(h_font)
         pad_x = max(8, round(9 * s))
         pad_y = max(4, round(5 * s))
         return tw + pad_x * 2, max(round(20 * s), th + pad_y * 2)
@@ -792,43 +830,35 @@ class MinimapHudSurface:
             border_bgr=border_bgr, border_px=max(1.0, 1.3 * s),
         )
         dc, gdi = self.dc, self.gdi
-        text_out = bind(gdi, "TextOutW", w.BOOL, w.HDC, ctypes.c_int, ctypes.c_int, w.LPCWSTR, ctypes.c_int)
-        font_fn = bind(gdi, "CreateFontW", w.HFONT, *([ctypes.c_int] * 5), *([w.DWORD] * 8), w.LPCWSTR)
-        f_bold = f_sub = old_font = None
+        old_font = None
         try:
             sub_px = pixels[y0:y1, x0:x1]
             alpha_before = sub_px[..., 3].copy()
             rgb_slice = self.pixels[y0:y1, x0:x1]
             rgb_before = (rgb_slice & 0x00FFFFFF).copy()
-            f_bold = checked(font_fn(-max(10, round(12 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, FONT_FAMILY), "创建遮罩标题字体")
-            if sub_line:
-                f_sub = checked(font_fn(-max(9, round(11 * s)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, FONT_FAMILY), "创建遮罩正文字体")
-            bind(gdi, "SetBkMode", ctypes.c_int, w.HDC, ctypes.c_int)(dc, 1)
-            set_color = bind(gdi, "SetTextColor", w.DWORD, w.HDC, w.DWORD)
+            f_bold = self._get_font(max(10, round(12 * s)), 700)
+            f_sub = self._get_font(max(9, round(11 * s)), 400) if sub_line else None
+            self._set_bk_mode(dc, 1)
             tx = x0 + max(7, round(9 * s))
             if title_line:
                 old_font = checked(self.select(dc, f_bold), "选择遮罩字体")
                 _, th = _gdi_text_extent(dc, gdi, title_line)
-                set_color(dc, title_color)
+                self._set_text_color(dc, title_color)
                 ty_title = y0 + max(1, (y1 - y0 - th) // 2) if not sub_line else y0 + round(4 * s)
-                checked(text_out(dc, tx, ty_title, title_line, len(title_line)), "绘制遮罩标题")
+                checked(self._text_out(dc, tx, ty_title, title_line, len(title_line)), "绘制遮罩标题")
             if sub_line and f_sub:
                 handle = self.select(dc, f_sub)
                 if old_font is None:
                     old_font = checked(handle, "选择遮罩副字体")
-                set_color(dc, sub_color)
+                self._set_text_color(dc, sub_color)
                 ty = y0 + round((21 if title_line else 5) * s)
-                checked(text_out(dc, tx, ty, sub_line, len(sub_line)), "绘制遮罩副标题")
-            checked(bind(gdi, "GdiFlush", w.BOOL)(), "提交遮罩文字")
+                checked(self._text_out(dc, tx, ty, sub_line, len(sub_line)), "绘制遮罩副标题")
+            checked(self._gdi_flush(), "提交遮罩文字")
             changed = (rgb_slice & 0x00FFFFFF) != rgb_before
             sub_px[..., 3] = np.where(changed, 255, alpha_before)
         finally:
             if old_font:
                 self.select(dc, old_font)
-            if f_bold:
-                self.delete(f_bold)
-            if f_sub:
-                self.delete(f_sub)
         self.dirty_boxes.append((x0, y0, x1, y1))
 
     def _draw_3d_ar_route(
@@ -1414,8 +1444,10 @@ class MinimapHudSurface:
             rx, ry = r_ref * sx, r_ref * sy
             r_px = min(rx, ry)
 
-            canvas_bgr = np.zeros((mm_h, mm_w, 3), dtype=np.uint8)
-            canvas_alpha = np.zeros((mm_h, mm_w), dtype=np.uint8)
+            canvas_bgr = self._mm_bgr
+            canvas_alpha = self._mm_alpha
+            canvas_bgr.fill(0)
+            canvas_alpha.fill(0)
 
             def to_px(wx: float, wy: float) -> tuple[int, int]:
                 mx = cx_ref + (wx - px_world) / map_scale
@@ -1486,10 +1518,8 @@ class MinimapHudSurface:
                     cv2.circle(canvas_bgr, (rim_x, rim_y), act_r, theme.accent_bgr, -1, cv2.LINE_AA)
                     cv2.circle(canvas_alpha, (rim_x, rim_y), act_r + 2, 250, -1, cv2.LINE_AA)
 
-            yy, xx = np.ogrid[:mm_h, :mm_w]
-            dist_circle = np.hypot(xx / sx - cx_ref, yy / sy - cy_ref)
-            clip = np.clip(r_ref + 0.5 - dist_circle, 0.0, 1.0).astype(np.float32)
-            alpha_f = (canvas_alpha.astype(np.float32) / 255.0) * clip
+            clip = self._get_circle_clip(cx_ref, cy_ref, r_ref)
+            alpha_f = (canvas_alpha.astype(np.float32) * (1.0 / 255.0)) * clip
             mm_slice = pixels[:mm_h, :mm_w]
             mask_nz = alpha_f > 0.01
             mm_slice[mask_nz, :3] = np.clip(
@@ -1939,6 +1969,7 @@ class RouteMinimapOverlay:
                 with self.lock:
                     snap, updated = self.snapshot, self.updated_at
                 ar_active = False
+                ar_moving = False
                 now = time.monotonic()
                 if now >= next_cfg_poll:
                     next_cfg_poll = now + 0.35
@@ -1975,6 +2006,13 @@ class RouteMinimapOverlay:
                             surface = MinimapHudSurface(rect.right, rect.bottom)
                             rendered = None
                         ar_active = bool(snap.get("ar_active")) and (mode == "full")
+                        jump_start = float(snap.get("jump_start") or 0.0)
+                        ar_moving = ar_active and (
+                            float(snap.get("move_until") or 0.0) > now
+                            or (jump_start > 0.0 and now - jump_start < _FLOAT_MAX_AIRTIME_S)
+                            or (now - updated < 0.35)
+                        )
+                        ar_hz = 24 if ar_moving else 6
                         draw_snap = dict(snap)
                         draw_snap["ar_active"] = ar_active
                         draw_snap["delegate_banner"] = hud_alive
@@ -1984,7 +2022,7 @@ class RouteMinimapOverlay:
                             hud_alive,
                             theme.mode,
                             theme.accent_name,
-                            int(now * 28) if ar_active else None,
+                            int(now * ar_hz) if ar_active else None,
                             snap.get("pose"),
                             snap.get("heading"),
                             snap.get("current_index"),
@@ -2032,7 +2070,10 @@ class RouteMinimapOverlay:
                     return drained
 
                 pump_messages()
-                wait_sec = 1 / 28 if (visible and ar_active) else 0.08 if visible else 0.2
+                wait_sec = (
+                    (1 / 24 if ar_moving else 1 / 6) if (visible and ar_active)
+                    else 0.10 if visible else 0.2
+                )
                 self.wake.wait_or_pump(wait_sec, pump_fn=pump_messages, stop_event=self.stop)
         finally:
             self._window_shown = False

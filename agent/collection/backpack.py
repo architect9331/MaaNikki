@@ -354,6 +354,20 @@ def load_backpack_model() -> BackpackModel:
     return BackpackModel(data_path("resource/model/backpack"))
 
 
+_GRID_COL_INDICES = np.concatenate([
+    np.arange(FIRST_X + c * COL_PITCH + 6, FIRST_X + c * COL_PITCH + 84, dtype=np.int32)
+    for c in range(8)
+])
+_GRID_BAND_X0 = int(_GRID_COL_INDICES[0]) - 1
+_GRID_BAND_X1 = int(_GRID_COL_INDICES[-1]) + 1
+_GRID_BAND_GY_IDX = _GRID_COL_INDICES - _GRID_BAND_X0
+_GRID_BAND_GX_IDX = _GRID_COL_INDICES - (_GRID_BAND_X0 + 1)
+_COARSE_PHASES = np.linspace(0.0, ROW_PITCH_EXACT, 114, endpoint=False, dtype=np.float64)
+_COARSE_PITCHES = np.full(114, ROW_PITCH_EXACT, dtype=np.float64)
+_FINE_PITCHES_GRID = np.linspace(ROW_PITCH_EXACT - 0.15, ROW_PITCH_EXACT + 0.15, 11, dtype=np.float64)
+_FINE_PHASE_OFFSETS = np.linspace(-2.0, 2.0, 9, dtype=np.float64)
+
+
 def detect_grid_rows(frame: np.ndarray, grid_top: int = GRID_TOP, grid_bottom: int | None = None) -> list[int]:
     """Detect all complete visible card row top Y coordinates aligned to the periodic row lattice."""
     if frame is None:
@@ -362,45 +376,78 @@ def detect_grid_rows(frame: np.ndarray, grid_top: int = GRID_TOP, grid_bottom: i
         grid_bottom = frame.shape[0] - GRID_BOTTOM_MARGIN
     if grid_bottom - grid_top < ICON_SIZE:
         return []
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    gy_abs = np.abs(np.diff(gray, axis=0, prepend=gray[:1]))
-    gx_abs = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
-    cols = [slice(FIRST_X + c * COL_PITCH + 6, FIRST_X + c * COL_PITCH + 84) for c in range(8)]
-    top_edge = np.mean([gy_abs[:, sl].mean(axis=1) for sl in cols], axis=0)
-    interior_tex = np.mean([gx_abs[:, sl].mean(axis=1) for sl in cols], axis=0)
+    h, w = frame.shape[:2]
+    if _GRID_BAND_X0 >= 0 and _GRID_BAND_X1 <= w:
+        gray_band = cv2.cvtColor(frame[:, _GRID_BAND_X0:_GRID_BAND_X1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        gy_abs = np.abs(np.diff(gray_band, axis=0, prepend=gray_band[:1]))
+        gx_abs = np.abs(np.diff(gray_band, axis=1))
+        top_edge = gy_abs[:, _GRID_BAND_GY_IDX].mean(axis=1)
+        interior_tex = gx_abs[:, _GRID_BAND_GX_IDX].mean(axis=1)
+    else:
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        gy_abs = np.abs(np.diff(gray, axis=0, prepend=gray[:1]))
+        gx_abs = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+        cols = [slice(FIRST_X + c * COL_PITCH + 6, FIRST_X + c * COL_PITCH + 84) for c in range(8)]
+        top_edge = np.mean([gy_abs[:, sl].mean(axis=1) for sl in cols], axis=0)
+        interior_tex = np.mean([gx_abs[:, sl].mean(axis=1) for sl in cols], axis=0)
 
-    def _eval_lattice(phase: float, pitch: float) -> tuple[float, list[int]]:
-        ys: list[int] = []
-        k = 0
-        while True:
-            cy = int(round(grid_top - 30 + phase + k * pitch))
-            k += 1
-            if cy > grid_bottom - 88:
-                break
-            if cy >= grid_top - 4:
-                ys.append(cy)
-        if not ys:
-            return -1e9, []
-        sc = 0.0
-        for cy in ys:
-            te = float(np.max(top_edge[max(0, cy - 3):cy + 2]))
-            be = float(np.max(top_edge[cy + 84:min(len(top_edge), cy + 90)]))
-            mid = float(np.mean(interior_tex[cy + 10:cy + 62]))
-            gap_end = min(len(interior_tex), cy + 107)
-            gap = float(np.mean(interior_tex[cy + 92:gap_end])) if gap_end > cy + 94 else 0.0
-            sc += (te + be) * 4.0 + (mid - gap) * 8.0
-        return sc / len(ys), ys
+    min_cy = max(0, grid_top - 4)
+    max_cy = grid_bottom - 88
+    if max_cy < min_cy:
+        return []
 
-    best_score, best_ys, best_phase = -1e9, [], 0.0
-    for phase in np.linspace(0, ROW_PITCH_EXACT, 114, endpoint=False):
-        sc, ys = _eval_lattice(float(phase), ROW_PITCH_EXACT)
-        if sc > best_score:
-            best_score, best_ys, best_phase = sc, ys, float(phase)
-    for pitch in np.linspace(ROW_PITCH_EXACT - 0.15, ROW_PITCH_EXACT + 0.15, 11):
-        for phase in best_phase + np.linspace(-2.0, 2.0, 9):
-            sc, ys = _eval_lattice(float(phase), float(pitch))
-            if sc > best_score:
-                best_score, best_ys = sc, ys
+    # Precompute the per-row lattice score once for every candidate integer cy,
+    # then evaluate all 114 coarse + 99 fine (phase, pitch) lattices via NumPy.
+    cy_arr = np.arange(min_cy, max_cy + 1, dtype=np.int32)
+    te_padded = np.concatenate((
+        np.full(3, -np.inf, dtype=np.float32),
+        top_edge,
+        np.full(2, -np.inf, dtype=np.float32),
+    ))
+    te = np.maximum.reduce([te_padded[cy_arr + d] for d in range(5)]).astype(np.float64)
+    be_padded = np.concatenate((top_edge, np.full(6, -np.inf, dtype=np.float32)))
+    be = np.maximum.reduce([be_padded[cy_arr + 84 + d] for d in range(6)]).astype(np.float64)
+
+    cs_tex = np.empty(h + 1, dtype=np.float64)
+    cs_tex[0] = 0.0
+    np.cumsum(interior_tex, dtype=np.float64, out=cs_tex[1:])
+    mid_end = np.minimum(h, cy_arr + 62)
+    mid_start = np.minimum(h, cy_arr + 10)
+    mid_len = np.maximum(mid_end - mid_start, 1)
+    mid = (cs_tex[mid_end] - cs_tex[mid_start]) / mid_len
+    gap_end = np.minimum(h, cy_arr + 107)
+    gap_start = np.minimum(h, cy_arr + 92)
+    gap_len = np.maximum(gap_end - gap_start, 1)
+    gap = np.where(gap_end > cy_arr + 94, (cs_tex[gap_end] - cs_tex[gap_start]) / gap_len, 0.0)
+
+    row_scores = np.zeros(max_cy + 1, dtype=np.float64)
+    row_scores[min_cy:max_cy + 1] = (te + be) * 4.0 + (mid - gap) * 8.0
+
+    min_pitch = ROW_PITCH_EXACT - 0.15
+    k_max = max(1, int((max_cy - (grid_top - 30)) / min_pitch) + 3)
+    ks = np.arange(k_max, dtype=np.float64)
+
+    def _eval_batch(phases: np.ndarray, pitches: np.ndarray) -> tuple[float, list[int], int]:
+        cy_mat = np.rint((grid_top - 30.0) + phases[:, None] + ks[None, :] * pitches[:, None]).astype(np.int32)
+        valid = (cy_mat >= grid_top - 4) & (cy_mat <= max_cy)
+        counts = valid.sum(axis=1)
+        clipped = np.clip(cy_mat, 0, max_cy)
+        totals = np.where(valid, row_scores[clipped], 0.0).sum(axis=1)
+        scores = np.where(counts > 0, totals / np.maximum(counts, 1), -1e9)
+        best_idx = int(np.argmax(scores))
+        best_sc = float(scores[best_idx])
+        if counts[best_idx] == 0:
+            return -1e9, [], best_idx
+        return best_sc, cy_mat[best_idx][valid[best_idx]].tolist(), best_idx
+
+    best_score, best_ys, best_coarse_idx = _eval_batch(_COARSE_PHASES, _COARSE_PITCHES)
+    best_phase = float(_COARSE_PHASES[best_coarse_idx]) if best_ys else 0.0
+
+    fine_pitches = np.repeat(_FINE_PITCHES_GRID, len(_FINE_PHASE_OFFSETS))
+    fine_phases = np.tile(best_phase + _FINE_PHASE_OFFSETS, len(_FINE_PITCHES_GRID))
+    fine_score, fine_ys, _ = _eval_batch(fine_phases, fine_pitches)
+    if fine_score > best_score:
+        best_ys = fine_ys
     return [cy for cy in best_ys if cy >= grid_top and cy + 88 <= grid_bottom]
 
 

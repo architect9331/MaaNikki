@@ -16,7 +16,7 @@ import numpy as np
 
 from account_state import AccountState
 from collection.backpack import wardrobe_snapshot, wardrobe_snapshot_key
-from collection.material_pursuit import load_catalogs, record_material_history
+from collection.material_pursuit import record_material_history
 from daily.settings import ROOT
 from tall_window import clamp_capture_park_point, safe_capture_y_range, tall_window, window_hwnd
 from .glyph_match import (
@@ -25,8 +25,15 @@ from .glyph_match import (
     parse_style_major,
     rank_catalog_candidates,
 )
-from .model import WardrobeCatalog
+from .model import WardrobeCatalog, load_cached_json
 from .scanner import MAKEUP_PARTS, PEAR_PAL_NEXT_PAGE, PEAR_PAL_PREV_PAGE
+
+
+def _load_cached_catalogs() -> tuple[dict, dict]:
+    from data_paths import data_path
+    crafting = load_cached_json(data_path("resource/data/crafting_catalog.json"), default={})
+    scoring = load_cached_json(data_path("resource/data/wardrobe_scoring.json"), default={})
+    return crafting, scoring
 
 
 HEADER_ROI = [65, 15, 200, 48]
@@ -147,6 +154,25 @@ class RejuvenateModel:
                     denom_m = float(np.sqrt((norm_m ** 2).sum()))
                     if denom_m > 1e-6:
                         self.minor_templates.append((cid, norm_m / denom_m))
+
+        self._major_cids: list[str] = [cid for cid, _ in self.major_templates]
+        self._major_mat: np.ndarray = (
+            np.ascontiguousarray(
+                np.stack([t.ravel() for _, t in self.major_templates], axis=0),
+                dtype=np.float32,
+            )
+            if self.major_templates
+            else np.empty((0, RAIL_SIZE * RAIL_SIZE), dtype=np.float32)
+        )
+        self._minor_cids: list[str] = [cid for cid, _ in self.minor_templates]
+        self._minor_mat: np.ndarray = (
+            np.ascontiguousarray(
+                np.stack([t.ravel() for _, t in self.minor_templates], axis=0),
+                dtype=np.float32,
+            )
+            if self.minor_templates
+            else np.empty((0, RAIL_MINOR_SIZE * RAIL_MINOR_SIZE), dtype=np.float32)
+        )
 
         # Build clean_name -> ordered unique group IDs per part and combined for accessories,
         # plus canonical metadata per group for merging newly seen pieces into wardrobe.inventory.
@@ -349,25 +375,39 @@ class RejuvenateModel:
         _glow_count, candidates = self._rail_glow_candidates(frame)
         if not candidates:
             return None, None, -1.0
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        x_lo = max(0, RAIL_X0 - 2)
+        x_hi = min(w - RAIL_SIZE, RAIL_X0 + 3)
+        if x_hi <= x_lo or self._major_mat.shape[0] == 0:
+            return None, candidates[0][1], -1.0
+        strip_x1 = (x_hi - 1) + RAIL_SIZE
+        gray_strip = cv2.cvtColor(frame[:, x_lo:strip_x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        major_mat_t = self._major_mat.T
 
         fallback_yc = candidates[0][1]
         fallback_sc = -1.0
         best_hit: tuple[tuple[int, float, float, float], str, int, float] | None = None
         for seg, yc, wf, bw in candidates[:6]:
+            y_lo = max(0, yc - 38)
+            y_hi = min(h - RAIL_SIZE, yc - 20)
+            if y_hi <= y_lo:
+                continue
+            last_y0 = y_lo + ((y_hi - 1 - y_lo) // 2) * 2
+            sub = gray_strip[y_lo:last_y0 + RAIL_SIZE, :]
+            windows = np.lib.stride_tricks.sliding_window_view(sub, (RAIL_SIZE, RAIL_SIZE))[::2, :]
+            patches = windows.reshape(-1, RAIL_SIZE * RAIL_SIZE)
+            p = patches - patches.mean(axis=1, keepdims=True)
+            norms = np.sqrt(np.einsum("ij,ij->i", p, p))
+            valid = norms >= 1e-6
+            if not np.any(valid):
+                continue
+            pn = p[valid] / norms[valid, None]
+            scores = pn @ major_mat_t
+            max_per_tmpl = scores.max(axis=0)
             best_by_cid: dict[str, float] = {}
-            for y0 in range(max(0, yc - 38), min(h - RAIL_SIZE, yc - 20), 2):
-                for x0 in range(max(0, RAIL_X0 - 2), min(w - RAIL_SIZE, RAIL_X0 + 3)):
-                    patch = gray[y0:y0 + RAIL_SIZE, x0:x0 + RAIL_SIZE]
-                    p = patch - float(patch.mean())
-                    denom = float(np.sqrt((p ** 2).sum()))
-                    if denom < 1e-6:
-                        continue
-                    pn = p / denom
-                    for cid, tmpl in self.major_templates:
-                        sc = float((pn * tmpl).sum())
-                        if sc > best_by_cid.get(cid, -1.0):
-                            best_by_cid[cid] = sc
+            for cid, sc_val in zip(self._major_cids, max_per_tmpl):
+                sc = float(sc_val)
+                if sc > best_by_cid.get(cid, -1.0):
+                    best_by_cid[cid] = sc
             if not best_by_cid:
                 continue
             ranked = sorted(best_by_cid.items(), key=lambda kv: -kv[1])
@@ -512,33 +552,54 @@ class RejuvenateModel:
         gray: np.ndarray,
         y_lo: int,
         y_hi: int,
+        *,
+        x_offset: int = 0,
+        frame_width: int | None = None,
     ) -> tuple[str | None, int | None, float, float]:
         """Run detrended 39x39 NCC across [y_lo, y_hi] and return (top1_id, icon_yc, top1_sc, top2_sc)."""
-        h, w = gray.shape[:2]
+        h, w_local = gray.shape[:2]
+        w = w_local if frame_width is None else int(frame_width)
         y_lo = max(0, int(y_lo))
         y_hi = min(h - RAIL_MINOR_SIZE, int(y_hi))
-        if y_hi < y_lo:
+        if y_hi < y_lo or self._minor_mat.shape[0] == 0:
             return None, None, -1.0, -1.0
         x_lo = max(0, RAIL_MINOR_X0 - 3)
         x_hi = min(w - RAIL_MINOR_SIZE, RAIL_MINOR_X0 + 4)
+        if x_hi <= x_lo:
+            return None, None, -1.0, -1.0
+        local_x0 = x_lo - x_offset
+        local_x1 = (x_hi - 1 - x_offset) + RAIL_MINOR_SIZE
+        if local_x0 < 0 or local_x1 > w_local:
+            return None, None, -1.0, -1.0
+        y_coords = np.arange(y_lo, y_hi + 1, 2, dtype=np.int32)
+        if y_coords.size == 0:
+            return None, None, -1.0, -1.0
+        sub = gray[y_lo:int(y_coords[-1]) + RAIL_MINOR_SIZE, local_x0:local_x1]
+        windows = np.lib.stride_tricks.sliding_window_view(
+            sub, (RAIL_MINOR_SIZE, RAIL_MINOR_SIZE)
+        )[::2, :]
+        ny, nx = windows.shape[0], windows.shape[1]
+        # Exact 25th percentile across 39 columns: index 0.25 * 38 = 9.5 -> mean of 9th and 10th smallest.
+        part = np.partition(windows, (9, 10), axis=3)
+        q25 = 0.5 * (part[..., 9:10] + part[..., 10:11])
+        detrend = (windows - q25).reshape(ny * nx, RAIL_MINOR_SIZE * RAIL_MINOR_SIZE)
+        p = detrend - detrend.mean(axis=1, keepdims=True)
+        norms = np.sqrt(np.einsum("ij,ij->i", p, p))
+        valid_idx = np.flatnonzero(norms >= 1e-6)
+        if valid_idx.size == 0:
+            return None, None, -1.0, -1.0
+        pn = p[valid_idx] / norms[valid_idx, None]
+        scores = pn @ self._minor_mat.T
+        best_pos = np.argmax(scores, axis=0)
+        best_vals = scores[best_pos, np.arange(scores.shape[1])]
         best_by_cid: dict[str, float] = {}
         best_y0_by_cid: dict[str, int] = {}
-        for y0 in range(y_lo, y_hi + 1, 2):
-            for x0 in range(x_lo, x_hi):
-                patch = gray[y0:y0 + RAIL_MINOR_SIZE, x0:x0 + RAIL_MINOR_SIZE]
-                # Subtract per-row lower quartile to cancel tab_05_s's vertical gradient
-                # without attenuating the white foreground icon silhouette.
-                detrend = patch - np.percentile(patch, 25, axis=1, keepdims=True)
-                p = detrend - float(detrend.mean())
-                denom = float(np.sqrt((p ** 2).sum()))
-                if denom < 1e-6:
-                    continue
-                pn = p / denom
-                for cid, tmpl in self.minor_templates:
-                    sc = float((pn * tmpl).sum())
-                    if sc > best_by_cid.get(cid, -1.0):
-                        best_by_cid[cid] = sc
-                        best_y0_by_cid[cid] = y0
+        for t_idx, cid in enumerate(self._minor_cids):
+            sc = float(best_vals[t_idx])
+            if sc > best_by_cid.get(cid, -1.0):
+                best_by_cid[cid] = sc
+                flat_i = int(valid_idx[int(best_pos[t_idx])])
+                best_y0_by_cid[cid] = int(y_coords[flat_i // nx])
         if not best_by_cid:
             return None, None, -1.0, -1.0
         ranked = sorted(best_by_cid.items(), key=lambda kv: -kv[1])
@@ -556,8 +617,13 @@ class RejuvenateModel:
         """Classify the active 0.8x accessory minor sub-slot inside [y_start, y_end]."""
         if frame is None or not self.minor_templates:
             return None, None, -1.0
-        h, _w = frame.shape[:2]
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        h, w = frame.shape[:2]
+        x_lo = max(0, RAIL_MINOR_X0 - 3)
+        x_hi = min(w - RAIL_MINOR_SIZE, RAIL_MINOR_X0 + 4)
+        if x_hi <= x_lo:
+            return None, None, -1.0
+        strip_x1 = (x_hi - 1) + RAIL_MINOR_SIZE
+        gray_strip = cv2.cvtColor(frame[:, x_lo:strip_x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
 
         candidates = self._minor_glow_candidates(frame, y_start, y_end)
         best_hit: tuple[tuple[float, float, float], str, int, float] | None = None
@@ -567,9 +633,11 @@ class RejuvenateModel:
             # Icon center lies ~14-22px above tab_05_s's lower warm crescent median,
             # so icon top y0 = icon_cy - RAIL_MINOR_SIZE // 2 lies in [glow_yc - 44, glow_yc - 22].
             top1_id, icon_yc, top1_sc, top2_sc = self._classify_minor_window(
-                gray,
+                gray_strip,
                 glow_yc - 44,
                 glow_yc - 22,
+                x_offset=x_lo,
+                frame_width=w,
             )
             if top1_id is None or icon_yc is None:
                 continue
@@ -591,7 +659,9 @@ class RejuvenateModel:
             # (or slightly higher when the very top corner of the border is soft on bright backgrounds).
             y_lo = max(0, seg_top - 4)
             y_hi = min(h - RAIL_MINOR_SIZE, max(seg_top + 20, seg_bot - 26))
-            top1_id, icon_yc, top1_sc, top2_sc = self._classify_minor_window(gray, y_lo, y_hi)
+            top1_id, icon_yc, top1_sc, top2_sc = self._classify_minor_window(
+                gray_strip, y_lo, y_hi, x_offset=x_lo, frame_width=w
+            )
             if top1_id is None or icon_yc is None:
                 continue
             if top1_sc > fallback_sc:
@@ -700,7 +770,7 @@ class RejuvenateModel:
 @lru_cache(maxsize=2)
 def _load_rejuvenate_model(scoring_version: str = "") -> RejuvenateModel:
     from data_paths import data_path
-    _crafting, scoring = load_catalogs()
+    _crafting, scoring = _load_cached_catalogs()
     return RejuvenateModel(data_path("resource/model/rejuvenate"), scoring)
 
 
@@ -712,53 +782,89 @@ def detect_rejuv_rows(frame: np.ndarray, grid_top: int = GRID_TOP, grid_bottom: 
         grid_bottom = frame.shape[0] - GRID_BOTTOM_MARGIN
     if grid_bottom - grid_top < CARD_H + 34:
         return []
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    gx_abs = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+    h_img, w_img = frame.shape[:2]
     # Left/right vertical card side borders vanish cleanly in the sky/title gap between rows.
-    # Taking the max across columns keeps detection strong even on 1-card bottom rows.
-    col_bv = np.stack([
-        gx_abs[:, FIRST_X + c * COL_PITCH - 2:FIRST_X + c * COL_PITCH + 4].mean(axis=1)
-        + gx_abs[:, FIRST_X + c * COL_PITCH + CARD_W - 3:FIRST_X + c * COL_PITCH + CARD_W + 3].mean(axis=1)
-        for c in range(COLS)
-    ])
-    bv = np.max(col_bv, axis=0)
-    h_img = len(bv)
+    # Convert only the 12 narrow 7px border columns instead of grayscale-converting the full 1280px frame.
+    bv = np.zeros(h_img, dtype=np.float32)
+    for c in range(COLS):
+        lx0 = FIRST_X + c * COL_PITCH - 2
+        rx0 = FIRST_X + c * COL_PITCH + CARD_W - 3
+        if lx0 >= 1 and lx0 + 6 <= w_img:
+            lg = cv2.cvtColor(frame[:, lx0 - 1:lx0 + 6], cv2.COLOR_BGR2GRAY).astype(np.float32)
+            l_mean = np.abs(np.diff(lg, axis=1)).mean(axis=1)
+        else:
+            l_mean = np.zeros(h_img, dtype=np.float32)
+        if rx0 >= 1 and rx0 + 6 <= w_img:
+            rg = cv2.cvtColor(frame[:, rx0 - 1:rx0 + 6], cv2.COLOR_BGR2GRAY).astype(np.float32)
+            r_mean = np.abs(np.diff(rg, axis=1)).mean(axis=1)
+        else:
+            r_mean = np.zeros(h_img, dtype=np.float32)
+        np.maximum(bv, l_mean + r_mean, out=bv)
 
-    def _eval_lattice(phase: float, pitch: float) -> tuple[float, list[int]]:
-        ys: list[int] = []
-        k = 0
-        while True:
-            by = int(round(-180 + phase + k * pitch))
-            k += 1
-            if by >= h_img - 40:
-                break
-            if by + CARD_H > grid_top:
-                ys.append(by)
-        if not ys:
-            return -1e9, []
-        tot = 0.0
-        for by in ys:
-            c0, c1 = max(grid_top + 2, by + 6), min(h_img, by + 184)
-            in_card = float(np.mean(bv[c0:c1])) if c1 > c0 + 10 else 0.0
-            g1_0, g1_1 = max(grid_top + 2, by - 36), max(grid_top + 2, by - 2)
-            g1 = float(np.mean(bv[g1_0:g1_1])) if g1_1 > g1_0 + 4 else 0.0
-            g2_0, g2_1 = min(h_img, by + 190), min(h_img, by + 238)
-            g2 = float(np.mean(bv[g2_0:g2_1])) if g2_1 > g2_0 + 8 else 0.0
-            tot += in_card - 1.5 * g1 - 1.5 * g2
-        return tot / len(ys), ys
+    by_min = grid_top - CARD_H + 1
+    by_max = h_img - 41
+    if by_max < by_min:
+        return []
 
-    best_sc, best_ys, best_phase = -1e9, [], 0.0
-    for phase in np.linspace(0, ROW_PITCH_EXACT, 245, endpoint=False):
-        sc, ys = _eval_lattice(float(phase), ROW_PITCH_EXACT)
-        if sc > best_sc:
-            best_sc, best_ys, best_phase = sc, ys, float(phase)
+    # Prefix sum LUT for all possible integer row-top coordinates `by` in O(h_img).
+    cs = np.empty(h_img + 1, dtype=np.float64)
+    cs[0] = 0.0
+    np.cumsum(bv, dtype=np.float64, out=cs[1:])
+
+    bys = np.arange(by_min, by_max + 1, dtype=np.int32)
+    c0 = np.maximum(grid_top + 2, bys + 6)
+    c1 = np.minimum(h_img, bys + 184)
+    c_len = c1 - c0
+    in_card = np.where(c_len > 10, (cs[np.maximum(c0, c1)] - cs[c0]) / np.maximum(c_len, 1), 0.0)
+
+    g1_0 = np.maximum(grid_top + 2, bys - 36)
+    g1_1 = np.maximum(grid_top + 2, bys - 2)
+    g1_len = g1_1 - g1_0
+    g1 = np.where(g1_len > 4, (cs[np.maximum(g1_0, g1_1)] - cs[g1_0]) / np.maximum(g1_len, 1), 0.0)
+
+    g2_0 = np.minimum(h_img, bys + 190)
+    g2_1 = np.minimum(h_img, bys + 238)
+    g2_len = g2_1 - g2_0
+    g2 = np.where(g2_len > 8, (cs[np.maximum(g2_0, g2_1)] - cs[g2_0]) / np.maximum(g2_len, 1), 0.0)
+
+    score_lut = in_card - 1.5 * g1 - 1.5 * g2
+    max_k = int((h_img - 40 + 180) // (ROW_PITCH_EXACT - 1.0)) + 3
+    k_vec = np.arange(max_k, dtype=np.float64)[None, :]
+
+    def _eval_batch(phases: np.ndarray, pitches: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        by_mat = np.rint(-180.0 + phases[:, None] + k_vec * pitches[:, None]).astype(np.int32)
+        mask = (by_mat >= by_min) & (by_mat <= by_max)
+        safe_idx = np.where(mask, by_mat - by_min, 0)
+        vals = np.where(mask, score_lut[safe_idx], 0.0)
+        counts = mask.sum(axis=1)
+        scores = np.where(counts > 0, vals.sum(axis=1) / np.maximum(counts, 1), -1e9)
+        return scores, by_mat
+
+    phases_1 = np.linspace(0.0, ROW_PITCH_EXACT, 245, endpoint=False)
+    pitches_1 = np.full(245, ROW_PITCH_EXACT, dtype=np.float64)
+    scores_1, by_mat_1 = _eval_batch(phases_1, pitches_1)
+    best_i1 = int(np.argmax(scores_1))
+    best_sc = float(scores_1[best_i1])
+    best_phase = float(phases_1[best_i1])
+    best_row_arr = by_mat_1[best_i1]
+
     # Refine fractional pitch slightly so 20-row tall grids do not accumulate multi-pixel vertical drift.
-    for pitch in np.linspace(ROW_PITCH_EXACT - 0.6, ROW_PITCH_EXACT + 0.6, 13):
-        for phase in best_phase + np.linspace(-3.0, 3.0, 13):
-            sc, ys = _eval_lattice(float(phase), float(pitch))
-            if sc > best_sc:
-                best_sc, best_ys = sc, ys
-    return [by for by in best_ys if by >= grid_top and by + 222 <= grid_bottom]
+    pitch_grid, phase_grid = np.meshgrid(
+        np.linspace(ROW_PITCH_EXACT - 0.6, ROW_PITCH_EXACT + 0.6, 13),
+        best_phase + np.linspace(-3.0, 3.0, 13),
+        indexing="ij",
+    )
+    scores_2, by_mat_2 = _eval_batch(phase_grid.ravel(), pitch_grid.ravel())
+    best_i2 = int(np.argmax(scores_2))
+    if float(scores_2[best_i2]) > best_sc:
+        best_row_arr = by_mat_2[best_i2]
+
+    best_ys = [
+        int(by)
+        for by in best_row_arr
+        if by_min <= by <= by_max and by >= grid_top and by + 222 <= grid_bottom
+    ]
+    return best_ys
 
 
 def is_card_present(frame: np.ndarray, bx: int, by: int) -> bool:
@@ -1158,7 +1264,7 @@ class RenewalScanner:
         self.account = account or AccountState.for_runtime(ROOT, rt)
         self.mode = "incremental" if mode == "incremental" else "full"
         from data_paths import data_path
-        self.crafting, self.scoring = load_catalogs()
+        self.crafting, self.scoring = _load_cached_catalogs()
         self.model = _load_rejuvenate_model(str(self.scoring.get("version") or ""))
         self.wb_catalog = WardrobeCatalog(data_path("resource/model/wardrobe"), data_path("resource/data/wardrobe_scoring.json"))
         self._started_at = datetime.now(timezone.utc).isoformat()
@@ -1178,10 +1284,12 @@ class RenewalScanner:
         self.scanned_levels: dict[str, int] = {}
         self.scanned_renewed: dict[str, bool] = {}
         self._confirmed_aliases: dict[str, str] = {}
-        # Full mode saves after every category, and each save only sees what the
-        # earlier saves have not written yet; these keep the run's running totals.
+        # Full mode batches periodic saves only on changed categories to avoid empty fsyncs;
+        # these keep the run's running totals across saves.
         self._saved_added = 0
         self._saved_levels = 0
+        self._dirty_parts_since_save = 0
+        self._last_saved_scanned_len = 0
         self._last_scan_frame: np.ndarray | None = None
 
     def _owned_groups(self, role: dict) -> set[str]:
@@ -2042,10 +2150,10 @@ class RenewalScanner:
         prev_last = wardrobe.get("last_scan")
         game_items = self.scoring.get("game_items") or {}
 
-        # Short-circuit before deepcopying multi-MB inventory JSON when incremental scan sees zero additions.
+        # Short-circuit before deepcopying multi-MB inventory JSON when there are zero additions
+        # and no newly completed parts to mark.
         if (
-            self.mode == "incremental"
-            and isinstance(prev_inv, dict)
+            isinstance(prev_inv, dict)
             and prev_inv.get("complete")
             and isinstance(prev_inv.get("parts"), dict)
         ):
@@ -2068,18 +2176,25 @@ class RenewalScanner:
                 inv_groups[str(pcode_k)] = gset
                 inv_ids[str(pcode_k)] = iset
             needs_merge = False
-            for grp, is_renewed in self.scanned_renewed.items():
-                meta = self.model.group_meta.get(grp)
-                if not meta:
-                    continue
-                pcode = meta["part"]
-                if grp not in inv_groups.get(pcode, ()) and meta["base_gid"] not in inv_ids.get(pcode, ()):
-                    needs_merge = True
-                    break
-                reward_gid = meta.get("reward_gid")
-                if is_renewed and reward_gid and reward_gid not in inv_ids.get(pcode, ()):
-                    needs_merge = True
-                    break
+            if self.mode == "full":
+                for cid, pinfo in self.summary.get("parts", {}).items():
+                    if isinstance(pinfo, dict) and pinfo.get("complete") and cid != "acc":
+                        if not bool((inv_parts.get(cid) or {}).get("complete")):
+                            needs_merge = True
+                            break
+            if not needs_merge:
+                for grp, is_renewed in self.scanned_renewed.items():
+                    meta = self.model.group_meta.get(grp)
+                    if not meta:
+                        continue
+                    pcode = meta["part"]
+                    if grp not in inv_groups.get(pcode, ()) and meta["base_gid"] not in inv_ids.get(pcode, ()):
+                        needs_merge = True
+                        break
+                    reward_gid = meta.get("reward_gid")
+                    if is_renewed and reward_gid and reward_gid not in inv_ids.get(pcode, ()):
+                        needs_merge = True
+                        break
             if not needs_merge:
                 p278_raw = inv_parts.get("278")
                 if isinstance(p278_raw, dict) and p278_raw.get("complete"):
@@ -2325,6 +2440,8 @@ class RenewalScanner:
         # Count them only once they are on disk; a failed write is retried by the next save.
         self._saved_added += saved.get("added", 0)
         self._saved_levels += saved.get("levels", 0)
+        self._dirty_parts_since_save = 0
+        self._last_saved_scanned_len = len(self.scanned_levels)
 
     def run(self) -> bool:
         if not self.open():
@@ -2601,7 +2718,24 @@ class RenewalScanner:
                 sort_verified = True
                 prev_cid = cid
                 if self.mode != "incremental":
-                    self.save()
+                    # Avoid empty fsyncs on 0-card/unchanged categories; batch periodic checkpoints
+                    # every 4 categories with newly observed data (final/finally save flushes all).
+                    part_info = self.summary["parts"].get(cid) or {}
+                    part_has_change = (
+                        int(part_info.get("cards") or 0) > 0
+                        and (
+                            len(self.scanned_levels) > self._last_saved_scanned_len
+                            or any(
+                                prev_levels.get(grp) != lv
+                                for grp, lv in self.scanned_levels.items()
+                                if (self.model.group_meta.get(grp) or {}).get("part") == cid
+                            )
+                        )
+                    )
+                    if part_has_change:
+                        self._dirty_parts_since_save += 1
+                        if self._dirty_parts_since_save >= 4:
+                            self.save()
                 if not _missing_majors():
                     step_trace.append({
                         "step": step,
@@ -2702,7 +2836,7 @@ class RenewalScanner:
             record_material_history(self.account, self.crafting, self.scoring)
             return self.summary["complete"]
         finally:
-            if not saved_final and self.mode == "incremental" and (self.scanned_levels or self.summary["parts"]):
+            if not saved_final and (self.scanned_levels or self.summary["parts"]):
                 try:
                     self.save("未读完部位：" + "、".join(_missing_majors()) if _missing_majors() else "读取中断")
                 except Exception:

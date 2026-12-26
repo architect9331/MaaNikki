@@ -27,7 +27,7 @@ use crate::commands::{
     maa_core::{
         connect_controller_impl, destroy_instance_impl, disconnect_controller_impl,
         find_adb_devices_impl, find_gamescope_instances_impl, find_win32_windows_impl,
-        find_wlroots_sockets_impl, get_cached_image_impl, load_resource_impl,
+        find_wlroots_sockets_impl, get_cached_image_bytes_impl, load_resource_impl,
         override_pipeline_impl, post_click_impl, post_screencap_impl, run_task_impl,
         schedule_release_idle_desktop_controller, stop_task_impl,
     },
@@ -1092,18 +1092,18 @@ async fn handle_get_screenshot(
     let mut fallback_triggered = false;
 
     loop {
-        match get_cached_image_impl(&state.maa_state, &instance_id) {
-            Ok(data_url) if !data_url.is_empty() => {
-                if let Some(b64) = data_url.strip_prefix("data:image/png;base64,") {
-                    use base64::{engine::general_purpose::STANDARD, Engine as _};
-                    if let Ok(bytes) = STANDARD.decode(b64) {
-                        return (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], bytes)
-                            .into_response();
-                    }
-                }
-                return Json(serde_json::json!({ "dataUrl": data_url })).into_response();
+        let maa_state = Arc::clone(&state.maa_state);
+        let inst_id = instance_id.clone();
+        let cached = tokio::task::spawn_blocking(move || {
+            get_cached_image_bytes_impl(&maa_state, &inst_id)
+        })
+        .await;
+
+        if let Ok(Ok(bytes)) = cached {
+            if !bytes.is_empty() {
+                return (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], bytes)
+                    .into_response();
             }
-            _ => {}
         }
 
         if std::time::Instant::now() > deadline {

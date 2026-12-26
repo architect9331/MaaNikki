@@ -9,6 +9,7 @@ from functools import lru_cache
 from contextlib import contextmanager
 from datetime import datetime
 import json
+import math
 from pathlib import Path
 import re
 from task_control import task_time as time
@@ -53,6 +54,7 @@ BLESSING_OVERFLOW_MODAL_ROI = [360, 195, 560, 315]
 _RE_BLESSING_OVERFLOW_TITLE = re.compile(r"祝福[闪閃]光[数數]量溢出")
 _RE_BLESSING_OVERFLOW_BODY = re.compile(r"祝福[闪閃]光[数數]量已超[过過]容量上限")
 MISSING_RESOURCE_MODAL_ROI = [340, 150, 600, 420]
+CENTER_MODAL_OCR_ROI = MISSING_RESOURCE_MODAL_ROI
 MISSING_RESOURCE_CLOSE_TARGET = [906, 183]
 _RE_MISSING_RESOURCE_TITLE = re.compile(r"缺失[资資]源")
 _RE_MISSING_RESOURCE_BODY = re.compile(r"[检檢][测測]到缺少[「“\"]([^」”\"]+)[」”\"][资資]源|[检檢][测測]到缺少.*[资資]源")
@@ -407,7 +409,11 @@ class GameUI:
         self._dismissing_blessing_overflow = False
         self._dismissing_missing_resource = False
         self._last_disconnect_kind = "disconnect"
-        self._asset_definitions = self._asset_paths = None
+        self._asset_definitions = {}
+        self._asset_paths = {}
+        self._asset_context = None
+        self._asset_resource = None
+        self._asset_image_root = None
         self._tutorial = None
         self.monthly_paradise_unavailable = False
         self.revived = False
@@ -415,18 +421,36 @@ class GameUI:
     @contextmanager
     def cache_assets(self):
         """Snapshot static asset configuration only for a resident helper run."""
-        previous = self._asset_definitions, self._asset_paths
+        previous = (
+            self._asset_definitions,
+            self._asset_paths,
+            self._asset_context,
+            self._asset_resource,
+            self._asset_image_root,
+        )
         self._asset_definitions, self._asset_paths = {}, {}
+        self._asset_context = self.rt.context
+        self._asset_resource = None
+        self._asset_image_root = None
         try:
             yield
         finally:
-            self._asset_definitions, self._asset_paths = previous
+            (
+                self._asset_definitions,
+                self._asset_paths,
+                self._asset_context,
+                self._asset_resource,
+                self._asset_image_root,
+            ) = previous
 
     def asset_definition(self, name):
         node = "MaaNikki_Asset_"+name.lower()
         if self._asset_definitions is None:
             count("asset.config_queries")
             return fields(self.rt.context, node)
+        if self._asset_context is not self.rt.context:
+            self._asset_context = self.rt.context
+            self._asset_definitions.clear()
         if name not in self._asset_definitions:
             count("asset.config_queries")
             self._asset_definitions[name] = fields(self.rt.context, node)
@@ -435,9 +459,14 @@ class GameUI:
         return self._asset_definitions[name]
 
     def asset_path(self, template_path):
+        if self._asset_resource != self.resource:
+            self._asset_resource = self.resource
+            self._asset_image_root = (self.resource / "image").resolve()
+            if self._asset_paths is not None:
+                self._asset_paths.clear()
         if self._asset_paths is not None and template_path in self._asset_paths:
             return self._asset_paths[template_path]
-        image_root = (self.resource / "image").resolve()
+        image_root = self._asset_image_root or (self.resource / "image").resolve()
         path = (image_root / template_path).resolve()
         if not path.is_relative_to(image_root):
             raise ValueError("任务图像资源路径无效。")
@@ -505,16 +534,24 @@ class GameUI:
             return False
         if self._preserve_cursor:
             return True
+        from tall_window import clamp_capture_park_point
+        nav_inputs = self.rt._active_inputs()
+        use_window = self.rt._use_window_input(nav_inputs)
+        if use_window and not nav_inputs.foreground():
+            # Unfocused window-targeted WM_MOUSEMOVE without OS cursor borrow cannot
+            # rotate the 3D overworld camera, so skip the extra capture + Main check.
+            self.rt.invalidate_frame()
+            hwnd, cap_size = self.rt._pointer_guard_context(nav_inputs)
+            safe_x, safe_y = clamp_capture_park_point(hwnd, [0, 0], capture_size=cap_size, margin_px=4)
+            return nav_inputs.move_window_point(safe_x, safe_y, capture_size=cap_size, with_cursor_pos=False)
         main = self.rt.hit("MaaNikki_MainDetected")
         self.rt.invalidate_frame()
         if main:
             return True
-        from tall_window import clamp_capture_park_point
-        nav_inputs = self.rt._active_inputs()
         hwnd, cap_size = self.rt._pointer_guard_context(nav_inputs)
         safe_x, safe_y = clamp_capture_park_point(hwnd, [0, 0], capture_size=cap_size, margin_px=4)
-        if self.rt._use_window_input(nav_inputs):
-            return nav_inputs.move_window_point(safe_x, safe_y, capture_size=cap_size)
+        if use_window:
+            return nav_inputs.move_window_point(safe_x, safe_y, capture_size=cap_size, with_cursor_pos=False)
         return self.rt.controller.post_touch_move(safe_x, safe_y).wait().succeeded
 
     def text(self, roi, image=None, color=None):
@@ -527,8 +564,8 @@ class GameUI:
             x, y, w, h = roi
             mask = cv2.inRange(cv2.cvtColor(frame[y:y+h, x:x+w], cv2.COLOR_BGR2HSV),
                                np.array(color[0], dtype=np.uint8), np.array(color[1], dtype=np.uint8))
-            frame = frame.copy()
-            frame[y:y+h, x:x+w] = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            crop_bgr = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            return self.rt.text([0, 0, w, h], image=crop_bgr)
         return self.rt.text(roi, image=frame)
 
     @measure("recognition.asset")
@@ -578,12 +615,21 @@ class GameUI:
             return []
         with measure("recognition.match."+name):
             rates = cv2.matchTemplate(target, template, method, mask=mask)
-        rates = np.nan_to_num(rates, copy=False, nan=-1, posinf=-1, neginf=-1)
+        sanitized = False
         best_score = None
         boxes = []
         th, tw = template.shape[:2]
         for _ in range(count):
             _, score, _, (px, py) = cv2.minMaxLoc(rates)
+            if not math.isfinite(score):
+                if score > 0 and not sanitized:
+                    rates[~np.isfinite(rates)] = -1.0
+                    sanitized = True
+                    _, score, _, (px, py) = cv2.minMaxLoc(rates)
+                    if not math.isfinite(score):
+                        score = -1.0
+                else:
+                    score = -1.0
             if best_score is None:
                 best_score = float(score)
             if score < threshold:
@@ -643,7 +689,7 @@ class GameUI:
                 box = self.asset(name, **kwargs)
             if box:
                 try:
-                    return self.click_box(box, focus_generation=focus_gen) and self.rt.pause(.3)
+                    return self.click_box(box, focus_generation=focus_gen) and self.rt.pause(.15)
                 except ForegroundChanged:
                     self.rt.invalidate_frame()
                     continue
@@ -689,7 +735,16 @@ class GameUI:
             crop = cv2.threshold(crop, 210, 255, cv2.THRESH_BINARY)[1]
             if crop.shape[0] >= template.shape[0] and crop.shape[1] >= template.shape[1]:
                 rates = cv2.matchTemplate(crop, template, cv2.TM_CCORR_NORMED)
-                score = float(np.nan_to_num(rates, copy=False, nan=-1, posinf=-1, neginf=-1).max())
+                _, score, _, _ = cv2.minMaxLoc(rates)
+                if not math.isfinite(score):
+                    if score > 0:
+                        rates[~np.isfinite(rates)] = -1.0
+                        _, score, _, _ = cv2.minMaxLoc(rates)
+                        if not math.isfinite(score):
+                            score = -1.0
+                    else:
+                        score = -1.0
+                score = float(score)
                 self.last_pickup_diagnostics["best_score"] = max(score, self.last_pickup_diagnostics["best_score"])
                 if score >= limit:
                     self.last_pickup_diagnostics["method"] = "white_template"
@@ -739,7 +794,7 @@ class GameUI:
         return True
 
     def menu(self):
-        if self.page_matches("MaaNikki_MenuReady") and self.wait_page("MaaNikki_MenuReady"):
+        if self.page_matches("MaaNikki_MenuReady") and self.wait_page("MaaNikki_MenuReady", already_matched=True):
             return self.dismiss_reward() is not False
         if not self.main():
             return False
@@ -820,11 +875,11 @@ class GameUI:
                     return False
         return False
 
-    def _modal_ocr_rows(self, roi, *, frame=None):
+    def _modal_ocr_rows(self, roi, *, frame=None, skip_main_check=False):
         """Capture non-main modal OCR rows within one observation frame."""
         with self.rt.observe():
             image = self.rt.frame() if frame is None else frame
-            if image is None or self.rt.hit("MaaNikki_MainDetected", image=image):
+            if image is None or (not skip_main_check and self.rt.hit("MaaNikki_MainDetected", image=image)):
                 return None
             ocr = self.rt.recognize(
                 "MaaNikki_Daily_OCR",
@@ -1252,7 +1307,7 @@ class GameUI:
         from .runtime import parameters
         param = parameters(self.rt.context, node)
         ready = param.get("ready")
-        if ready and self.page_matches(ready) and self.wait_page(ready):
+        if ready and self.page_matches(ready) and self.wait_page(ready, already_matched=True):
             return True
         if not self.menu():
             return False
@@ -1323,16 +1378,21 @@ class GameUI:
             else:
                 if node:
                     result = self.rt.recognize(node, {"roi": roi}, image=image)
+                    box = list(result.box) if result and result.hit else None
                 else:
                     expected = pattern if pattern is not None else ("^"+re.escape(text)+"$" if exact else re.escape(text))
                     if color:
                         x, y, w, h = roi
                         filtered = cv2.inRange(cv2.cvtColor(image[y:y+h, x:x+w], cv2.COLOR_BGR2HSV),
-                                               np.array(color[0]), np.array(color[1]))
-                        image = image.copy()
-                        image[y:y+h, x:x+w] = cv2.cvtColor(filtered, cv2.COLOR_GRAY2BGR)
-                    result = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": expected}, image=image)
-                box = list(result.box) if result and result.hit else None
+                                               np.array(color[0], dtype=np.uint8), np.array(color[1], dtype=np.uint8))
+                        crop_bgr = cv2.cvtColor(filtered, cv2.COLOR_GRAY2BGR)
+                        result = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": [0, 0, w, h], "expected": expected},
+                                                   image=crop_bgr)
+                        box = ([result.box[0]+x, result.box[1]+y, result.box[2], result.box[3]]
+                               if result and result.hit else None)
+                    else:
+                        result = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": expected}, image=image)
+                        box = list(result.box) if result and result.hit else None
             if box:
                 if not click:
                     return box
@@ -1446,7 +1506,7 @@ class GameUI:
 
     @measure("wait.page")
     def wait_page(self, node=None, *, asset=None, text=None, threshold=.99, seconds=5,
-                  roi=None, stable=False, allow_reward=False):
+                  roi=None, stable=False, allow_reward=False, already_matched=False):
         """Confirm a page twice; image stability is an optional local requirement."""
         page = node
         if asset or text:
@@ -1460,6 +1520,7 @@ class GameUI:
             raise ValueError("页面稳定检查必须指定局部区域。")
         dismiss_rewards = not allow_reward and self.page_name(page) not in self.REWARD_TARGET_PAGES
         deadline = time.monotonic()+seconds
+        needed = 1 if already_matched else 2
         confirmations = 0
         next_network_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
         # If the first confirmation check started before deadline and matched,
@@ -1478,6 +1539,7 @@ class GameUI:
                     # then give that page its original transition time.
                     deadline += time.monotonic()-tutorial_started
                     confirmations = 0
+                    needed = 2
                     continue
                 if dismiss_rewards:
                     reward_started = time.monotonic()
@@ -1487,6 +1549,7 @@ class GameUI:
                     if reward:
                         deadline += time.monotonic()-reward_started
                         confirmations = 0
+                        needed = 2
                         continue
                 matched = self.page_matches(page)
                 if (matched and confirmations == 0 and page != "MaaNikki_MainDetected"
@@ -1494,7 +1557,7 @@ class GameUI:
                     return False
             if matched:
                 confirmations += 1
-                if confirmations >= 2:
+                if confirmations >= needed:
                     if stable:
                         remaining = max(STABLE_MIN_SECONDS, deadline-time.monotonic())
                         if not self.stable(.98, seconds=remaining, roi=roi):
@@ -1504,10 +1567,12 @@ class GameUI:
                         if self.page_matches(page):
                             return True
                         confirmations = 0
+                        needed = 2
                     else:
                         return True
             else:
                 confirmations = 0
+                needed = 2
                 if time.monotonic() >= next_network_check:
                     network_started = time.monotonic()
                     network = self.dismiss_network_notice()
@@ -1518,7 +1583,7 @@ class GameUI:
                     next_network_check = time.monotonic() + NETWORK_NOTICE_CHECK_INTERVAL
             if time.monotonic() >= deadline and confirmations == 0:
                 break
-            if not self.rt.pause(.25):
+            if not self.rt.pause(.12 if confirmations > 0 else .25):
                 return False
         return False
 
@@ -1546,7 +1611,7 @@ class GameUI:
                         return False
                     destination_visible = self.page_matches(destination)
                     source_visible = bool(source and not destination_visible and self.page_matches(source))
-                if destination_visible and self.wait_page(destination, seconds=seconds):
+                if destination_visible and self.wait_page(destination, seconds=seconds, already_matched=True):
                     events.append({"type": "arrived", "attempt": attempt, "already_open": True})
                     return True
                 # If a visible destination failed confirmation, reclassify the
@@ -1571,7 +1636,7 @@ class GameUI:
                     events.append({"type": "recovery", "attempt": attempt, "success": recovered})
                     if self.rt.stopped:
                         return False
-                    if self.page_matches(destination) and self.wait_page(destination, seconds=seconds):
+                    if self.page_matches(destination) and self.wait_page(destination, seconds=seconds, already_matched=True):
                         events.append({"type": "arrived", "attempt": attempt, "after_recovery": True})
                         return True
                     if not recovered or not self.page_matches(source):
@@ -1619,7 +1684,7 @@ class GameUI:
 
     def recover_page(self, page):
         """Rebuild known entrance paths through ordinary main recovery."""
-        if self.page_matches(page) and self.wait_page(page):
+        if self.page_matches(page) and self.wait_page(page, already_matched=True):
             return True
         if page == "MaaNikki_MainDetected":
             return self.main()
@@ -1762,7 +1827,7 @@ class GameUI:
         if star_collect:
             return self.leave_star_collect()
         if self.page_matches("MaaNikki_MainDetected"):
-            if self.wait_page("MaaNikki_MainDetected"):
+            if self.wait_page("MaaNikki_MainDetected", already_matched=True):
                 return True
         deadline, escapes = time.monotonic()+15, 0
         # Match the existing teleport wait budget. Loading has its own bounded
@@ -1798,48 +1863,113 @@ class GameUI:
                 elif self.asset("IconUILoading", threshold=.99, method=cv2.TM_CCORR_NORMED):
                     page = "loading"
                 else:
-                    safe_area_box = self.safe_area_confirm_box()
-                    expired_notice_box = (
-                        None if safe_area_box is not None else self.expired_notice_confirm_box()
+                    modal_overrides = any(
+                        name in self.__dict__ for name in (
+                            "safe_area_confirm_box",
+                            "expired_notice_confirm_box",
+                            "disconnect_notice_box",
+                            "network_notice_box",
+                            "blessing_overflow_cancel_box",
+                            "missing_resource_modal",
+                        )
                     )
-                    disconnect_notice_box = (
-                        None if (safe_area_box is not None or expired_notice_box is not None)
-                        else self.disconnect_notice_box()
-                    )
-                    network_notice_box = (
-                        None
-                        if (safe_area_box is not None
-                            or expired_notice_box is not None
-                            or disconnect_notice_box is not None)
-                        else self.network_notice_box()
-                    )
-                    decompose_tutorial_target = (
-                        None
-                        if (safe_area_box is not None
-                            or expired_notice_box is not None
-                            or disconnect_notice_box is not None
-                            or network_notice_box is not None)
-                        else self.blessing_decompose_tutorial_target()
-                    )
-                    blessing_overflow_box = (
-                        None
-                        if (safe_area_box is not None
-                            or expired_notice_box is not None
-                            or disconnect_notice_box is not None
-                            or network_notice_box is not None
-                            or decompose_tutorial_target is not None)
-                        else self.blessing_overflow_cancel_box()
-                    )
-                    missing_resource_info = (
-                        None
-                        if (safe_area_box is not None
-                            or expired_notice_box is not None
-                            or disconnect_notice_box is not None
-                            or network_notice_box is not None
-                            or decompose_tutorial_target is not None
-                            or blessing_overflow_box is not None)
-                        else self.missing_resource_modal()
-                    )
+                    if modal_overrides:
+                        safe_area_box = self.safe_area_confirm_box()
+                        expired_notice_box = (
+                            None if safe_area_box is not None else self.expired_notice_confirm_box()
+                        )
+                        disconnect_notice_box = (
+                            None if (safe_area_box is not None or expired_notice_box is not None)
+                            else self.disconnect_notice_box()
+                        )
+                        network_notice_box = (
+                            None
+                            if (safe_area_box is not None
+                                or expired_notice_box is not None
+                                or disconnect_notice_box is not None)
+                            else self.network_notice_box()
+                        )
+                        decompose_tutorial_target = (
+                            None
+                            if (safe_area_box is not None
+                                or expired_notice_box is not None
+                                or disconnect_notice_box is not None
+                                or network_notice_box is not None)
+                            else self.blessing_decompose_tutorial_target()
+                        )
+                        blessing_overflow_box = (
+                            None
+                            if (safe_area_box is not None
+                                or expired_notice_box is not None
+                                or disconnect_notice_box is not None
+                                or network_notice_box is not None
+                                or decompose_tutorial_target is not None)
+                            else self.blessing_overflow_cancel_box()
+                        )
+                        missing_resource_info = (
+                            None
+                            if (safe_area_box is not None
+                                or expired_notice_box is not None
+                                or disconnect_notice_box is not None
+                                or network_notice_box is not None
+                                or decompose_tutorial_target is not None
+                                or blessing_overflow_box is not None)
+                            else self.missing_resource_modal()
+                        )
+                    else:
+                        # All 6 centered modal ROIs lie inside CENTER_MODAL_OCR_ROI and each
+                        # parser enforces its own screen-space coordinate anchors; scan once.
+                        center_rows = self._modal_ocr_rows(CENTER_MODAL_OCR_ROI, skip_main_check=True)
+                        safe_area_box = (
+                            find_safe_area_confirm_box(center_rows) if center_rows is not None else None
+                        )
+                        expired_notice_box = (
+                            None if (safe_area_box is not None or center_rows is None)
+                            else find_expired_notice_confirm_box(center_rows)
+                        )
+                        if safe_area_box is not None or expired_notice_box is not None or center_rows is None:
+                            disconnect_notice_box = None
+                        else:
+                            disconnect_notice_box, disconnect_kind = _find_disconnect_notice_detail(center_rows)
+                            if disconnect_notice_box is not None and disconnect_kind is not None:
+                                self._last_disconnect_kind = disconnect_kind
+                        network_notice_box = (
+                            None
+                            if (safe_area_box is not None
+                                or expired_notice_box is not None
+                                or disconnect_notice_box is not None
+                                or center_rows is None)
+                            else find_network_notice_confirm_box(center_rows)
+                        )
+                        decompose_tutorial_target = (
+                            None
+                            if (safe_area_box is not None
+                                or expired_notice_box is not None
+                                or disconnect_notice_box is not None
+                                or network_notice_box is not None)
+                            else self.blessing_decompose_tutorial_target()
+                        )
+                        blessing_overflow_box = (
+                            None
+                            if (safe_area_box is not None
+                                or expired_notice_box is not None
+                                or disconnect_notice_box is not None
+                                or network_notice_box is not None
+                                or decompose_tutorial_target is not None
+                                or center_rows is None)
+                            else find_blessing_overflow_cancel_box(center_rows)
+                        )
+                        missing_resource_info = (
+                            None
+                            if (safe_area_box is not None
+                                or expired_notice_box is not None
+                                or disconnect_notice_box is not None
+                                or network_notice_box is not None
+                                or decompose_tutorial_target is not None
+                                or blessing_overflow_box is not None
+                                or center_rows is None)
+                            else find_missing_resource_modal(center_rows)
+                        )
                     if safe_area_box is not None:
                         page = "safe_area_return"
                     elif expired_notice_box is not None:
@@ -1935,7 +2065,7 @@ class GameUI:
             already_open = self.rt.hit(destination)
             frame = None if already_open else self.rt.frame()
         if already_open:
-            return self.wait_page(destination)
+            return self.wait_page(destination, already_matched=True)
         if frame is None:
             return False
         for node in self.PAGE_PARENTS:
@@ -2046,7 +2176,7 @@ class GameUI:
         # The centered top tab bar shifts right by half a tab pitch (+63px) when
         # the fourth tab (战斗配置) is not unlocked; the catalog ROIs span both
         # 3-tab and 4-tab positions while requiring the active-tab highlight.
-        if self.page_matches(self.ability_page_visible) and self.wait_page(self.ability_page_visible):
+        if self.page_matches(self.ability_page_visible) and self.wait_page(self.ability_page_visible, already_matched=True):
             return True
         def open_wardrobe():
             return self.main() and self.enter_page(
@@ -2062,7 +2192,7 @@ class GameUI:
     def open_map(self, event=lambda value: None, *, attempts=3, seconds=5):
         """Retry only from a confirmed main page; never toggle an unknown page."""
         node = "MaaNikki_Navigation_MapFeature"
-        if self.rt.hit(node) and self.wait_page(node, seconds=seconds):
+        if self.rt.hit(node) and self.wait_page(node, seconds=seconds, already_matched=True):
             return True
         if not self.main():
             self.map_failure(0, "main_unavailable", event)
@@ -2094,7 +2224,7 @@ class GameUI:
     def realm(self, kind):
         prefix = {"jihua": "Jihua", "bless": "Bless", "monster": "Monster", "weekly": "Weekly"}[kind]
         destination = f"MaaNikki_{prefix}_PageReady"
-        if self.rt.hit(destination) and self.wait_page(destination):
+        if self.rt.hit(destination) and self.wait_page(destination, already_matched=True):
             return True
         if (self.realm_overview() and self.rt.click_template(f"MaaNikki_{prefix}_Entrance")):
             return True
@@ -2102,24 +2232,24 @@ class GameUI:
         return False
 
     def realm_overview(self):
-        if self.page_matches("MaaNikki_RealmPageReady") and self.wait_page("MaaNikki_RealmPageReady"):
+        if self.page_matches("MaaNikki_RealmPageReady") and self.wait_page("MaaNikki_RealmPageReady", already_matched=True):
             return True
         return self.calendar() and self.rt.click_template("MaaNikki_Jihua_Huanjing")
 
     def monthly_page(self):
         destination = "MaaNikki_Monthly_PageReady"
-        if self.page_matches(destination) and self.wait_page(destination):
+        if self.page_matches(destination) and self.wait_page(destination, already_matched=True):
             return True
         if not self.monthly_start():
             return self.wait_page(destination)
         if self.page_matches(destination):
-            return self.wait_page(destination)
+            return self.wait_page(destination, already_matched=True)
         return self.rt.click_template("MaaNikki_Monthly_Start")
 
     def monthly_start(self):
         """Recover the introduction/start page without submitting Start again."""
         destination = "MaaNikki_Monthly_PageReady"
-        if self.page_matches("MaaNikki_Monthly_Start") and self.wait_page("MaaNikki_Monthly_Start"):
+        if self.page_matches("MaaNikki_Monthly_Start") and self.wait_page("MaaNikki_Monthly_Start", already_matched=True):
             return True
         if not (self.main() and self.rt.key("monthly", 0)):
             return False
@@ -2159,10 +2289,10 @@ class GameUI:
                 return False
             with self.rt.observe(fresh=True):
                 if (self.page_matches("MaaNikki_Monthly_PageReady")
-                        and self.wait_page("MaaNikki_Monthly_PageReady")):
+                        and self.wait_page("MaaNikki_Monthly_PageReady", already_matched=True)):
                     return True
                 if (self.page_matches("MaaNikki_Monthly_Start")
-                        and self.wait_page("MaaNikki_Monthly_Start")):
+                        and self.wait_page("MaaNikki_Monthly_Start", already_matched=True)):
                     return True
                 can_skip = self.rt.hit("MaaNikki_Monthly_IntroSkip")
             if not can_skip:

@@ -61,6 +61,29 @@ USER_MACROS = {"starsea_fall", "zhaoxi_attack"}
 MAX_COLLECTION_ROUTES = 1024
 TRIAL_FILE = config_dir(ROOT) / "route_trial.json"
 TRIAL_PUBLISH_INTERVAL = 0.35
+EVENTS_FLUSH_BATCH = 32
+EVENTS_FLUSH_INTERVAL = 0.5
+EVENTS_IMMEDIATE_FLUSH_TYPES = frozenset({
+    "waypoint",
+    "phase",
+    "stopped",
+    "inputs_released",
+    "bottle_arrival",
+    "bottle_result",
+    "collection_recovery",
+    "collection_entry",
+    "window_ready",
+})
+
+
+def _write_json_optional_durable(path, data, *, durable: bool = True):
+    if durable:
+        write_json(path, data)
+        return
+    try:
+        write_json(path, data, durable=False)
+    except TypeError:
+        write_json(path, data)
 
 
 def build_trial_suggestions(waypoints: list[dict], start_offset: int = 0) -> list[dict]:
@@ -391,6 +414,54 @@ class RouteTest(Runtime):
         self.current_local_index = 0
         self.trial_document = None
         self.trial_published_at = 0.0
+        self._events_stream = None
+        self._events_path = None
+        self._events_last_flush = 0.0
+        self._events_pending = 0
+
+    def _close_events_stream(self):
+        stream = self._events_stream
+        self._events_stream = None
+        self._events_path = None
+        self._events_pending = 0
+        if stream is not None:
+            try:
+                stream.flush()
+            except OSError:
+                pass
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def _append_event_jsonl(self, value: dict):
+        if not self.directory:
+            return
+        target = self.directory / "events.jsonl"
+        if self._events_stream is None or self._events_path != target:
+            self._close_events_stream()
+            self._events_stream = target.open("a", encoding="utf-8", buffering=8192)
+            self._events_path = target
+            self._events_last_flush = time.monotonic()
+            self._events_pending = 0
+        self._events_stream.write(json.dumps({"time": time.time(), **value}, ensure_ascii=False) + "\n")
+        self._events_pending += 1
+        now = time.monotonic()
+        ev_type = value.get("type")
+        if (
+            ev_type in EVENTS_IMMEDIATE_FLUSH_TYPES
+            or self._events_pending >= EVENTS_FLUSH_BATCH
+            or (now - self._events_last_flush) >= EVENTS_FLUSH_INTERVAL
+        ):
+            self._events_stream.flush()
+            self._events_last_flush = now
+            self._events_pending = 0
+
+    def __del__(self):
+        try:
+            self._close_events_stream()
+        except Exception:
+            pass
 
     def publish_trial(self, *, force=False):
         if self.trial_document is None:
@@ -399,8 +470,9 @@ class RouteTest(Runtime):
         if not force and now - self.trial_published_at < TRIAL_PUBLISH_INTERVAL:
             return
         self.trial_published_at = now
+        is_terminal = force and self.trial_document.get("state") in ("finished", "failed")
         try:
-            write_json(TRIAL_FILE, self.trial_document)
+            _write_json_optional_durable(TRIAL_FILE, self.trial_document, durable=is_terminal)
         except OSError:
             pass
 
@@ -456,8 +528,7 @@ class RouteTest(Runtime):
             status = "已拾取" if value["success"] else "未确认拾取"
             self.progress_message = f"漂流瓶点位 {label}：{status}，继续下一个点位。"
         if self.directory:
-            with (self.directory / "events.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps({"time": time.time(), **value}, ensure_ascii=False)+"\n")
+            self._append_event_jsonl(value)
         if value.get("type") == "waypoint" and self.collection_entry is None:
             self.progress_message = f"{self.label}：已到达第 {value['index']+1} 点，共 {value['total']+1} 点。"
         # UI log callbacks can block on a pipeline RPC. Defer them while
@@ -604,7 +675,7 @@ class RouteTest(Runtime):
         write_json(directory / "collection.json", source)
         summary = {"collection": source["id"], "success": False, "planned": len(prepared),
                    "started_at": datetime.now().astimezone().isoformat(), "routes": []}
-        write_json(directory / "result.json", summary)
+        _write_json_optional_durable(directory / "result.json", summary, durable=False)
         collection_title = str(source.get("title") or "路线清单").strip()
         self.log(f"{collection_title}：共 {len(prepared)} 条路线，开始逐条运行。")
         try:
@@ -661,7 +732,7 @@ class RouteTest(Runtime):
                         "error_type": "NavigationLockedError",
                         "error": skip_reason,
                     })
-                    write_json(directory / "result.json", summary)
+                    _write_json_optional_durable(directory / "result.json", summary, durable=False)
                     mem_tag = "（按账号记忆直接跳过）" if skip_from_memory else "直接跳过。"
                     self.log(f"{collection_title} {index}/{len(prepared)}：{title}，{skip_reason}{mem_tag}")
                     continue
@@ -759,7 +830,7 @@ class RouteTest(Runtime):
                                           "directory": child.name,
                                           "active_seconds": round(time.monotonic()-started, 3),
                                           **compact_details})
-                write_json(directory / "result.json", summary)
+                _write_json_optional_durable(directory / "result.json", summary, durable=False)
                 if not ok and any(token in err_text for token in (
                     "未能识别幸福雪未融图标",
                     "小姜饼人能力方案设置无效",
@@ -770,7 +841,7 @@ class RouteTest(Runtime):
                     "未能切换到第 5 个能力方案",
                 )):
                     summary["stopped_reason"] = err_text
-                    write_json(directory / "result.json", summary)
+                    _write_json_optional_durable(directory / "result.json", summary, durable=False)
                     self.log(f"{collection_title}已停止：{err_text}")
                     break
                 route_outcome = (
@@ -797,7 +868,8 @@ class RouteTest(Runtime):
                     ready = runner.main()
                     summary["routes"][-1]["recovered_to_main"] = bool(ready)
                     runner.event({"type": "collection_recovery", "success": bool(ready)})
-                    write_json(directory / "result.json", summary)
+                    runner._close_events_stream()
+                    _write_json_optional_durable(directory / "result.json", summary, durable=False)
                     if self.stopped:
                         summary["stopped"] = True
                         break
@@ -923,8 +995,8 @@ class RouteTest(Runtime):
                 raise NavigationError(f"{self.label}需要当前连接使用前台鼠标和键盘（Seize）。")
             self.directory = directory or logs_dir(ROOT) / "navigation" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-route-test")
             self.directory.mkdir(parents=True)
-            write_json(self.directory / "route.json", source_document)
-            write_json(self.directory / "execution.json", model.document)
+            _write_json_optional_durable(self.directory / "route.json", source_document, durable=False)
+            _write_json_optional_durable(self.directory / "execution.json", model.document, durable=False)
             result["navigation_profile"] = {"transit_radius_scale": spec.transit_radius_scale,
                                             "transit_pass_radius_scale": spec.transit_pass_radius_scale,
                                             "heading_tolerance_far": spec.heading_tolerance_far,
@@ -1133,6 +1205,7 @@ class RouteTest(Runtime):
                     result.update(success=False, release_error=str(error))
                     self.log(f"{self.label}无法确认按键已全部释放，请检查游戏状态。")
                     self.navigation_halted = True
+            self._close_events_stream()
             self.navigation_inputs = previous_inputs
             if not self.dev_only and self.collection_entry is None and not self.stopped:
                 confirmed_regions = [tuple(item) for item in result.get("confirmed_regions", []) if len(item) == 2]

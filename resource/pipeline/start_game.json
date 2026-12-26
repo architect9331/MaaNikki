@@ -3,11 +3,20 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.start_game",
-    "custom_action_param": {"timeout": 900}
+    "custom_action_param": {
+      "timeout": 900
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_Enter": {
     "recognition": "OCR",
-    "roi": [150, 360, 980, 340],
+    "roi": [
+      150,
+      360,
+      980,
+      340
+    ],
     "expected": "点击.*进入游戏|点击.*开始游戏|[Tt]ap.*[Ee]nter|[Cc]lick.*[Ee]nter",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -15,115 +24,250 @@
       "ready": "MaaNikki_MainDetected",
       "source": "MaaNikki_StartGame_Enter"
     },
-    "post_delay": 1000
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_StartGame_Intro": {
     "recognition": "OCR",
-    "roi": [300, 180, 680, 430],
+    "roi": [
+      300,
+      180,
+      680,
+      430
+    ],
     "expected": "健康游戏忠告|抵制不良游戏|警告.*游戏前详阅|健康遊戲忠告|抵制不良遊戲|警告.*遊戲前詳閱|叠纸|疊紙|[Ii]nfold",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_Loading": {
     "recognition": "OCR",
-    "roi": [300, 560, 680, 155],
+    "roi": [
+      300,
+      560,
+      680,
+      155
+    ],
     "expected": "正在[进進]入奇[迹跡]大[陆陸]",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_Updating": {
     "recognition": "OCR",
-    "roi": [280, 540, 720, 175],
+    "roi": [
+      280,
+      540,
+      720,
+      175
+    ],
     "expected": "热更新|熱更新|正在更新|资源更新|資源更新|检查更新|檢查更新|正在下载|正在下載|资源下载|資源下載|下载中|下載中|正在校验|正在校驗|正在解压|正在解壓|着色器",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_VersionCheck": {
     "recognition": "OCR",
-    "roi": [280, 560, 720, 155],
+    "roi": [
+      280,
+      560,
+      720,
+      155
+    ],
     "expected": "获取资源版本|獲取資源版本|资源版本信息|資源版本信息",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_AccountPrompt": {
     "recognition": "OCR",
-    "roi": [260, 140, 760, 530],
+    "roi": [
+      260,
+      140,
+      760,
+      530
+    ],
     "expected": "注册\\s*/\\s*登录|验证码登录|密码登录|获取验证码|扫码登录|游戏APP.*扫码|註冊\\s*/\\s*登錄|驗證碼登錄|密碼登錄|獲取驗證碼|掃碼登錄",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_AccountModal": {
     "recognition": "OCR",
-    "roi": [260, 140, 760, 530],
+    "roi": [
+      260,
+      140,
+      760,
+      530
+    ],
     "expected": "验证码登录|密码登录|获取验证码|扫码登录|游戏APP.*扫码|驗證碼登錄|密碼登錄|獲取驗證碼|掃碼登錄",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_WelcomeBanner": {
     "recognition": "OCR",
-    "roi": [380, 25, 520, 90],
+    "roi": [
+      380,
+      25,
+      520,
+      90
+    ],
     "expected": "欢迎[进進]入游[戏戲]|正在[登登][录錄]",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_UpdateTitle": {
     "recognition": "OCR",
-    "roi": [480, 230, 320, 60],
+    "roi": [
+      480,
+      230,
+      320,
+      60
+    ],
     "expected": "发现新版本|發現新版本|资源下载|資源下載",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_UpdateBody": {
     "recognition": "OCR",
-    "roi": [420, 305, 440, 110],
+    "roi": [
+      420,
+      305,
+      440,
+      110
+    ],
     "expected": "资源文件.*更新|資源文件.*更新|是否更新资源|是否更新資源|是否下载资源|是否下載資源|本次更新.*下载|本次更新.*下載",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_UpdateDialog": {
     "recognition": "And",
-    "all_of": ["MaaNikki_StartGame_UpdateTitle", "MaaNikki_StartGame_UpdateBody"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_StartGame_UpdateTitle",
+      "MaaNikki_StartGame_UpdateBody"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_UpdateButton": {
     "recognition": "OCR",
-    "roi": [645, 430, 195, 65],
+    "roi": [
+      645,
+      430,
+      195,
+      65
+    ],
     "expected": "^确认$|^確認$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_UpdateConfirm": {
     "recognition": "And",
-    "all_of": ["MaaNikki_StartGame_UpdateDialog", "MaaNikki_StartGame_UpdateButton"],
+    "all_of": [
+      "MaaNikki_StartGame_UpdateDialog",
+      "MaaNikki_StartGame_UpdateButton"
+    ],
     "box_index": 1,
     "action": "Custom",
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "ready": "MaaNikki_StartGame_UpdateNext",
       "source": "MaaNikki_StartGame_UpdateConfirm"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_StartGame_ProgressBar": {
+    "recognition": "OCR",
+    "roi": [
+      280,
+      540,
+      720,
+      175
+    ],
+    "expected": "正在[进進]入奇[迹跡]大[陆陸]|热更新|熱更新|正在更新|资源更新|資源更新|检查更新|檢查更新|正在下载|正在下載|资源下载|資源下載|下载中|下載中|正在校验|正在校驗|正在解压|正在解壓|着色器|获取资源版本|獲取資源版本|资源版本信息|資源版本信息",
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_StartGame_EntryOrLogin": {
+    "recognition": "OCR",
+    "roi": [
+      150,
+      340,
+      980,
+      360
+    ],
+    "expected": "点击.*进入游戏|点击.*开始游戏|[Tt]ap.*[Ee]nter|[Cc]lick.*[Ee]nter|^登录$|^登錄$",
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_UpdateNext": {
     "recognition": "Or",
     "any_of": [
-      "MaaNikki_StartGame_Enter", "MaaNikki_StartGame_Login",
-      "MaaNikki_StartGame_Loading", "MaaNikki_StartGame_Updating",
-      "MaaNikki_StartGame_VersionCheck",
-      "MaaNikki_MainDetected", "MaaNikki_RewardLayer", "MaaNikki_StartGame_RestartConfirm"
+      "MaaNikki_MainDetected",
+      "MaaNikki_RewardLayerPrompt",
+      "MaaNikki_StartGame_ProgressBar",
+      "MaaNikki_StartGame_EntryOrLogin",
+      "MaaNikki_StartGame_RestartConfirm",
+      "MaaNikki_RewardOverlayContinue"
     ],
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_RestartText": {
     "recognition": "OCR",
-    "roi": [485, 330, 320, 55],
+    "roi": [
+      485,
+      330,
+      320,
+      55
+    ],
     "expected": "更新完成.*请重启|更新完成.*請重啟",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_RestartButton": {
     "recognition": "OCR",
-    "roi": [545, 430, 190, 65],
+    "roi": [
+      545,
+      430,
+      190,
+      65
+    ],
     "expected": "^确认$|^確認$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_RestartConfirm": {
     "recognition": "And",
-    "all_of": ["MaaNikki_StartGame_RestartText", "MaaNikki_StartGame_RestartButton"],
+    "all_of": [
+      "MaaNikki_StartGame_RestartText",
+      "MaaNikki_StartGame_RestartButton"
+    ],
     "box_index": 1,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_StartGame_Login": {
     "recognition": "OCR",
-    "roi": [320, 340, 640, 360],
+    "roi": [
+      320,
+      340,
+      640,
+      360
+    ],
     "expected": "^登录$|^登錄$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -131,6 +275,7 @@
       "ready": "MaaNikki_StartGame_Enter",
       "source": "MaaNikki_StartGame_Login"
     },
-    "post_delay": 1000
+    "post_delay": 0,
+    "pre_delay": 0
   }
 }

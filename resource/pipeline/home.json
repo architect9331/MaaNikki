@@ -7,7 +7,8 @@
       "kind": "home"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Home_DailyAbilityPlan": {
     "recognition": "DirectHit",
@@ -15,7 +16,9 @@
     "custom_action": "nikki.daily_config",
     "custom_action_param": {
       "value": 3
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Home_StarCollectReady": {
     "recognition": "Or",
@@ -24,56 +27,113 @@
       "MaaNikki_Home_StarCollectExhaustedIcon",
       "MaaNikki_Home_StarCollectTitle"
     ],
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Home_StarCollectActive": {
     "recognition": "Custom",
     "custom_recognition": "nikki.ui_template",
     "custom_recognition_param": {
-      "roi": [1165, 15, 80, 55],
+      "roi": [
+        1165,
+        15,
+        80,
+        55
+      ],
       "template": "nikki/home/star_collect_ready.png",
-      "gray_limit": [180, 255],
+      "gray_limit": [
+        180,
+        255
+      ],
       "threshold": 0.82
     },
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Home_StarCollectExhausted": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Home_StarCollectExhaustedIcon", "MaaNikki_Home_StarCollectTitle"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Home_StarCollectExhaustedIcon",
+      "MaaNikki_Home_StarCollectTitle"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Home_StarCollectTitle": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_Home_StarCollectTitleGlyph", "MaaNikki_Home_StarCollectTitleOCR"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_Home_StarCollectTitleGlyph",
+      "MaaNikki_Home_StarCollectTitleOCR"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Home_StarCollectTitleGlyph": {
     "recognition": "Custom",
     "custom_recognition": "nikki.ui_template",
     "custom_recognition_param": {
-      "roi": [585, 105, 115, 40],
+      "roi": [
+        585,
+        105,
+        115,
+        40
+      ],
       "template": "nikki/home/star_collect_title.png",
-      "gray_limit": [175, 255],
+      "gray_limit": [
+        175,
+        255
+      ],
       "threshold": 0.76
     },
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Home_StarCollectTitleOCR": {
     "recognition": "OCR",
-    "roi": [585, 105, 115, 40],
+    "roi": [
+      585,
+      105,
+      115,
+      40
+    ],
     "expected": "^可\\s*感\\s*应\\s*陨\\s*星$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Home_StarCollectExhaustedIcon": {
     "recognition": "Custom",
     "custom_recognition": "nikki.ui_template",
     "custom_recognition_param": {
-      "roi": [1165, 15, 80, 55],
+      "roi": [
+        1165,
+        15,
+        80,
+        55
+      ],
       "template": "nikki/home/star_collect_exhausted.png",
-      "color": [[0, 0, 100], [180, 90, 220]],
+      "color": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          180,
+          90,
+          220
+        ]
+      ],
       "threshold": 0.88
     },
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Navigation_StarCollectAbility": {
     "recognition": "TemplateMatch",
@@ -84,6 +144,8 @@
       60
     ],
     "template": "game/ui/IconAbilityStarCollect.png",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

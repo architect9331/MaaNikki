@@ -51,13 +51,15 @@ class FiveStarInventory(BlessingLocker):
         self._pearpal_colors_cache: frozenset[tuple[str, str, str]] | None = None
         self._slot_rebuilds_in_run: dict[str, int] = {}
         self._slot_rebuilt_without_progress: set[str] = set()
+        self._checkpoint_durable = True
+        self._save_durable = False
 
     def pearpal_five_star_colors(self, slot=None):
         """Return valid 5-star (name, slot, color) tuples from Pear-Pal notebook."""
         if self._pearpal_colors_cache is None:
             result = set()
             try:
-                notebook = self.store.account.load().get("observations", {}).get("pearpal_notebook")
+                notebook = self.store._load_account().get("observations", {}).get("pearpal_notebook")
             except (OSError, ValueError, KeyError, TypeError):
                 notebook = None
             if isinstance(notebook, dict):
@@ -235,7 +237,7 @@ class FiveStarInventory(BlessingLocker):
             history[str(game_day())] = point
             for day in sorted(history)[:-1000]:
                 del history[day]
-        self.store.account.update(change)
+        self.store.account.update(change, durable=False)
 
     def collection_changes(self):
         if self.initial_protected is None:
@@ -374,7 +376,7 @@ class FiveStarInventory(BlessingLocker):
         if not startup and self._slot_rebuild_blocked(slot):
             raise RecheckSlot(slot, "该部位仍待核对，保留已确认进度")
         self.request_recheck(slot, "核对受影响部位的顺序及收藏")
-        self.checkpoint()
+        self._call_checkpoint(durable=False)
         self.rt.log(f"正在恢复{slot}进度。")
         old = self.organization["slots"][slot]
         unfinished = next((row for row in old if row["id"] == self.organization["unfinished"]), None)
@@ -421,7 +423,7 @@ class FiveStarInventory(BlessingLocker):
             self.organization["unfinished"] = resumed["id"] if resumed is not None else None
         if self.pending is not None and slot in (operation_scope(self.pending) or []):
             self.reconcile_change("slot_reobserved")
-        self.checkpoint()
+        self._call_checkpoint(durable=False)
         # Full-level results can merge with a more recent stack. Protect every
         # newly observed colour before auto-fill is allowed to consume it.
         if not self.read_only:
@@ -436,7 +438,7 @@ class FiveStarInventory(BlessingLocker):
                 row["anchor_eligible"] = False
                 self.protect_selected(found[1], found[3])
                 self.active = None
-                self.checkpoint()
+                self._call_checkpoint(durable=False)
         if self.organization["unfinished"] in {row["id"] for row in rows if row["locked"] and row["maximum"]}:
             self.organization["unfinished"] = None
         pearpal_slot = sorted(f"{n}|{c}" for n, s, c in self.pearpal_five_star_colors(slot))
@@ -463,12 +465,22 @@ class FiveStarInventory(BlessingLocker):
 
     def save(self, *, progress=None):
         self.report["collection"] = self.progress() if progress is None else progress
-        write_json(self.folder / "pursuit.json", self.report)
+        durable = bool(getattr(self, "_save_durable", False))
+        write_json(self.folder / "pursuit.json", self.report, durable=durable)
+
+    def _call_checkpoint(self, *, durable: bool):
+        previous = getattr(self, "_checkpoint_durable", True)
+        self._checkpoint_durable = durable
+        try:
+            self.checkpoint()
+        finally:
+            self._checkpoint_durable = previous
 
     def checkpoint(self):
         # Automatic material selection may consume any unlocked rarity <= 5.
         # Keep only individually confirmed locked keepers in the progress JSON.
         # Unknown material consumption never becomes a fabricated item delta.
+        durable = bool(getattr(self, "_checkpoint_durable", True))
         self.working["items"] = [
             {"name": name, "slot": slot, "color": color, "rarity": 5, "level": 10,
              "count": 1, "xp": 0, "xp_known": True, "identity_known": True, "color_known": True}
@@ -480,8 +492,10 @@ class FiveStarInventory(BlessingLocker):
         if self.organization is not None:
             self.organization["pending_operation"] = deepcopy(self.pending)
             self.working["organization"] = deepcopy(self.organization)
-        self.working, _ = self.store.save_scan(self.working, self.folder, source="pursuit")
-        write_json(self.folder / "inventory.json", self.working)
+        self.working, _ = self.store.save_scan(self.working, self.folder, source="pursuit", durable=durable)
+        # Local log mirrors use atomic replace without redundant fsyncs; the
+        # authoritative account snapshot above already provides crash durability.
+        write_json(self.folder / "inventory.json", self.working, durable=False)
         self.save(progress=current_progress)
 
     def begin_change(self, kind, facts, evidence, frame, *, submit=False, **details):
@@ -499,7 +513,7 @@ class FiveStarInventory(BlessingLocker):
         self.pending = operation
         if submit:
             self._live_pending = True
-        self.checkpoint()
+        self._call_checkpoint(durable=bool(submit))
         return operation
 
     def submit_change(self, operation):
@@ -508,13 +522,13 @@ class FiveStarInventory(BlessingLocker):
             raise RuntimeError("操作记录与当前待提交项不一致")
         operation["input_attempted"] = True
         self._live_pending = True
-        self.checkpoint()
+        self._call_checkpoint(durable=True)
 
     def confirm_change(self, operation, **details):
         operation.update(status="confirmed", confirmed=datetime.now().isoformat(timespec="seconds"), **details)
         self.pending = None
         self._live_pending = False
-        self.checkpoint()
+        self._call_checkpoint(durable=True)
 
     def confirm_upgrade(self, operation, old, new):
         if self.active is None:
@@ -619,7 +633,7 @@ class FiveStarInventory(BlessingLocker):
             if self.share_statistics:
                 queue_change(data, colour=self.key(facts))
         try:
-            self.store.account.update(change)
+            self.store.account.update(change, durable=False)
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.rt.log(f"颜色统计保存失败：{error}。", detail=True)
 
@@ -628,7 +642,7 @@ class FiveStarInventory(BlessingLocker):
             if self.share_statistics:
                 queue_change(data, bling=(energy, gain))
         try:
-            self.store.account.update(change)
+            self.store.account.update(change, durable=False)
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.rt.log(f"噗灵统计保存失败：{error}。", detail=True)
 
@@ -674,7 +688,7 @@ class FiveStarInventory(BlessingLocker):
             mats["inventory_updated_at"] = now
 
         try:
-            self.store.account.update(change)
+            self.store.account.update(change, durable=False)
             self._last_synced_bling = balance
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.rt.log(f"噗灵库存同步失败：{error}。", detail=True)
@@ -731,7 +745,7 @@ class FiveStarInventory(BlessingLocker):
             return
         self.organization["slots"][slot] = rows
         self.organization["next_priority"] = next_priority
-        self.checkpoint()
+        self._call_checkpoint(durable=False)
 
     def discover_prefixes(self):
         """Connect only the new prefix to the last complete order, once per slot."""
@@ -817,7 +831,7 @@ class FiveStarInventory(BlessingLocker):
             rows = self.organization["slots"][target["slot"]]
             if target["locked"] and target["maximum"]:
                 self.organization["unfinished"] = None
-                self.checkpoint()
+                self._call_checkpoint(durable=False)
                 completed_steps += 1
                 continue
             prev_unfinished = self.organization["unfinished"]
@@ -841,7 +855,7 @@ class FiveStarInventory(BlessingLocker):
                     # Both immutable boundaries were seen: a fed/merged old
                     # candidate is absent. No warehouse-wide lookup is needed.
                     rows.remove(target)
-                    self.checkpoint()
+                    self._call_checkpoint(durable=False)
                     completed_steps += 1
                     continue
                 if (target["id"] != self.organization["unfinished"]
@@ -858,7 +872,7 @@ class FiveStarInventory(BlessingLocker):
                 # position. A later ordered scan establishes its true order.
                 self.active["anchor_eligible"] = False
                 self.organization["unfinished"] = self.active["id"]
-                self.checkpoint()
+                self._call_checkpoint(durable=False)
                 if self.active["maximum"]:
                     self.protect_selected(found[1], found[3])
                     result = {"status": "upgraded", "facts": found[1]}
@@ -896,13 +910,13 @@ class FiveStarInventory(BlessingLocker):
             self.active = None
             self.organization["unfinished"] = None
             self._slot_rebuilt_without_progress.discard(target["slot"])
-            self.checkpoint()
+            self._call_checkpoint(durable=False)
         raise RuntimeError("达到本轮升级数量上限")
 
     def batch_result(self, status, **details):
         result = {"status": status, **details}
         self.report["batch_result"] = result
-        self.checkpoint()
+        self._call_checkpoint(durable=False)
         return result
 
     def prepare(self, mode, *, recover=True):
@@ -957,10 +971,15 @@ class FiveStarInventory(BlessingLocker):
         self.report.update(complete=True, phase="complete")
         # Preserve the queue, including potentially consumed stacks. Local
         # bounded lookups remove absent candidates when they are next needed.
-        self.checkpoint()
+        self._call_checkpoint(durable=True)
         self.report["inventory"] = {"published": False, "collection_saved": True,
                                     "quantity_state": "needs_rescan",
                                     "path": self.store.reference(self.store.last_scan_path)}
         self.rt.log("已保存收藏颜色、锁定状态和待处理队列；未锁定材料数量不统计，本轮直接结束。", detail=True)
-        self.save()
+        previous_save = getattr(self, "_save_durable", False)
+        self._save_durable = True
+        try:
+            self.save()
+        finally:
+            self._save_durable = previous_save
         return True

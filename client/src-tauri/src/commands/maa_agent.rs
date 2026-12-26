@@ -5,7 +5,7 @@
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -120,6 +120,72 @@ fn assign_child_to_kill_job(child: &Child) {
     }
 }
 
+/// Agent 输出批处理时间窗口：合并高频逐行日志，降低 Tauri IPC 与 WebSocket 广播频率
+const AGENT_OUTPUT_BATCH_WINDOW: Duration = Duration::from_millis(36);
+/// 单批最大行数阈值：达到后立即 flush，避免高频日志期间出现可见延迟或饥饿
+const AGENT_OUTPUT_BATCH_MAX_LINES: usize = 48;
+
+/// 带用户态缓冲的 Agent 日志文件写入器（延迟打开、批量/定时/错误 flush，避免逐行 syscall）
+struct AgentLogWriter {
+    path: PathBuf,
+    writer: Option<BufWriter<std::fs::File>>,
+    pending_lines: usize,
+    last_flush: Instant,
+}
+
+impl AgentLogWriter {
+    const BUFFER_CAPACITY: usize = 16 * 1024;
+    const FLUSH_LINE_THRESHOLD: usize = 32;
+    const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
+
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            writer: None,
+            pending_lines: 0,
+            last_flush: Instant::now(),
+        }
+    }
+
+    fn write_line(&mut self, stream: &str, line: &str, force_flush: bool) {
+        if self.writer.is_none() {
+            self.writer = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+                .ok()
+                .map(|file| BufWriter::with_capacity(Self::BUFFER_CAPACITY, file));
+        }
+        if let Some(writer) = self.writer.as_mut() {
+            let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
+            let _ = writeln!(writer, "{} [{}] {}", timestamp, stream, line);
+            self.pending_lines += 1;
+            if force_flush
+                || self.pending_lines >= Self::FLUSH_LINE_THRESHOLD
+                || self.last_flush.elapsed() >= Self::FLUSH_INTERVAL
+            {
+                let _ = writer.flush();
+                self.pending_lines = 0;
+                self.last_flush = Instant::now();
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(writer) = self.writer.as_mut() {
+            let _ = writer.flush();
+            self.pending_lines = 0;
+            self.last_flush = Instant::now();
+        }
+    }
+}
+
+impl Drop for AgentLogWriter {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 /// Agent 输出事件载荷
 #[derive(Clone, serde::Serialize)]
 pub struct AgentOutputEvent {
@@ -153,7 +219,7 @@ impl AgentOutputBatcher {
             app,
             instance_id,
             state: Mutex::new(AgentOutputBatchState {
-                lines: Vec::new(),
+                lines: Vec::with_capacity(AGENT_OUTPUT_BATCH_MAX_LINES),
                 first_stream: None,
                 has_mixed_streams: false,
                 flush_deadline: None,
@@ -178,8 +244,12 @@ impl AgentOutputBatcher {
             Some(existing) if existing != stream => state.has_mixed_streams = true,
             _ => {}
         }
-        state.flush_deadline = Some(Instant::now() + Duration::from_millis(1));
+        let reached_batch_limit = state.lines.len() >= AGENT_OUTPUT_BATCH_MAX_LINES;
         if was_empty {
+            state.flush_deadline = Some(Instant::now() + AGENT_OUTPUT_BATCH_WINDOW);
+            self.inner.notify.notify_one();
+        } else if reached_batch_limit {
+            state.flush_deadline = Some(Instant::now());
             self.inner.notify.notify_one();
         }
     }
@@ -191,7 +261,10 @@ impl AgentOutputBatcher {
                 loop {
                     if let Some(deadline) = state.flush_deadline {
                         let now = Instant::now();
-                        if deadline > now && !state.closed {
+                        if state.lines.len() < AGENT_OUTPUT_BATCH_MAX_LINES
+                            && deadline > now
+                            && !state.closed
+                        {
                             let (guard, _) = inner
                                 .notify
                                 .wait_timeout(state, deadline.duration_since(now))
@@ -203,13 +276,11 @@ impl AgentOutputBatcher {
                         if !state.lines.is_empty() {
                             let merged_line = state.lines.join("\n");
                             state.lines.clear();
+                            let first_stream = state.first_stream.take();
                             let stream = if state.has_mixed_streams {
                                 "mixed".to_string()
                             } else {
-                                state
-                                    .first_stream
-                                    .take()
-                                    .unwrap_or_else(|| "stdout".to_string())
+                                first_stream.unwrap_or_else(|| "stdout".to_string())
                             };
                             state.has_mixed_streams = false;
                             break Some((stream, merged_line));
@@ -266,6 +337,9 @@ static ANSI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07?").unwrap());
 
 fn strip_ansi_escapes(s: &str) -> String {
+    if !s.as_bytes().contains(&0x1b) {
+        return s.to_owned();
+    }
     ANSI_RE.replace_all(s, "").into_owned()
 }
 
@@ -528,17 +602,17 @@ async fn start_single_agent(
         #[cfg(windows)]
         assign_child_to_kill_job(&child);
 
-        // agent 日志文件路径（延迟创建：仅在有实际输出时才打开文件）
+        // agent 日志文件路径（延迟创建：仅在有实际输出时才打开文件，经 BufWriter 批量落盘）
         let pid = child.id();
         let log_filename = format!("mxu-agent-{}-{}.log", agent_index, pid);
-        let agent_log_path = Arc::new(get_logs_dir().join(&log_filename));
-        let log_file: Arc<Mutex<Option<std::fs::File>>> = Arc::new(Mutex::new(None));
+        let log_writer = Arc::new(Mutex::new(AgentLogWriter::new(
+            get_logs_dir().join(&log_filename),
+        )));
         let output_batcher = AgentOutputBatcher::new(app.clone(), instance_id.clone());
 
         // 在单独线程中读取 stdout
         if let Some(stdout) = child.stdout.take() {
-            let lf = log_file.clone();
-            let lf_path = agent_log_path.clone();
+            let lw = log_writer.clone();
             let batcher = output_batcher.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stdout);
@@ -550,18 +624,8 @@ async fn start_single_agent(
                         Ok(_) => {
                             let line = String::from_utf8_lossy(&buffer);
                             let clean_line = line.trim_end();
-                            if let Ok(mut guard) = lf.lock() {
-                                if guard.is_none() {
-                                    *guard = OpenOptions::new()
-                                        .create(true)
-                                        .append(true)
-                                        .open(lf_path.as_ref())
-                                        .ok();
-                                }
-                                if let Some(file) = guard.as_mut() {
-                                    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
-                                    let _ = writeln!(file, "{} [stdout] {}", timestamp, clean_line);
-                                }
+                            if let Ok(mut guard) = lw.lock() {
+                                guard.write_line("stdout", clean_line, false);
                             }
                             info!(target: "agent", "[agent#{}][stdout] {}", agent_index, clean_line);
                             batcher.enqueue("stdout", clean_line);
@@ -569,13 +633,15 @@ async fn start_single_agent(
                         Err(_) => break,
                     }
                 }
+                if let Ok(mut guard) = lw.lock() {
+                    guard.flush();
+                }
             });
         }
 
         // Stderr thread
         if let Some(stderr) = child.stderr.take() {
-            let lf = log_file.clone();
-            let lf_path = agent_log_path.clone();
+            let lw = log_writer.clone();
             let batcher = output_batcher.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stderr);
@@ -587,24 +653,17 @@ async fn start_single_agent(
                         Ok(_) => {
                             let line = String::from_utf8_lossy(&buffer);
                             let clean_line = line.trim_end();
-                            if let Ok(mut guard) = lf.lock() {
-                                if guard.is_none() {
-                                    *guard = OpenOptions::new()
-                                        .create(true)
-                                        .append(true)
-                                        .open(lf_path.as_ref())
-                                        .ok();
-                                }
-                                if let Some(file) = guard.as_mut() {
-                                    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
-                                    let _ = writeln!(file, "{} [stderr] {}", timestamp, clean_line);
-                                }
+                            if let Ok(mut guard) = lw.lock() {
+                                guard.write_line("stderr", clean_line, true);
                             }
                             warn!(target: "agent", "[agent#{}][stderr] {}", agent_index, clean_line);
                             batcher.enqueue("stderr", clean_line);
                         }
                         Err(_) => break,
                     }
+                }
+                if let Ok(mut guard) = lw.lock() {
+                    guard.flush();
                 }
             });
         }
@@ -1215,14 +1274,19 @@ pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(
 
 /// 停止所有 Agent 并断开连接 — Tauri invoke 入口，委托给 stop_agent_impl
 #[tauri::command]
-pub fn maa_stop_agent(
+pub async fn maa_stop_agent(
     app: tauri::AppHandle,
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<(), String> {
-    stop_agent_impl(&state, &instance_id)?;
-    super::maa_core::schedule_release_idle_desktop_controller(&app, &state, &instance_id);
-    Ok(())
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        stop_agent_impl(&state, &instance_id)?;
+        super::maa_core::schedule_release_idle_desktop_controller(&app, &state, &instance_id);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(all(test, not(windows)))]

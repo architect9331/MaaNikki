@@ -90,19 +90,37 @@ class UpgradeUI:
     def text(self, field, frame):
         return clean_text(self.rt.text(self._field_roi(field), image=frame))
 
+    def _same_roi_pixels(self, first, second, roi):
+        same_fn = getattr(self.owner, "same_pixels", None)
+        if callable(same_fn):
+            return bool(same_fn(first, second, roi))
+        return False
+
     def read(self, generation, keys=("name", "level", "xp", "maxed")):
         previous = None
-        for _ in range(8):
+        prev_frame = None
+        rois = {key: self._field_roi(key) for key in keys}
+        for attempt in range(8):
             self.rt.check_focus()
             focus_gen = self.rt._focus_generation
             frame = self.frame(generation)
-            fields = {key: self.text(key, frame) for key in keys}
+            if previous is not None and prev_frame is not None:
+                # Independent fresh capture with unchanged field pixels: reuse
+                # prior deterministic OCR instead of running 4-6 redundant passes.
+                fields = {
+                    key: (previous[key] if self._same_roi_pixels(prev_frame, frame, rois[key])
+                          else self.text(key, frame))
+                    for key in keys
+                }
+            else:
+                fields = {key: self.text(key, frame) for key in keys}
             self.owner.check_generation(generation)
             if fields == previous:
                 self._last_read_focus_gen = focus_gen
                 return fields, frame
             previous = fields
-            if not self.rt.pause(.2):
+            prev_frame = frame
+            if not self.rt.pause(.10 if attempt == 0 else .15):
                 raise IncompleteObservation("升级信息核对中断")
         raise IncompleteObservation("升级页面信息未稳定")
 
@@ -291,7 +309,8 @@ class UpgradeUI:
         needed) a unique catalog color on the solid beige panel.
         """
         previous = None
-        for _ in range(8):
+        prev_frame = None
+        for attempt in range(8):
             self.rt.check_focus()
             frame = self.rt.capture()
             self.owner.check_generation(generation)
@@ -307,10 +326,15 @@ class UpgradeUI:
             self.owner.check_generation(generation)
             if not zhencai or not zhencai.hit:
                 raise IncompleteObservation("臻彩进阶页面特征未确认")
-            fields = (
-                clean_text(self.rt.text(ZHENCAI_TITLE_ROI, image=frame)).translate(TEXT_NORMALIZATION),
-                clean_text(self.rt.text(ZHENCAI_COLOR_ROI, image=frame)),
-            )
+            if (previous is not None and prev_frame is not None
+                    and self._same_roi_pixels(prev_frame, frame, ZHENCAI_TITLE_ROI)
+                    and (not need_color or self._same_roi_pixels(prev_frame, frame, ZHENCAI_COLOR_ROI))):
+                fields = previous
+            else:
+                fields = (
+                    clean_text(self.rt.text(ZHENCAI_TITLE_ROI, image=frame)).translate(TEXT_NORMALIZATION),
+                    clean_text(self.rt.text(ZHENCAI_COLOR_ROI, image=frame)) if need_color else "",
+                )
             self.owner.check_generation(generation)
             title_text, color_text = fields
             # Do not treat fading-in empty right-panel fields as a stabilized mismatch.
@@ -339,7 +363,8 @@ class UpgradeUI:
                         raise RuntimeError("臻彩进阶页颜色不在当前图鉴中")
                 return color, frame
             previous = fields if fields_populated else None
-            if not self.rt.pause(0.2):
+            prev_frame = frame if fields_populated else None
+            if not self.rt.pause(0.10 if fields_populated and attempt == 0 else 0.16):
                 raise IncompleteObservation("臻彩进阶信息核对中断")
         raise IncompleteObservation("臻彩进阶页面信息未稳定")
 
@@ -480,29 +505,31 @@ class UpgradeUI:
     def _ensure_five_star_filter(self, frame, page_gen):
         text = self.text("material_filter", frame)
         self.owner.check_generation(page_gen)
-        if not re.fullmatch(FILTER, text):
-            selected = False
-            for _ in range(2):
+        if re.fullmatch(FILTER, text):
+            # Already verified on the settled pre-fill frame; skip redundant re-capture & OCR.
+            return frame
+        selected = False
+        for _ in range(2):
+            self.owner.check_generation(page_gen)
+            if not self.rt.action("Click", target=self.layout["material_filter"]):
+                continue
+            if not self.rt.pause(0.35):
                 self.owner.check_generation(page_gen)
-                if not self.rt.action("Click", target=self.layout["material_filter"]):
-                    continue
-                if not self.rt.pause(0.35):
-                    self.owner.check_generation(page_gen)
-                    raise IncompleteObservation("升级素材筛选切换中断")
-                deadline = time.monotonic() + 1.5
-                while not self.rt.stopped and time.monotonic() < deadline:
-                    self.owner.check_generation(page_gen)
-                    if self.rt.click_text("^" + FILTER + "$", self.layout["filter_choices"]):
-                        selected = True
-                        break
-                    if not self.rt.pause(0.2):
-                        self.owner.check_generation(page_gen)
-                        raise IncompleteObservation("升级素材筛选选择中断")
-                if selected:
+                raise IncompleteObservation("升级素材筛选切换中断")
+            deadline = time.monotonic() + 1.5
+            while not self.rt.stopped and time.monotonic() < deadline:
+                self.owner.check_generation(page_gen)
+                if self.rt.click_text("^" + FILTER + "$", self.layout["filter_choices"]):
+                    selected = True
                     break
-            if not selected:
-                self.owner.check_generation(page_gen)
-                raise RuntimeError("未能选择五星及以下升级素材")
+                if not self.rt.pause(0.2):
+                    self.owner.check_generation(page_gen)
+                    raise IncompleteObservation("升级素材筛选选择中断")
+            if selected:
+                break
+        if not selected:
+            self.owner.check_generation(page_gen)
+            raise RuntimeError("未能选择五星及以下升级素材")
         for attempt in range(6):
             self.owner.check_generation(page_gen)
             frame = self.frame(page_gen)
@@ -562,7 +589,7 @@ class UpgradeUI:
                     # text is not a reliable OCR gate; verify the resulting count below.
                     self.owner.check_generation(page_gen)
                     if (not self.rt.action("Click", target=self.layout["auto_fill"])
-                            or not self.rt.pause(.5)):
+                            or not self.rt.pause(.25)):
                         raise RuntimeError("未能一键放入升级素材")
                     fields, frame = self.read(page_gen, ("name", "level", "bling", "cost", "material_count", "material_filter"))
                     submit_focus_gen = self._last_read_focus_gen
