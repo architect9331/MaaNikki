@@ -34,6 +34,7 @@ class FarmingTests(unittest.TestCase):
         rt._locate_camp = Mock(return_value=self.pose)
         rt.capture = Mock(return_value=object())
         self.ready = self.enterContext(patch.object(farm, "burst_ready", return_value=True))
+        self.enterContext(patch.object(farm, "MAC_FOLLOW_BY_SCREEN", False))
         rt.hit = Mock(return_value=True)
         self.enterContext(patch.object(farm, "reference_frame", side_effect=lambda frame: frame))
         locator = Mock()
@@ -629,6 +630,147 @@ class FarmingTests(unittest.TestCase):
         refresh.assert_called_once()
         self.assertEqual([c.args[1].code for c in rt._hold_binding.call_args_list], [17, 84])
         self.assertIn("按 T 后", farm.write_json.call_args.args[1]["stop_reason"])
+
+    def _mac_follow(self, *, hud=lambda now: True, banner=lambda now, presses: False,
+                    inspect=None, stop_mode="bling_cap"):
+        """Run the macOS follow-up against a simulated clock; return press times."""
+        rt, now, presses = self.rt, [100.0], []
+        stats = {"stop_mode": stop_mode, "bling_capped": False, "thread_capped": False, "generic_capped": False}
+
+        def advance(seconds, **kwargs):
+            now[0] += seconds
+
+        rt._wait_and_poll_toasts.side_effect = lambda inputs, seconds, *a, **k: advance(seconds)
+        rt._hold_binding.side_effect = lambda inputs, key, seconds: presses.append(round(now[0] - 100.0, 2))
+        rt.hit.side_effect = lambda *a, **k: hud(now[0] - 100.0)
+        if inspect:
+            rt._inspect_drops_and_caps.side_effect = lambda frame, stats, **k: inspect(stats, presses)
+        inputs = Mock()
+        inputs.wait.side_effect = advance
+        with patch.object(farm, "time") as clock, \
+             patch.object(farm, "spirit_visible", side_effect=lambda rt, frame: banner(now[0] - 100.0, presses)):
+            clock.monotonic.side_effect = lambda: now[0]
+            try:
+                rt._follow_dragon_by_screen(inputs, stats, [0.0], parse_key("R"), "R")
+            except NavigationError as error:
+                return presses, str(error)
+        return presses, None
+
+    def test_mac_presses_follow_key_without_settle_wait(self):
+        presses, error = self._mac_follow(banner=lambda now, presses: bool(presses) and now >= presses[0] + 0.5)
+        self.assertIsNone(error)
+        self.assertEqual(len(presses), 1)
+        self.assertLess(presses[0], 2.6)
+
+    def test_mac_waits_for_cutscene_then_repeats_ignored_follow_key(self):
+        # HUD returns after 7 s and the burst swallows the key for another 2.5 s.
+        presses, error = self._mac_follow(
+            hud=lambda now: now >= 7,
+            banner=lambda now, presses: any(9.5 <= at <= now - 0.5 for at in presses))
+        self.assertIsNone(error)
+        self.assertGreaterEqual(presses[0], 7)
+        self.assertGreaterEqual(presses[-1], 9.5)
+        self.assertLess(presses[-1], 11)
+        self.assertTrue(all(b - a >= farm.MAC_FOLLOW_RETRY_SECONDS - 0.01 for a, b in zip(presses, presses[1:])))
+
+    def test_mac_never_presses_again_while_hud_is_hidden(self):
+        presses, error = self._mac_follow(hud=lambda now: now < 3)
+        self.assertEqual(len(presses), 1)
+        self.assertIn("按 R 后", error)
+
+    def test_mac_ignores_banner_before_first_press(self):
+        presses, error = self._mac_follow(banner=lambda now, presses: True)
+        self.assertIsNone(error)
+        self.assertEqual(len(presses), 1)
+
+    def test_mac_missing_banner_stops_after_timeout(self):
+        presses, error = self._mac_follow()
+        self.assertIn("按 R 后", error)
+        self.assertLessEqual(presses[-1] - presses[0], farm.DRAGON_SPIRIT_TIMEOUT_SECONDS)
+
+    def test_mac_missing_hud_still_presses_once_after_timeout(self):
+        presses, error = self._mac_follow(hud=lambda now: False)
+        self.assertEqual(len(presses), 1)
+        self.assertGreaterEqual(presses[0], farm.DRAGON_BURST_HUD_TIMEOUT_SECONDS)
+        self.assertIn("按 R 后", error)
+
+    def test_mac_cap_before_follow_key_presses_once_without_banner(self):
+        presses, error = self._mac_follow(inspect=lambda stats, presses: stats.update(bling_capped=True))
+        self.assertIsNone(error)
+        self.assertEqual(len(presses), 1)
+
+    def test_mac_round_lands_before_next_calendar(self):
+        self.ready.return_value = False
+        rt, events = self.rt, []
+        rt._hold_binding.side_effect = lambda inputs, key, seconds: events.append(key.code)
+        with patch.object(farm, "MAC_FOLLOW_BY_SCREEN", True), \
+             patch.object(farm, "landed", side_effect=lambda frame: events.append("land") or True), \
+             patch.object(farm, "refresh_monsters",
+                          side_effect=lambda rt, just_landed=False: events.append(("calendar", just_landed))), \
+             patch.object(rt, "_wait_dragon_return"), patch.object(farm, "spirit_visible", return_value=True):
+            self.assertTrue(rt.run({"suit": "dragonbone", "rounds": 2}))
+        self.assertEqual(events, [("calendar", False), 17, 82, "land", ("calendar", True), 17, 82, "land"])
+
+    def test_calendar_opens_at_once_after_landing_with_full_fallback(self):
+        for landed, opened, full_checks in ((True, True, 0), (True, False, 1), (False, True, 1)):
+            rt = Mock(stopped=False)
+            rt.ui.wait_page.return_value = opened
+            with self.subTest(landed=landed, opened=opened), patch.object(db, "_open_contest"), \
+                 patch.object(db, "_click"), patch.object(db, "_wait"), patch.object(db, "_open_pause_menu"):
+                db.refresh_monsters(rt, just_landed=landed)
+            self.assertEqual(rt.ui.calendar.call_count, full_checks)
+            self.assertEqual(call("calendar", 0) in rt.key.call_args_list, landed)
+
+    def test_mac_aligns_only_after_the_contest(self):
+        for mac, expected in ((True, ["calendar", "align"]), (False, ["align", "calendar", "align"])):
+            events = []
+            with self.subTest(mac=mac), patch.object(farm, "MAC_FOLLOW_BY_SCREEN", mac), \
+                 patch.object(farm, "refresh_monsters", side_effect=lambda rt: events.append("calendar")), \
+                 patch.object(farm, "spirit_visible", return_value=True), patch.object(farm, "landed", return_value=True), \
+                 patch.object(self.rt, "_wait_dragon_return"), \
+                 patch.object(self.rt, "_align_dragon", side_effect=lambda *a: events.append("align")):
+                self.rt._dragon_round(Mock(), {"initial_heading": 359, "stop_mode": "bling_cap", "bling_capped": False,
+                                               "thread_capped": False, "generic_capped": False})
+            self.assertEqual(events, expected)
+
+    def _mac_landing(self, frames):
+        """Return how long the landing wait took on a simulated clock."""
+        rt, now = self.rt, [100.0]
+        rt.capture = Mock(side_effect=lambda: frames(now[0] - 100.0))
+        inputs = Mock()
+        inputs.wait.side_effect = lambda seconds, **kwargs: now.__setitem__(0, now[0] + seconds)
+        stats = {"stop_mode": "bling_cap", "bling_capped": False, "thread_capped": False, "generic_capped": False}
+        with patch.object(farm, "time") as clock, patch.object(farm, "landed", side_effect=lambda frame: frame):
+            clock.monotonic.side_effect = lambda: now[0]
+            rt._wait_dragon_landing(inputs, stats, [0.0])
+        return now[0] - 100.0
+
+    def test_mac_landing_follows_the_jump_icon(self):
+        for seconds in (0.5, 2.7, 4.0):
+            with self.subTest(seconds=seconds):
+                self.assertAlmostEqual(self._mac_landing(lambda now: now >= seconds), seconds, delta=0.06)
+
+    def test_mac_landing_skips_missing_frames(self):
+        frames = iter([None, None, False, True])
+        self.assertAlmostEqual(self._mac_landing(lambda now: next(frames)), 0.15)
+
+    def test_mac_landing_wait_is_bounded(self):
+        self.assertAlmostEqual(self._mac_landing(lambda now: False), farm.MAC_LANDING_TIMEOUT_SECONDS, delta=0.11)
+
+    def test_mac_landing_stops_at_cap(self):
+        self.rt._inspect_drops_and_caps.side_effect = lambda frame, stats, **k: stats.update(bling_capped=True)
+        self.assertEqual(self._mac_landing(lambda now: False), 0.0)
+
+    def test_landed_needs_pink_hair_of_icon_size(self):
+        frame = np.full((720, 1280, 3), (90, 130, 140), np.uint8)
+        self.assertFalse(db.landed(frame))
+        frame[630:640, 1192:1210] = (205, 200, 245)
+        self.assertTrue(db.landed(frame))
+        frame[:] = (205, 200, 245)
+        self.assertFalse(db.landed(frame))
+        frame[:] = (240, 245, 250)
+        self.assertFalse(db.landed(frame))
+        self.assertFalse(db.landed(frame[:80, :200]))
 
     def test_pause_retries_only_after_stable_arena(self):
         rt = Mock(stopped=False, _focus_generation=0)

@@ -62,7 +62,7 @@ from navigation.vision import Locator
 from task_control import task_time as time
 
 from . import shadow_staff
-from .dragonbone import burst_ready, refresh_monsters, spirit_visible
+from .dragonbone import burst_ready, landed, refresh_monsters, spirit_visible
 from .route_test import RouteTest
 from .runtime import RESOURCE, Runtime
 from .settings import ROOT, foreground_inputs as inputs_allowed
@@ -118,6 +118,18 @@ DRAGON_BURST_SETTLE_SECONDS = 3.0
 # She lands about 2.8 s after the banner; Windows can open the calendar in ~0.3 s after perf opts,
 # so leave enough margin to avoid entering mid-air ("当前状态无法进入").
 DRAGON_LANDING_SECONDS = 3.2
+
+# macOS: press the follow key as soon as the HUD is back, and press again until 「心向万灵」 shows.
+# This fits both burst-animation settings, while a fixed wait has to cover the slower one.
+MAC_FOLLOW_BY_SCREEN = sys.platform == "darwin"
+# With the animation off, R works from about 2.5 s after the burst key. Do not press earlier: at 1.7 s
+# it is usually ignored, but once it cut the burst short and that round dropped nothing.
+MAC_FOLLOW_EARLIEST_SECONDS = 2.2
+# The banner shows about 0.5 s after an accepted press.
+MAC_FOLLOW_RETRY_SECONDS = 1.2
+DRAGON_SPIRIT_TIMEOUT_SECONDS = 12.0
+# The jump icon returns about 2.7 s after the banner. Continue anyway if it is never recognised.
+MAC_LANDING_TIMEOUT_SECONDS = 5.0
 
 MAX_CONSECUTIVE_REALM_FAILURES = 3
 MAX_REVIVE_RECOVERIES = 3
@@ -1309,12 +1321,16 @@ class JusenDockFarmRun(Runtime):
 
     def _dragon_round(self, inputs, stats, *, burst_binding: Binding | None = None,
                       follow_binding: Binding | None = None):
-        bearing = stats["initial_heading"]
-        self._align_dragon(inputs, bearing)
-        if self.stopped:
-            return
+        if not MAC_FOLLOW_BY_SCREEN:
+            # The attack aligns again after the contest, so macOS skips this slow camera turn.
+            self._align_dragon(inputs, stats["initial_heading"])
+            if self.stopped:
+                return
         self.log("正在进入奇迹之冠争锋赛刷新怪物…", detail=True)
-        refresh_monsters(self)
+        if stats.pop("just_landed", False):
+            refresh_monsters(self, just_landed=True)
+        else:
+            refresh_monsters(self)
         self._wait_dragon_return()
         if self.stopped:
             return
@@ -1354,6 +1370,11 @@ class JusenDockFarmRun(Runtime):
         self.log(f"已确认龙骨镜头方向，按 {burst_label} 释放大招。", detail=True)
         self._hold_binding(inputs, burst_key, 0.12)
         last_poll = [0.0]
+        if MAC_FOLLOW_BY_SCREEN:
+            self._follow_dragon_by_screen(inputs, stats, last_poll, follow_key, follow_label)
+            if not self.stopped and not self._should_stop_on_cap(stats["stop_mode"], stats):
+                self._wait_dragon_landing(inputs, stats, last_poll)
+            return
         for _ in range(4):
             self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
 
@@ -1369,6 +1390,64 @@ class JusenDockFarmRun(Runtime):
                 self._wait_and_poll_toasts(
                     inputs, DRAGON_LANDING_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
                 )
+
+    def _wait_dragon_landing(self, inputs, stats, last_poll):
+        """Wait for the jump icon: the contest refuses entry while she is still falling."""
+        started = time.monotonic()
+        while not self.stopped and time.monotonic() - started < MAC_LANDING_TIMEOUT_SECONDS:
+            frame = self.capture()
+            now = time.monotonic()
+            if frame is not None and now - last_poll[0] >= _TOAST_POLL_MIN_INTERVAL_S:
+                last_poll[0] = now
+                self._inspect_drops_and_caps(frame, stats, check_center_notice=True)
+                if self._should_stop_on_cap(stats["stop_mode"], stats):
+                    return
+            if frame is not None and landed(frame):
+                self.log(f"已确认角色落地（用时 {now - started:.1f} 秒）。", detail=True)
+                stats["just_landed"] = True
+                return
+            inputs.wait(0.05, restore=False)
+        if not self.stopped:
+            self.log("未识别到落地后的跳跃图标，继续下一步。", detail=True)
+
+    def _follow_dragon_by_screen(self, inputs, stats, last_poll, follow_key, follow_label):
+        """Press the follow key while the HUD is visible until the spirit banner confirms it."""
+        self._wait_and_poll_toasts(
+            inputs, MAC_FOLLOW_EARLIEST_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
+        )
+        started = time.monotonic()
+        first_press = last_press = None
+        presses = stable = 0
+        while not self.stopped:
+            frame = self.capture()
+            now = time.monotonic()
+            if frame is not None and now - last_poll[0] >= _TOAST_POLL_MIN_INTERVAL_S:
+                last_poll[0] = now
+                self._inspect_drops_and_caps(frame, stats, check_center_notice=True)
+            # The first press completes the attack, so a cap only ends the wait after it.
+            if presses and self._should_stop_on_cap(stats["stop_mode"], stats):
+                return
+            if presses and frame is not None and spirit_visible(self, frame):
+                self.log(f"已确认「心向万灵」，本轮龙骨攻击完成（按 {follow_label} {presses} 次）。", detail=True)
+                return
+            if presses and now - first_press >= DRAGON_SPIRIT_TIMEOUT_SECONDS:
+                raise NavigationError(
+                    f"按 {follow_label} 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
+            hud = frame is not None and bool(self.hit("MaaNikki_MainDetected", image=frame))
+            stable = stable + 1 if hud else 0
+            hud_missing = not presses and now - started >= DRAGON_BURST_HUD_TIMEOUT_SECONDS
+            if (stable >= 2 or hud_missing) and (
+                not presses or now - last_press >= MAC_FOLLOW_RETRY_SECONDS
+            ) and not self.stopped:
+                if hud_missing and stable < 2:
+                    self.log("龙骨大招动画后未确认主界面，仍按收尾键继续。", detail=True)
+                self._hold_binding(inputs, follow_key, 0.12)
+                presses += 1
+                last_press = time.monotonic()
+                if first_press is None:
+                    first_press = last_press
+                    self.log(f"龙骨大招释放后按 {follow_label}，等待右上角「心向万灵」。", detail=True)
+            inputs.wait(0.1, restore=False)
 
     def _wait_dragon_burst_end(self, inputs, stats, last_poll):
         """Wait for the HUD to return: the game drops the follow key during the burst cutscene."""
