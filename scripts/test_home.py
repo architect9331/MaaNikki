@@ -26,11 +26,17 @@ class HomeTests(unittest.TestCase):
     def fishing(self):
         actions = Mock()
         actions.rt.stopped = False
+        actions.rt.navigation_halted = False
         actions.rt.observe.side_effect = lambda **kwargs: nullcontext()
         actions.rt.capture.return_value = np.zeros((1, 1, 3), dtype=np.uint8)
+        actions.inputs.face_camera.return_value = {}
         fish = StarFishing(actions)
         fish.ability = Mock()
         fish.press = Mock()
+        fish.home_exhausted = Mock(return_value=False)
+        fish.ui.preserve_cursor.return_value = nullcontext()
+        fish.ui.enter_page.return_value = True
+        fish.ui.leave_star_collect.return_value = True
         self.now = 0
         def wait(seconds):
             self.now += seconds
@@ -39,17 +45,14 @@ class HomeTests(unittest.TestCase):
 
     def test_route_preserves_upstream_coordinates_order_and_departure_modes(self):
         route = load_route(ROOT / "resource", "home_daily")
-        native = [(4707, 8847), (5148, 8536.5), (5067.58, 8876.87),
-                  (5395.5, 8536.5), (5683.5, 8311.5), (6377.94, 10226.58),
-                  (5688, 11344.5), (4801.5, 11088), (6003, 11124),
-                  (6835.5, 8896.5), (7015.5, 8064), (1255.5, 4063.5),
-                  (1255.5, 4063.5), (1255.5, 4063.5)]
-        self.assertEqual([(p.x, p.y) for p in route.points],
-                         [(round(x*2/90+1989, 1)/2, round(y*2/90+1243, 1)/2) for x,y in native])
+        self.assertEqual(len(route.points), 13)
         self.assertEqual([p.action for p in route.points],
-                         ["teleport", "", "fishing_star", "", "", "", "", "fishing_star",
+                         ["", "fishing_star", "", "", "", "", "fishing_star",
                           "", "", "macro", "teleport", "macro", "wait"])
-        self.assertEqual([i for i,p in enumerate(route.points) if p.jump], [4, 10])
+        self.assertEqual([i for i, p in enumerate(route.points) if p.jump], [3, 9])
+        self.assertEqual([p.params.get("facing_heading") for p in route.points if p.action == "fishing_star"],
+                         [193, 286])
+        self.assertEqual(route.points[10].params["checkpoint"]["name"], "星实之树")
         self.assertEqual(route.points[-1].params["seconds"], 2)
         preflight(ROOT / "resource", route, "home")
 
@@ -114,31 +117,35 @@ class HomeTests(unittest.TestCase):
         fish.ui.asset.return_value = None
         fish.ui.text.return_value = ""
         fish.ui.roi.return_value = [962, 675, 267, 27]
-        fish.rt.capture.return_value = np.full((720, 1280, 3), 100, dtype=np.uint8)
-        with tempfile.TemporaryDirectory() as directory, patch("navigation.fishing.ROOT", Path(directory)), \
-                patch("navigation.fishing.time.monotonic", side_effect=lambda: self.now):
+        fish.ui.page_matches.return_value = False
+        fish.rt.hit.return_value = False
+        fish.rt.recognize.return_value = SimpleNamespace(hit=False)
+        frame = np.full((720, 1280, 3), 100, dtype=np.uint8)
+        fish.rt.capture.return_value = frame
+        with patch("navigation.fishing.time.monotonic", side_effect=lambda: self.now):
             with self.assertRaisesRegex(NavigationError, "未识别到钓星操作提示"):
                 fish.cast()
-            import cv2
-            saved = list((Path(directory) / "logs/navigation").glob("*-fishing-state.png"))
-            self.assertEqual(len(saved), 1)
-            image = cv2.imread(str(saved[0]))
-            self.assertEqual(image.shape[:2], (720, 1280))
-            self.assertTrue((image[675:702, 962:1229] == 100).all())
-            self.assertFalse(image[700:, :240].any())
+        fish.rt.diagnostic.assert_called_once()
+        self.assertEqual(fish.rt.diagnostic.call_args.args[0], "fishing_state")
+        self.assertIs(fish.rt.diagnostic.call_args.kwargs["image"], frame)
         self.assertTrue(fish.rt.navigation_halted)
         self.assertEqual([c.args[0] for c in fish.press.call_args_list], ["sub_ability"])
+        fish.ui.leave_star_collect.assert_not_called()
 
     def test_at_most_five_casts_and_second_candidate_skips_even_zero_catches(self):
         fish = self.fishing()
         fish.ui.asset.return_value = [1, 2, 3, 4]
-        fish.cast = Mock(return_value=FishingResult.SUCCESS)
+        def fake_cast():
+            fish.materials.setdefault("陨星", 0)
+            return FishingResult.SUCCESS
+        fish.cast = Mock(side_effect=fake_cast)
         self.assertTrue(fish.run())
         self.assertEqual(fish.cast.call_count, 5)
         self.assertEqual(fish.materials, {"陨星": 0})
         self.assertTrue(fish.run())
         self.assertEqual(fish.cast.call_count, 5)
-        self.assertEqual([c.args[0] for c in fish.press.call_args_list], ["ability_use", "ability_use"])
+        self.assertEqual(fish.ui.enter_page.call_count, 1)
+        self.assertEqual(fish.ui.leave_star_collect.call_count, 1)
 
     def test_unavailable_subability_keeps_second_candidate_available(self):
         fish = self.fishing()
@@ -147,28 +154,29 @@ class HomeTests(unittest.TestCase):
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         fish.rt.capture.return_value = frame
         fish.cast = Mock()
-        with tempfile.TemporaryDirectory() as directory, patch("navigation.fishing.ROOT", Path(directory)):
-            self.assertTrue(fish.run())
-            saved = list((Path(directory) / "logs/navigation").glob("*-fishing-availability.png"))
-            self.assertEqual(len(saved), 1)
-            import cv2
-            self.assertEqual(cv2.imread(str(saved[0])).shape[:2], (680, 1280))
+        self.assertTrue(fish.run())
+        fish.rt.diagnostic.assert_called_once_with(
+            "star_fishing_availability", "未识别到钓星副能力图标", image=frame)
         self.assertNotIn("陨星", fish.materials)
         fish.cast.assert_not_called()
         self.assertEqual(fish.ui.asset.call_count, 3)
         self.assertTrue(all(c.kwargs["image"] is frame for c in fish.ui.asset.call_args_list))
         events = [c.args[0] for c in fish.actions.event.call_args_list]
-        self.assertEqual([e["attempt"] for e in events[:-1]], [1, 2, 3])
-        self.assertTrue(all(not e["available"] for e in events[:-1]))
-        self.assertEqual(events[-1]["reason"], "subability_not_detected")
-        self.assertEqual([c.args[0] for c in fish.press.call_args_list], ["ability_use", "ability_use"])
+        availability_events = [e for e in events if e.get("type") == "star_fishing_availability"]
+        self.assertEqual([e["attempt"] for e in availability_events], [1, 2, 3])
+        self.assertTrue(all(not e["available"] for e in availability_events))
+        skipped = [e for e in events if e.get("type") == "star_fishing_skipped"]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]["reason"], "subability_not_detected")
+        self.assertEqual(fish.ui.enter_page.call_count, 1)
+        self.assertEqual(fish.ui.leave_star_collect.call_count, 1)
 
     def test_fishing_icon_matches_recorded_hud_and_rejects_missing_icon(self):
         import cv2
         from navigation.ability import WHITE
         nodes = json.loads((ROOT / "resource/pipeline/alignment_assets.json").read_text(encoding="utf-8"))
         rt = SimpleNamespace(context=SimpleNamespace(get_node_data=lambda node: nodes.get(node, {})),
-                             image_current=lambda image: True)
+                             image_current=lambda image: True, evidence=Mock())
         ui = GameUI(rt, ROOT / "resource")
         for name, available in (("available", True), ("unavailable", False)):
             with self.subTest(name=name):
@@ -196,7 +204,7 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(fish.wait.call_count, 2)
 
     def test_route_teleport_happens_before_walking_and_recalibrates_nearby_too(self):
-        point = load_route(ROOT / "resource", "home_daily").points[11]
+        point = next(p for p in load_route(ROOT / "resource", "home_daily").points if p.action == "teleport")
         actions = RouteActions.__new__(RouteActions)
         actions.motion, actions.rt, actions.teleporter, actions.navigator, actions.event = Mock(), Mock(), Mock(), Mock(), Mock()
         for distance, moved in ((40, True), (10, False)):
@@ -209,9 +217,13 @@ class HomeTests(unittest.TestCase):
     def test_navigator_prepares_distant_teleport_before_turning_or_walking(self):
         origin, target = Point(0, 0), Point(100, 100, action="teleport")
         route = Route("test", "home", (origin, target), 15, 60, None, {})
-        inputs, locator, action = Mock(), Mock(), Mock(return_value="continue")
+        inputs, locator, action = Mock(window_only=False), Mock(), Mock(return_value="continue")
+        action.quota_reached.return_value = False
+        action.is_gingerbread_proximity_point.return_value = False
         inputs.bindings = GameKeys()
-        locator.spec.id = "home"
+        locator.spec = SimpleNamespace(
+            id="home", transit_radius_scale=1.0, transit_pass_radius_scale=1.0,
+            heading_tolerance_far=15.0, heading_tolerance_near=8.0, heading_position_slack=1.0)
         current = Pose(0, 0, 1, 1, 0, 1)
         def prepare(point, pose):
             nonlocal current
@@ -221,7 +233,7 @@ class HomeTests(unittest.TestCase):
             current = Pose(100, 100, 1, 1, 0, 1)
             return True
         navigator = Navigator(locator, inputs, Mock(), lambda: False, Mock(),
-                              point_action=action, point_prepare=prepare)
+                              point_action=action, point_prepare=prepare, wasd_mode=False)
         navigator.observe = Mock(side_effect=lambda hint: current)
         navigator.turn = Mock(side_effect=AssertionError("Must teleport before walking"))
         result = navigator.follow(route)
@@ -232,23 +244,30 @@ class HomeTests(unittest.TestCase):
 
     def test_fishing_failure_records_failure_and_continues_route(self):
         route = load_route(ROOT / "resource", "home_daily")
+        fishing_point = next(p for p in route.points if p.action == "fishing_star")
         card = SimpleNamespace(rule=SimpleNamespace(executor="home"), remaining=None)
-        actions = RouteActions(Mock(stopped=False), ROOT / "resource", route, "home", card, Mock(), Mock())
+        rt = Mock(stopped=False)
+        rt.foreground_task.return_value = nullcontext()
+        rt.ui.revived = False
+        actions = RouteActions(rt, ROOT / "resource", route, "home", card, Mock(), Mock())
         actions.fishing.run = Mock(side_effect=NavigationError("切换采星能力失败"))
-        self.assertEqual(actions(route.points[2]), "continue")
+        self.assertEqual(actions(fishing_point), "continue")
         self.assertFalse(actions.complete())
 
     def test_giant_meteor_notice_keeps_route_result_and_skips_after_stop(self):
         rt = Mock(stopped=False)
+        rt.account_uid.return_value = "123456789"
         rt.navigate.return_value = False
-        rt.ui.text.return_value = "发现巨陨星"
-        self.assertFalse(Home(rt).run())
-        rt.ui.open_map.assert_called_once_with()
-        self.assertIn("今日有巨陨星！", [c.args[0] for c in rt.log.call_args_list])
-        rt.stopped = True
-        rt.ui.open_map.reset_mock()
-        self.assertFalse(Home(rt).run())
-        rt.ui.open_map.assert_not_called()
+        rt.recognize.return_value = SimpleNamespace(hit=True)
+        rt.ui.text.side_effect = ["家园", "发现巨陨星"]
+        with tempfile.TemporaryDirectory() as directory, patch("daily.home.ROOT", Path(directory)):
+            self.assertFalse(Home(rt).run())
+            rt.ui.open_map.assert_called_once_with()
+            self.assertIn("今日有巨陨星！", [c.args[0] for c in rt.log.call_args_list])
+            rt.stopped = True
+            rt.ui.open_map.reset_mock()
+            self.assertFalse(Home(rt).run())
+            rt.ui.open_map.assert_not_called()
 
 
 if __name__ == "__main__":

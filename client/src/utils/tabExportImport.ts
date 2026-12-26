@@ -1,12 +1,25 @@
 import type { SavedTask } from '@/types/config';
 import type { ActionConfig, Instance, OptionDefinition, OptionValue } from '@/types/interface';
-import { encryptPasswordOptionValues } from '@/utils/passwordOptionValues';
-import { isTauri } from '@/utils/paths';
-import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
-import { toast } from 'sonner';
+import { stripPasswordOptionValues } from './passwordOptionValues.ts';
+import { isTauri } from './paths.ts';
+import { cacheTaskEnabledForController } from './taskControllerCache.ts';
 
 const PROTOCOL_SEGMENT = 'tab-sharing';
 const CURRENT_VERSION = 'v1';
+
+/** 分享码中禁止导入/导出的高风险系统操作任务（防止社区分享码 RCE / 关机 / 杀进程 / SSRF） */
+export const DANGEROUS_SHARE_TASKS = new Set<string>([
+  '__MXU_LAUNCH__',
+  '__MXU_POWER__',
+  '__MXU_KILLPROC__',
+  '__MXU_WEBHOOK__',
+]);
+
+/** 反 DoS / 防 Deflate Bomb 上限 */
+export const MAX_RAW_TEXT_BYTES = 256 * 1024; // 256 KiB
+export const MAX_COMPRESSED_BYTES = 128 * 1024; // 128 KiB
+export const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const MAX_TASKS = 200;
 
 export interface TabExportPayload {
   controllerName?: string;
@@ -18,9 +31,15 @@ export interface TabExportPayload {
 export interface TabImportResult {
   tabName: string;
   payload: TabExportPayload;
+  strippedDangerousCount: number;
+  strippedDangerousItems: string[];
 }
 
-export type ImportError = 'invalid_format' | 'project_mismatch' | 'unsupported_version';
+export type ImportError =
+  | 'invalid_format'
+  | 'project_mismatch'
+  | 'unsupported_version'
+  | 'payload_too_large';
 
 // ── v1 短 key 内部序列化结构 ─────────────────────────────────────────────────
 // 仅在 wire 格式中使用，不对外暴露
@@ -29,7 +48,7 @@ type WireOptionValue =
   | { t: 's'; c: string } // select:   caseName
   | { t: 'cb'; c: string[] } // checkbox: caseNames
   | { t: 'sw'; v: boolean } // switch:   value
-  | { t: 'in'; v: Record<string, string>; ev?: Record<string, string> } // input: values + encryptedValues
+  | { t: 'in'; v: Record<string, string>; ev?: Record<string, string> } // input: values（导出永不携带 ev，导入永不还原 ev）
   | { t: 'hk'; v: Record<string, string> };
 
 interface WireTask {
@@ -56,7 +75,33 @@ interface WirePayload {
   cn?: string; // controllerName
   rn?: string; // resourceName
   t: WireTask[]; // selectedTasks
-  pa?: WireAction[]; // preActions
+  pa?: WireAction[]; // preActions（导出永不写入，导入强制剥离）
+}
+
+// ── 字段校验辅助函数 ─────────────────────────────────────────────────────────
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function validateStringRecord(value: unknown): Record<string, string> {
+  if (!isPlainRecord(value)) throw createImportError('invalid_format');
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== 'string') throw createImportError('invalid_format');
+    out[k] = v;
+  }
+  return out;
+}
+
+function validateBooleanRecord(value: unknown): Record<string, boolean> {
+  if (!isPlainRecord(value)) throw createImportError('invalid_format');
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== 'boolean') throw createImportError('invalid_format');
+    out[k] = v;
+  }
+  return out;
 }
 
 // ── 序列化：业务结构 → 短 key wire 格式 ─────────────────────────────────────
@@ -69,13 +114,9 @@ function encodeOptionValue(v: OptionValue): WireOptionValue {
       return { t: 'cb', c: v.caseNames };
     case 'switch':
       return { t: 'sw', v: v.value };
-    case 'input': {
-      const wire: Extract<WireOptionValue, { t: 'in' }> = { t: 'in', v: v.values };
-      if (v.encryptedValues && Object.keys(v.encryptedValues).length > 0) {
-        wire.ev = v.encryptedValues;
-      }
-      return wire;
-    }
+    case 'input':
+      // 分享码永不序列化 encryptedValues (ev)
+      return { t: 'in', v: v.values };
     case 'hotkey':
       return { t: 'hk', v: v.values };
     default:
@@ -97,85 +138,120 @@ function encodeTask(task: SavedTask): WireTask {
   return wire;
 }
 
-function encodeAction(action: ActionConfig): WireAction {
-  const wire: WireAction = {
-    i: action.id,
-    e: action.enabled,
-    p: action.program,
-    a: action.args,
-    w: action.waitForExit,
-    s: action.skipIfRunning,
-    u: action.useCmd,
-  };
-  if (action.customName !== undefined) wire.cn = action.customName;
-  return wire;
-}
-
 function encodePayload(payload: TabExportPayload): WirePayload {
+  // 导出分享码时强制剔除高风险系统任务与 preActions
+  const safeTasks = payload.selectedTasks.filter((t) => !DANGEROUS_SHARE_TASKS.has(t.taskName));
   const wire: WirePayload = {
-    t: payload.selectedTasks.map(encodeTask),
+    t: safeTasks.map(encodeTask),
   };
   if (payload.controllerName !== undefined) wire.cn = payload.controllerName;
   if (payload.resourceName !== undefined) wire.rn = payload.resourceName;
-  if (payload.preActions?.length) wire.pa = payload.preActions.map(encodeAction);
   return wire;
 }
 
 // ── 反序列化：短 key wire 格式 → 业务结构 ───────────────────────────────────
 
-function decodeOptionValue(w: WireOptionValue): OptionValue {
-  switch (w.t) {
+function decodeOptionValue(raw: unknown): OptionValue {
+  if (!isPlainRecord(raw) || typeof raw.t !== 'string') {
+    throw createImportError('invalid_format');
+  }
+  switch (raw.t) {
     case 's':
-      return { type: 'select', caseName: w.c };
+      if (typeof raw.c !== 'string') throw createImportError('invalid_format');
+      return { type: 'select', caseName: raw.c };
     case 'cb':
-      return { type: 'checkbox', caseNames: w.c };
+      if (!Array.isArray(raw.c) || !raw.c.every((item) => typeof item === 'string')) {
+        throw createImportError('invalid_format');
+      }
+      return { type: 'checkbox', caseNames: raw.c };
     case 'sw':
-      return { type: 'switch', value: w.v };
+      if (typeof raw.v !== 'boolean') throw createImportError('invalid_format');
+      return { type: 'switch', value: raw.v };
     case 'in':
+      // 永不从分享码恢复 encryptedValues (w.ev)
       return {
         type: 'input',
-        values: w.v,
-        ...(w.ev && Object.keys(w.ev).length > 0 ? { encryptedValues: w.ev } : {}),
+        values: validateStringRecord(raw.v),
       };
     case 'hk':
-      return { type: 'hotkey', values: w.v };
+      return { type: 'hotkey', values: validateStringRecord(raw.v) };
     default:
-      throw new Error('invalid_format');
+      throw createImportError('invalid_format');
   }
 }
 
-function decodeTask(w: WireTask): SavedTask {
+function decodeTask(raw: unknown): SavedTask {
+  if (!isPlainRecord(raw)) throw createImportError('invalid_format');
+  if (typeof raw.i !== 'string' || typeof raw.tn !== 'string' || typeof raw.e !== 'boolean') {
+    throw createImportError('invalid_format');
+  }
+  if (raw.cn !== undefined && typeof raw.cn !== 'string') {
+    throw createImportError('invalid_format');
+  }
+  if (!isPlainRecord(raw.ov)) {
+    throw createImportError('invalid_format');
+  }
+  const optionValues: Record<string, OptionValue> = {};
+  for (const [k, v] of Object.entries(raw.ov)) {
+    optionValues[k] = decodeOptionValue(v);
+  }
   return {
-    id: w.i,
-    taskName: w.tn,
-    customName: w.cn,
-    enabled: w.e,
-    enabledByController: w.ec,
-    optionValues: Object.fromEntries(
-      Object.entries(w.ov).map(([k, v]) => [k, decodeOptionValue(v)]),
-    ),
+    id: raw.i,
+    taskName: raw.tn,
+    customName: raw.cn,
+    enabled: raw.e,
+    enabledByController: raw.ec !== undefined ? validateBooleanRecord(raw.ec) : undefined,
+    optionValues,
   };
 }
 
-function decodeAction(w: WireAction): ActionConfig {
-  return {
-    id: w.i,
-    customName: w.cn,
-    enabled: w.e,
-    program: w.p,
-    args: w.a,
-    waitForExit: w.w,
-    skipIfRunning: w.s,
-    useCmd: w.u,
-  };
+interface DecodedPayloadResult {
+  payload: TabExportPayload;
+  strippedDangerousItems: string[];
 }
 
-function decodePayload(wire: WirePayload): TabExportPayload {
+function decodePayload(wire: unknown): DecodedPayloadResult {
+  if (!isPlainRecord(wire) || !Array.isArray(wire.t)) {
+    throw createImportError('invalid_format');
+  }
+  if (wire.cn !== undefined && typeof wire.cn !== 'string') {
+    throw createImportError('invalid_format');
+  }
+  if (wire.rn !== undefined && typeof wire.rn !== 'string') {
+    throw createImportError('invalid_format');
+  }
+  if (wire.t.length > MAX_TASKS) {
+    throw createImportError('payload_too_large');
+  }
+
+  const strippedDangerousItems: string[] = [];
+
+  if (Array.isArray(wire.pa) && wire.pa.length > 0) {
+    for (let i = 0; i < wire.pa.length; i++) {
+      strippedDangerousItems.push('preActions');
+    }
+  } else if (wire.pa !== undefined && !Array.isArray(wire.pa)) {
+    throw createImportError('invalid_format');
+  }
+
+  const selectedTasks: SavedTask[] = [];
+  for (const rawTask of wire.t) {
+    if (isPlainRecord(rawTask) && typeof rawTask.tn === 'string' && DANGEROUS_SHARE_TASKS.has(rawTask.tn)) {
+      strippedDangerousItems.push(rawTask.tn);
+      continue;
+    }
+    selectedTasks.push(decodeTask(rawTask));
+  }
+
   return {
-    controllerName: wire.cn,
-    resourceName: wire.rn,
-    selectedTasks: wire.t.map(decodeTask),
-    preActions: wire.pa?.map(decodeAction),
+    payload: {
+      controllerName: wire.cn,
+      resourceName: wire.rn,
+      selectedTasks,
+      // 分享码永不恢复 preActions
+      preActions: undefined,
+    },
+    strippedDangerousItems,
   };
 }
 
@@ -185,15 +261,26 @@ async function compress(str: string): Promise<Uint8Array> {
   const encoded = new TextEncoder().encode(str);
   const cs = new CompressionStream('deflate-raw');
   const writer = cs.writable.getWriter();
-  writer.write(encoded);
-  writer.close();
+  const writeDone = (async () => {
+    try {
+      await writer.write(encoded);
+      await writer.close();
+    } catch {
+      // ignore stream abort
+    }
+  })();
   const chunks: Uint8Array[] = [];
   const reader = cs.readable.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
+  await writeDone;
   const total = chunks.reduce((sum, c) => sum + c.length, 0);
   const result = new Uint8Array(total);
   let offset = 0;
@@ -205,18 +292,40 @@ async function compress(str: string): Promise<Uint8Array> {
 }
 
 async function decompress(bytes: Uint8Array): Promise<string> {
+  if (bytes.byteLength > MAX_COMPRESSED_BYTES) {
+    throw createImportError('payload_too_large');
+  }
   const ds = new DecompressionStream('deflate-raw');
   const writer = ds.writable.getWriter();
-  writer.write(bytes as Uint8Array<ArrayBuffer>);
-  writer.close();
+  const writeDone = (async () => {
+    try {
+      await writer.write(bytes as Uint8Array<ArrayBuffer>);
+      await writer.close();
+    } catch {
+      // Reader 提前 cancel（例如命中 Deflate Bomb 限制）或流损坏时吞掉写入侧拒绝，避免未捕获异常
+    }
+  })();
+
   const chunks: Uint8Array[] = [];
+  let total = 0;
   const reader = ds.readable.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_DECOMPRESSED_BYTES) {
+        await reader.cancel().catch(() => {});
+        await writeDone;
+        throw createImportError('payload_too_large');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
-  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  await writeDone;
+
   const result = new Uint8Array(total);
   let offset = 0;
   for (const c of chunks) {
@@ -266,21 +375,23 @@ export async function buildTabConfigExportText(
   const payload: TabExportPayload = {
     controllerName: instance.controllerName,
     resourceName: instance.resourceName,
-    selectedTasks: instance.selectedTasks.map((t) => ({
-      id: t.id,
-      taskName: t.taskName,
-      customName: t.customName,
-      enabled: t.enabled,
-      enabledByController: cacheTaskEnabledForController(
-        t.enabledByController,
-        instance.controllerName,
-        t.enabled,
-      ),
-      optionValues: allOptions
-        ? encryptPasswordOptionValues(t.optionValues, allOptions, projectName)
-        : t.optionValues,
-    })),
-    preActions: instance.preActions,
+    selectedTasks: instance.selectedTasks
+      .filter((t) => !DANGEROUS_SHARE_TASKS.has(t.taskName))
+      .map((t) => ({
+        id: t.id,
+        taskName: t.taskName,
+        customName: t.customName,
+        enabled: t.enabled,
+        enabledByController: cacheTaskEnabledForController(
+          t.enabledByController,
+          instance.controllerName,
+          t.enabled,
+        ),
+        // 导出分享码时绝不携带任何密码明文或 encryptedValues
+        optionValues: stripPasswordOptionValues(t.optionValues, allOptions) ?? {},
+      })),
+    // 导出分享码时剥离可执行的前置程序
+    preActions: undefined,
   };
 
   const wire = encodePayload(payload);
@@ -352,13 +463,17 @@ export async function exportTabConfigToFile(
 }
 
 /**
- * 从剪贴板读取并解析 Tab 配置导入数据。
- * 返回解析后的 tabName + payload，或抛出带有 ImportError 类型的错误。
+ * 从剪贴板或文本解析 Tab 配置导入数据。
+ * 返回解析后的 tabName + payload 及已剥离的高风险项信息，或抛出带有 ImportError 类型的错误。
  */
 export async function importTabConfigFromText(
   projectName: string,
   rawText: string,
 ): Promise<TabImportResult> {
+  if (new TextEncoder().encode(rawText).byteLength > MAX_RAW_TEXT_BYTES) {
+    throw createImportError('payload_too_large');
+  }
+
   const raw = rawText.trim();
 
   const escapedSegment = PROTOCOL_SEGMENT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -387,24 +502,37 @@ export async function importTabConfigFromText(
     throw createImportError('unsupported_version');
   }
 
-  const tabName = decodeURIComponent(parts[1]);
-  const base64Data = parts.slice(2).join('/');
-
-  let payload: TabExportPayload;
+  let tabName: string;
   try {
-    const compressed = fromBase64Url(base64Data);
-    const jsonStr = await decompress(compressed);
-    const wire: WirePayload = JSON.parse(jsonStr);
-    payload = decodePayload(wire);
+    tabName = decodeURIComponent(parts[1]);
   } catch {
     throw createImportError('invalid_format');
   }
+  const base64Data = parts.slice(2).join('/');
 
-  if (!payload || !Array.isArray(payload.selectedTasks)) {
+  let decoded: DecodedPayloadResult;
+  try {
+    const compressed = fromBase64Url(base64Data);
+    const jsonStr = await decompress(compressed);
+    const wire: unknown = JSON.parse(jsonStr);
+    decoded = decodePayload(wire);
+  } catch (err) {
+    if (getImportErrorType(err)) {
+      throw err;
+    }
     throw createImportError('invalid_format');
   }
 
-  return { tabName, payload };
+  if (!decoded.payload || !Array.isArray(decoded.payload.selectedTasks)) {
+    throw createImportError('invalid_format');
+  }
+
+  return {
+    tabName,
+    payload: decoded.payload,
+    strippedDangerousCount: decoded.strippedDangerousItems.length,
+    strippedDangerousItems: decoded.strippedDangerousItems,
+  };
 }
 
 export async function importTabConfigFromClipboard(projectName: string): Promise<TabImportResult> {
@@ -421,6 +549,10 @@ function readTextFileFromBrowser(): Promise<string | null> {
       const file = input.files?.[0];
       if (!file) {
         resolve(null);
+        return;
+      }
+      if (file.size > MAX_RAW_TEXT_BYTES) {
+        reject(createImportError('payload_too_large'));
         return;
       }
       file.text().then(resolve, reject);
@@ -442,13 +574,25 @@ export async function importTabConfigFromFile(
     });
     if (!selected || Array.isArray(selected)) return null;
 
-    const { readTextFile } = await import('@tauri-apps/plugin-fs');
+    const { readTextFile, stat } = await import('@tauri-apps/plugin-fs');
+    try {
+      const info = await stat(selected);
+      if (info.size > MAX_RAW_TEXT_BYTES) {
+        throw createImportError('payload_too_large');
+      }
+    } catch (err) {
+      if (getImportErrorType(err)) throw err;
+      // stat 失败时回退到读文本后的字节长度校验
+    }
     content = await readTextFile(selected);
   } else {
     content = await readTextFileFromBrowser();
   }
 
   if (content === null) return null;
+  if (new TextEncoder().encode(content).byteLength > MAX_RAW_TEXT_BYTES) {
+    throw createImportError('payload_too_large');
+  }
   return importTabConfigFromText(projectName, content);
 }
 
@@ -474,8 +618,12 @@ export function exportWithToast(
   allOptions?: Record<string, OptionDefinition>,
 ): void {
   exportTabConfig(instance, projectName, hint, footer, allOptions).then(
-    () => toast.success(messages.success),
-    () => toast.error(messages.failed),
+    () => {
+      void import('sonner').then(({ toast }) => toast.success(messages.success));
+    },
+    () => {
+      void import('sonner').then(({ toast }) => toast.error(messages.failed));
+    },
   );
 }
 
@@ -489,8 +637,12 @@ export function exportFileWithToast(
 ): void {
   exportTabConfigToFile(instance, projectName, hint, footer, allOptions).then(
     (saved) => {
-      if (saved) toast.success(messages.success);
+      if (saved) {
+        void import('sonner').then(({ toast }) => toast.success(messages.success));
+      }
     },
-    () => toast.error(messages.failed),
+    () => {
+      void import('sonner').then(({ toast }) => toast.error(messages.failed));
+    },
   );
 }

@@ -122,6 +122,17 @@ pub struct ResonanceState {
     catalog: RwLock<(String, Arc<Catalog>)>,
 }
 
+static EMBEDDED_CATALOG: OnceLock<Arc<Catalog>> = OnceLock::new();
+
+fn embedded_catalog() -> Arc<Catalog> {
+    Arc::clone(EMBEDDED_CATALOG.get_or_init(|| {
+        Arc::new(
+            serde_json::from_str(super::data_update::EMBEDDED_RESONANCE_JSON)
+                .expect("embedded resonance catalog"),
+        )
+    }))
+}
+
 fn load_catalog() -> Arc<Catalog> {
     if let Some(path) =
         super::data_update::resolve_overlay_file("resource/data/resonance_catalog.json")
@@ -135,10 +146,7 @@ fn load_catalog() -> Arc<Catalog> {
             }
         }
     }
-    Arc::new(
-        serde_json::from_str(include_str!("../../data/resonance_catalog.json"))
-            .expect("embedded resonance catalog"),
-    )
+    embedded_catalog()
 }
 
 fn folder() -> Result<PathBuf, String> {
@@ -478,62 +486,101 @@ fn desktop(window: &WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn resonance_status(
+pub async fn resonance_status(
     window: WebviewWindow,
     state: tauri::State<'_, Arc<ResonanceState>>,
 ) -> Result<Value, String> {
     desktop(&window)?;
-    Ok(state.snapshot())
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || state.snapshot())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn resonance_set_enabled(
+pub async fn resonance_set_enabled(
     app: tauri::AppHandle,
     window: WebviewWindow,
     state: tauri::State<'_, Arc<ResonanceState>>,
     enabled: bool,
 ) -> Result<Value, String> {
     desktop(&window)?;
-    {
-        let mut inner = state.inner.lock().unwrap();
-        let mut settings = inner.settings.clone();
-        settings.enabled = enabled;
-        save(folder()?.join("settings.json"), &settings)?;
-        inner.settings = settings;
-        inner.generation += 1;
-        inner.auth_paused = false;
-        inner.error = None;
-        inner.next_sync = 0;
-        inner.requested = false;
-    }
-    state
-        .changed
-        .send_modify(|version| *version = version.wrapping_add(1));
-    state.publish(&app);
-    Ok(state.snapshot())
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        {
+            let mut inner = state.inner.lock().unwrap();
+            let mut settings = inner.settings.clone();
+            settings.enabled = enabled;
+            save(folder()?.join("settings.json"), &settings)?;
+            inner.settings = settings;
+            inner.generation += 1;
+            inner.auth_paused = false;
+            inner.error = None;
+            inner.next_sync = 0;
+            inner.requested = false;
+        }
+        state
+            .changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+        state.publish(&app);
+        Ok(state.snapshot())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn resonance_sync(
+pub async fn resonance_sync(
     app: tauri::AppHandle,
     window: WebviewWindow,
     state: tauri::State<'_, Arc<ResonanceState>>,
 ) -> Result<Value, String> {
     desktop(&window)?;
-    {
-        let mut inner = state.inner.lock().unwrap();
-        if inner.busy {
-            return Ok(json!({"accepted": false}));
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        {
+            let mut inner = state.inner.lock().unwrap();
+            if inner.busy {
+                return json!({"accepted": false});
+            }
+            inner.requested = true;
+            inner.auth_paused = false;
+            inner.next_sync = 0;
         }
-        inner.requested = true;
-        inner.auth_paused = false;
-        inner.next_sync = 0;
-    }
-    state
-        .changed
-        .send_modify(|version| *version = version.wrapping_add(1));
-    state.publish(&app);
-    Ok(json!({"accepted": true}))
+        state
+            .changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+        state.publish(&app);
+        json!({"accepted": true})
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+struct SuitThumbVariant {
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
+    suit_id: Value,
+}
+
+#[derive(Deserialize)]
+struct SuitThumbEntry {
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
+    suit_id: Value,
+    #[serde(default)]
+    name: Value,
+    #[serde(default)]
+    variants: Option<Vec<SuitThumbVariant>>,
+}
+
+#[derive(Deserialize)]
+struct SuitThumbDoc {
+    #[serde(default)]
+    suits: Option<Vec<SuitThumbEntry>>,
 }
 
 struct CachedSuitThumbIndex {
@@ -543,59 +590,74 @@ struct CachedSuitThumbIndex {
     by_name: HashMap<String, String>,
 }
 
-static SUIT_THUMB_INDEX_CACHE: OnceLock<Mutex<Option<CachedSuitThumbIndex>>> = OnceLock::new();
+static SUIT_THUMB_INDEX_CACHE: OnceLock<RwLock<Option<Arc<CachedSuitThumbIndex>>>> =
+    OnceLock::new();
 
-fn build_outfit_thumbs(catalog: &Catalog) -> BTreeMap<String, String> {
-    let Ok(scoring_path) =
-        super::data_update::resolve_data_file("resource/data/wardrobe_scoring.json")
-    else {
-        return BTreeMap::new();
-    };
+fn load_suit_thumb_index() -> Option<Arc<CachedSuitThumbIndex>> {
+    let scoring_path =
+        super::data_update::resolve_data_file("resource/data/wardrobe_scoring.json").ok()?;
     let stamp = super::utils::file_stamp(&scoring_path);
-    let cache = SUIT_THUMB_INDEX_CACHE.get_or_init(|| Mutex::new(None));
-    let Ok(mut guard) = cache.lock() else {
-        return BTreeMap::new();
-    };
-    let needs_reload = guard
-        .as_ref()
-        .is_none_or(|idx| idx.path != scoring_path || idx.stamp != stamp);
-    if needs_reload {
-        let mut by_suit_id = HashMap::new();
-        let mut by_name = HashMap::new();
-        if let Ok(Some(doc)) = super::utils::read_json(&scoring_path) {
-            if let Some(suits) = doc["suits"].as_array() {
-                for suit in suits {
-                    let Some(thumb_key) = suit["id"].as_str() else {
-                        continue;
-                    };
-                    if let Some(sid) = suit["suit_id"].as_u64() {
-                        by_suit_id.insert(sid.to_string(), thumb_key.to_owned());
-                    }
-                    if let Some(name) = suit["name"].as_str() {
-                        by_name
-                            .entry(name.to_owned())
-                            .or_insert_with(|| thumb_key.to_owned());
-                    }
-                    if let Some(variants) = suit["variants"].as_array() {
-                        for variant in variants {
-                            if let (Some(v_sid), Some(v_id)) =
-                                (variant["suit_id"].as_u64(), variant["id"].as_str())
-                            {
-                                by_suit_id.insert(v_sid.to_string(), v_id.to_owned());
+    let cache = SUIT_THUMB_INDEX_CACHE.get_or_init(|| RwLock::new(None));
+    if let Ok(guard) = cache.read() {
+        if let Some(idx) = guard.as_ref() {
+            if idx.path == scoring_path && idx.stamp == stamp {
+                return Some(Arc::clone(idx));
+            }
+        }
+    }
+
+    let mut by_suit_id = HashMap::new();
+    let mut by_name = HashMap::new();
+    if scoring_path.is_file()
+        && std::fs::metadata(&scoring_path)
+            .map(|m| m.len() <= 64 * 1024 * 1024)
+            .unwrap_or(false)
+    {
+        if let Ok(text) = std::fs::read_to_string(&scoring_path) {
+            if let Ok(doc) =
+                serde_json::from_str::<SuitThumbDoc>(text.trim_start_matches('\u{feff}'))
+            {
+                if let Some(suits) = doc.suits {
+                    for suit in suits {
+                        let Some(thumb_key) = suit.id.as_str() else {
+                            continue;
+                        };
+                        if let Some(sid) = suit.suit_id.as_u64() {
+                            by_suit_id.insert(sid.to_string(), thumb_key.to_owned());
+                        }
+                        if let Some(name) = suit.name.as_str() {
+                            by_name
+                                .entry(name.to_owned())
+                                .or_insert_with(|| thumb_key.to_owned());
+                        }
+                        if let Some(variants) = suit.variants {
+                            for variant in variants {
+                                if let (Some(v_sid), Some(v_id)) =
+                                    (variant.suit_id.as_u64(), variant.id.as_str())
+                                {
+                                    by_suit_id.insert(v_sid.to_string(), v_id.to_owned());
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        *guard = Some(CachedSuitThumbIndex {
-            path: scoring_path,
-            stamp,
-            by_suit_id,
-            by_name,
-        });
     }
-    let Some(idx) = guard.as_ref() else {
+    let idx = Arc::new(CachedSuitThumbIndex {
+        path: scoring_path,
+        stamp,
+        by_suit_id,
+        by_name,
+    });
+    if let Ok(mut guard) = cache.write() {
+        *guard = Some(Arc::clone(&idx));
+    }
+    Some(idx)
+}
+
+fn build_outfit_thumbs(catalog: &Catalog) -> BTreeMap<String, String> {
+    let Some(idx) = load_suit_thumb_index() else {
         return BTreeMap::new();
     };
     let mut out = BTreeMap::new();
@@ -613,47 +675,52 @@ fn build_outfit_thumbs(catalog: &Catalog) -> BTreeMap<String, String> {
 }
 
 #[tauri::command]
-pub fn resonance_history(
+pub async fn resonance_history(
     window: WebviewWindow,
     state: tauri::State<'_, Arc<ResonanceState>>,
     account_key: String,
 ) -> Result<Value, String> {
     desktop(&window)?;
-    let catalog = state.current_catalog();
-    let history = load_history(&account_key)?;
-    let mut items: BTreeMap<&str, &Value> = BTreeMap::new();
-    for banner in history.banners.values() {
-        for (_, item) in &banner.pulls {
-            if let Some(info) = catalog.items.get(item) {
-                items.insert(item, info);
-            }
-        }
-    }
-    for banner in history.notebook.pulls.values() {
-        for pull in banner.values() {
-            if let Some(info) = catalog.items.get(&pull.result) {
-                items.insert(&pull.result, info);
-            }
-        }
-    }
-    // Include all outfit parts so missing pieces have names too.
-    for outfit in catalog.outfits.values() {
-        if let Some(parts) = outfit["items"].as_array() {
-            for part in parts.iter().filter_map(Value::as_str) {
-                if let Some(info) = catalog.items.get(part) {
-                    items.insert(part, info);
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let catalog = state.current_catalog();
+        let history = load_history(&account_key)?;
+        let mut items: BTreeMap<&str, &Value> = BTreeMap::new();
+        for banner in history.banners.values() {
+            for (_, item) in &banner.pulls {
+                if let Some(info) = catalog.items.get(item) {
+                    items.insert(item, info);
                 }
             }
         }
-    }
-    let outfit_thumbs = build_outfit_thumbs(&catalog);
-    Ok(json!({
-        "history": history,
-        "banners": catalog.banners,
-        "items": items,
-        "outfits": catalog.outfits,
-        "outfit_thumbs": outfit_thumbs,
-    }))
+        for banner in history.notebook.pulls.values() {
+            for pull in banner.values() {
+                if let Some(info) = catalog.items.get(&pull.result) {
+                    items.insert(&pull.result, info);
+                }
+            }
+        }
+        // Include all outfit parts so missing pieces have names too.
+        for outfit in catalog.outfits.values() {
+            if let Some(parts) = outfit["items"].as_array() {
+                for part in parts.iter().filter_map(Value::as_str) {
+                    if let Some(info) = catalog.items.get(part) {
+                        items.insert(part, info);
+                    }
+                }
+            }
+        }
+        let outfit_thumbs = build_outfit_thumbs(&catalog);
+        Ok(json!({
+            "history": history,
+            "banners": catalog.banners,
+            "items": items,
+            "outfits": catalog.outfits,
+            "outfit_thumbs": outfit_thumbs,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn map_sync_error(app: &tauri::AppHandle, err: SyncError) -> String {
@@ -840,26 +907,45 @@ pub async fn pearpal_sync_notebook(
 }
 
 #[tauri::command]
-pub fn resonance_export(window: WebviewWindow, account_key: String) -> Result<String, String> {
+pub async fn resonance_export(
+    window: WebviewWindow,
+    account_key: String,
+) -> Result<String, String> {
     desktop(&window)?;
-    let history = load_history(&account_key)?;
-    let pulls: BTreeMap<_, _> = history
-        .banners
-        .iter()
-        .map(|(id, b)| (id, b.pulls.iter().rev().collect::<Vec<_>>()))
-        .collect();
-    let pearpal: BTreeMap<_, _> = history.notebook.pulls.iter().map(|(id, rows)| {
-        (id, rows.values().map(|row| json!({
-            "card_pool_id": row.card_pool_id, "pool_cnt": row.pool_cnt, "result": row.result,
-            "rarity": row.rarity.to_string(), "times_from_last_five_stars": row.times_from_last_five_stars,
-            "times_from_last_four_stars": row.times_from_last_four_stars,
-        })).collect::<Vec<_>>())
-    }).collect();
-    serde_json::to_string_pretty(&json!({
-        "schema_version": 1, "source": "MaaNikki", "uid": history.uid,
-        "region": history.region, "exported_at": Utc::now().to_rfc3339(), "pulls": pulls, "pearpal": pearpal,
-    }))
-    .map_err(|_| "共鸣记录导出失败。".into())
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let history = load_history(&account_key)?;
+        let pulls: BTreeMap<_, _> = history
+            .banners
+            .iter()
+            .map(|(id, b)| (id, b.pulls.iter().rev().collect::<Vec<_>>()))
+            .collect();
+        let pearpal: BTreeMap<_, _> = history
+            .notebook
+            .pulls
+            .iter()
+            .map(|(id, rows)| {
+                (
+                    id,
+                    rows.values()
+                        .map(|row| {
+                            json!({
+                                "card_pool_id": row.card_pool_id, "pool_cnt": row.pool_cnt, "result": row.result,
+                                "rarity": row.rarity.to_string(), "times_from_last_five_stars": row.times_from_last_five_stars,
+                                "times_from_last_four_stars": row.times_from_last_four_stars,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1, "source": "MaaNikki", "uid": history.uid,
+            "region": history.region, "exported_at": Utc::now().to_rfc3339(), "pulls": pulls, "pearpal": pearpal,
+        }))
+        .map_err(|_| "共鸣记录导出失败。".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn timestamp(value: &str) -> Option<i64> {

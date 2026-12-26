@@ -1,15 +1,20 @@
-import { decryptSecret, encryptSecret } from '@/utils/secretCrypto';
+import {
+  decryptSecret,
+  encryptSecret,
+  isNativeProtectedSecret,
+} from './secretCrypto.ts';
 
 const BASE_KEY = 'MXU-CDK';
 
-function buildKey(projectName?: string): string {
+export function buildCdkSecretKey(projectName?: string): string {
   return projectName ? `${BASE_KEY}-${projectName}` : BASE_KEY;
 }
 
 export function encryptCdk(plaintext: string, projectName?: string): string {
-  return encryptSecret(plaintext, buildKey(projectName));
+  return encryptSecret(plaintext, buildCdkSecretKey(projectName));
 }
 
 export function decryptCdk(encrypted: string, projectName?: string): string {
-  return decryptSecret(encrypted, buildKey(projectName));
+  if (isNativeProtectedSecret(encrypted)) return '';
+  return decryptSecret(encrypted, buildCdkSecretKey(projectName));
 }

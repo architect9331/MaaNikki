@@ -15,8 +15,9 @@ jobs:
   mirrorchyan:
     if: ${{ github.repository_owner == 'architect9331' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: MirrorChyan/uploading-action@v1
+      - uses: MirrorChyan/uploading-action@65d6a715a242c8c37216347e238b99a4928717f4 # v1
         with:
           filetype: latest-release
           filename: MaaNikki-v*-win-x86_64.zip

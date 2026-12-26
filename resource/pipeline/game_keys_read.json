@@ -8,11 +8,17 @@
       "source": "MaaNikki_MainDetected"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_GameKeys_SettingsEntrance": {
     "recognition": "TemplateMatch",
-    "roi": [180, 610, 570, 110],
+    "roi": [
+      180,
+      610,
+      570,
+      110
+    ],
     "template": "game/ui/ButtonMenuSettings.png",
     "threshold": 0.8,
     "action": "Custom",
@@ -22,17 +28,30 @@
       "source": "MaaNikki_MenuReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_GameKeys_SettingsReady": {
     "recognition": "OCR",
-    "roi": [66, 15, 153, 37],
+    "roi": [
+      66,
+      15,
+      153,
+      37
+    ],
     "expected": "^设置$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_GameKeys_ControlTab": {
     "recognition": "OCR",
-    "roi": [330, 10, 700, 60],
+    "roi": [
+      330,
+      10,
+      700,
+      60
+    ],
     "expected": "^控制$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -41,17 +60,30 @@
       "source": "MaaNikki_GameKeys_SettingsReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_GameKeys_ControlReady": {
     "recognition": "OCR",
-    "roi": [220, 115, 300, 70],
+    "roi": [
+      220,
+      115,
+      300,
+      70
+    ],
     "expected": "^键位设置",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_GameKeys_KeybindEntrance": {
     "recognition": "OCR",
-    "roi": [575, 115, 480, 70],
+    "roi": [
+      575,
+      115,
+      480,
+      70
+    ],
     "expected": "前往",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -60,12 +92,20 @@
       "source": "MaaNikki_GameKeys_ControlReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_GameKeys_KeybindReady": {
     "recognition": "OCR",
-    "roi": [66, 15, 220, 45],
+    "roi": [
+      66,
+      15,
+      220,
+      45
+    ],
     "expected": "^键盘与鼠标$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

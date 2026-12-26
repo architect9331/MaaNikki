@@ -368,12 +368,13 @@ pub fn build_diagnostic_logs(selection: &mut TaskEvidenceSelection) -> Diagnosti
         let read_start = entry.end.saturating_sub(read_len);
         match read_log_slice(entry, read_start, read_len) {
             Ok(bytes) if !bytes.is_empty() => {
-                let content = String::from_utf8_lossy(&bytes)
+                let raw_content = String::from_utf8_lossy(&bytes)
                     .trim_matches('\0')
                     .to_string();
-                if content.trim().is_empty() {
+                if raw_content.trim().is_empty() {
                     continue;
                 }
+                let content = crate::commands::redaction::redact_text(&raw_content);
                 result.selected_raw_bytes =
                     result.selected_raw_bytes.saturating_add(bytes.len() as u64);
                 result.truncated |= read_len < selected_len;
@@ -385,9 +386,11 @@ pub fn build_diagnostic_logs(selection: &mut TaskEvidenceSelection) -> Diagnosti
                 });
             }
             Ok(_) => {}
-            Err(error) => result
-                .warnings
-                .push(format!("read_log_failed:{}:{error}", entry.archive_name)),
+            Err(error) => result.warnings.push(format!(
+                "read_log_failed:{}:{}",
+                entry.archive_name,
+                crate::commands::redaction::redact_text(&error.to_string())
+            )),
         }
     }
     result
@@ -440,25 +443,31 @@ pub fn build_image_bundle(
             .fold(0u64, u64::saturating_add);
         let cursor = Cursor::new(Vec::new());
         let mut archive = ZipWriter::new(cursor);
+        let mut sanitize_warnings = Vec::new();
+        let mut written_count = 0usize;
         for entry in slice.iter_mut() {
-            write_image(&mut archive, entry, options)?;
+            if write_image(&mut archive, entry, options, &mut sanitize_warnings)? {
+                written_count += 1;
+            }
+        }
+        if written_count == 0 {
+            return Err(ImageBundleError::NoEvidence);
         }
         let buffer = archive
             .finish()
             .map_err(|error| ImageBundleError::Io(format!("finish screenshot ZIP: {error}")))?
             .into_inner();
         if buffer.len() <= MAX_IMAGE_BUNDLE_BYTES {
-            let mut warnings = Vec::new();
-            let image_count = total_count - start_idx;
+            let mut warnings = sanitize_warnings;
             if start_idx > 0 {
                 warnings.push(format!(
-                    "images_truncated_to_recent:{image_count}/{total_count}"
+                    "images_truncated_to_recent:{written_count}/{total_count}"
                 ));
             }
             return Ok(ImageBundle {
                 buffer,
                 filename: format!("mxu-task-failure-{run_id}-{maa_task_id}-screenshots.zip"),
-                image_count,
+                image_count: written_count,
                 selected_raw_bytes,
                 warnings,
             });
@@ -675,7 +684,8 @@ fn write_image<W: Write + Seek>(
     archive: &mut ZipWriter<W>,
     entry: &mut ImageEntry,
     options: SimpleFileOptions,
-) -> Result<(), ImageBundleError> {
+    warnings: &mut Vec<String>,
+) -> Result<bool, ImageBundleError> {
     entry.source.seek(SeekFrom::Start(0)).map_err(|error| {
         ImageBundleError::Io(format!("seek attachment [{}]: {error}", entry.archive_name))
     })?;
@@ -684,10 +694,19 @@ fn write_image<W: Write + Seek>(
     selected.read_to_end(&mut bytes).map_err(|error| {
         ImageBundleError::Io(format!("read attachment [{}]: {error}", entry.archive_name))
     })?;
-    if entry.archive_name.to_ascii_lowercase().ends_with(".png") {
-        bytes = super::diagnostic_images::sanitize_png(&bytes)
-            .map_err(|error| ImageBundleError::Io(format!("sanitize screenshot: {error}")))?;
-    }
+    // Fail-closed: ALL image attachments (PNG/JPEG) must pass UID masking before bundling.
+    let bytes = match super::diagnostic_images::sanitize_image(&bytes) {
+        Ok(sanitized) => sanitized,
+        Err(error) => {
+            log::warn!(
+                "[task_diagnostics] skipping image [{}] because UID sanitization failed: {}",
+                entry.archive_name,
+                error
+            );
+            warnings.push(format!("sanitize_image_skipped:{}", entry.archive_name));
+            return Ok(false);
+        }
+    };
     archive
         .start_file(&entry.archive_name, options)
         .map_err(|error| ImageBundleError::Io(format!("start ZIP entry: {error}")))?;
@@ -697,7 +716,7 @@ fn write_image<W: Write + Seek>(
             entry.source_path.display()
         ))
     })?;
-    Ok(())
+    Ok(true)
 }
 
 fn discover_files(root: &Path) -> (Vec<PathBuf>, Vec<String>) {

@@ -5,7 +5,7 @@ import type {
   SelectedTask,
   TaskItem,
 } from '@/types/interface';
-import { buildInputSecretKey, decryptSecret, encryptSecret } from '@/utils/secretCrypto';
+import { buildInputSecretKey, decryptSecret, encryptSecret } from './secretCrypto.ts';
 
 const REDACTED = '***';
 
@@ -97,6 +97,39 @@ export function encryptPasswordOptionValues(
       type: 'input',
       values,
       ...(hasEncrypted ? { encryptedValues } : {}),
+    };
+  }
+  return result;
+}
+
+/**
+ * 剥离 optionValues 中的所有敏感密码字段（用于导出分享码、导入不可信分享码等场景）。
+ * - 无论是否传入 allOptions，始终移除每个 input 选项上的 encryptedValues；
+ * - 传入 allOptions 时，同时将标记为 password 的字段在 values 中置空。
+ */
+export function stripPasswordOptionValues(
+  optionValues?: Record<string, OptionValue>,
+  allOptions?: Record<string, OptionDefinition>,
+): Record<string, OptionValue> | undefined {
+  if (!optionValues) return optionValues;
+  const result: Record<string, OptionValue> = {};
+  for (const [optionKey, value] of Object.entries(optionValues)) {
+    if (value.type !== 'input') {
+      result[optionKey] = value;
+      continue;
+    }
+    const optionDef = allOptions ? getInputOptionDef(optionKey, allOptions) : null;
+    const values = { ...value.values };
+    if (optionDef) {
+      for (const input of optionDef.inputs) {
+        if (isPasswordInput(input) && input.name in values) {
+          values[input.name] = '';
+        }
+      }
+    }
+    result[optionKey] = {
+      type: 'input',
+      values,
     };
   }
   return result;

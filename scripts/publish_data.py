@@ -12,11 +12,13 @@ import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,6 +85,95 @@ def read_json(path: Path):
 def sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+_ED25519_PKCS8_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
+
+
+def _load_ed25519_key_material(key_spec: str) -> tuple[bytes | None, bytes | None]:
+    """Return `(pem_bytes, raw_seed32)` from inline PEM, file path, or 64-hex seed."""
+    spec = key_spec.strip()
+    if not spec:
+        raise ValueError("Ed25519 signing key is empty")
+    if "-----BEGIN" in spec:
+        return spec.encode("utf-8"), None
+    candidate = Path(spec)
+    if candidate.is_file():
+        data = candidate.read_bytes()
+        if b"-----BEGIN" in data:
+            return data, None
+        if len(data) == 32:
+            return None, data
+        text = data.decode("utf-8", errors="ignore").strip()
+        if re.fullmatch(r"[0-9a-fA-F]{64}", text):
+            return None, bytes.fromhex(text)
+        raise ValueError(f"Unsupported Ed25519 key file format: {candidate}")
+    if re.fullmatch(r"[0-9a-fA-F]{64}", spec):
+        return None, bytes.fromhex(spec)
+    raise ValueError("Unsupported Ed25519 signing key format (expected PEM text, file path, or 64-hex seed)")
+
+
+def _seed_to_pkcs8_pem(seed: bytes) -> bytes:
+    der = _ED25519_PKCS8_PREFIX + seed
+    b64 = base64.encodebytes(der).decode("ascii").strip()
+    return f"-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n".encode("ascii")
+
+
+def sign_ed25519_bytes(payload: bytes, key_spec: str) -> bytes:
+    """Sign `payload` with an Ed25519 private key using `cryptography` or `openssl pkeyutl`."""
+    pem_bytes, raw_seed = _load_ed25519_key_material(key_spec)
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        if raw_seed is not None:
+            private_key = Ed25519PrivateKey.from_private_bytes(raw_seed)
+        else:
+            loaded = serialization.load_pem_private_key(pem_bytes or b"", password=None)
+            if not isinstance(loaded, Ed25519PrivateKey):
+                raise ValueError("Provided PEM key is not an Ed25519 private key")
+            private_key = loaded
+        sig = private_key.sign(payload)
+        if len(sig) != 64:
+            raise ValueError(f"Unexpected Ed25519 signature length: {len(sig)}")
+        return sig
+    except ImportError:
+        pass
+
+    effective_pem = pem_bytes if pem_bytes is not None else _seed_to_pkcs8_pem(raw_seed or b"")
+    with tempfile.TemporaryDirectory(prefix="maanikki-data-sign-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        key_file = tmp / "key.pem"
+        in_file = tmp / "payload.bin"
+        out_file = tmp / "payload.sig"
+        key_file.write_bytes(effective_pem)
+        try:
+            os.chmod(key_file, 0o600)
+        except OSError:
+            pass
+        in_file.write_bytes(payload)
+        proc = subprocess.run(
+            [
+                "openssl",
+                "pkeyutl",
+                "-sign",
+                "-rawin",
+                "-inkey",
+                str(key_file),
+                "-in",
+                str(in_file),
+                "-out",
+                str(out_file),
+            ],
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"openssl Ed25519 signing failed: {err or proc.returncode}")
+        sig = out_file.read_bytes()
+        if len(sig) != 64:
+            raise ValueError(f"Unexpected openssl Ed25519 signature length: {len(sig)}")
+        return sig
 
 
 def run_gh(*args: str, input_bytes: bytes | None = None, allow_not_found: bool = False) -> bytes | None:
@@ -371,7 +462,14 @@ def build_candidate(
     allow_shrink: bool = False,
     full_models: bool = False,
     custom_note: str | None = None,
+    signing_key: str | None = None,
+    require_signature: bool = False,
 ) -> dict:
+    effective_key = (signing_key or os.environ.get("MAANIKKI_RELEASE_SIGNING_KEY") or "").strip()
+    if require_signature and not effective_key:
+        raise ValueError(
+            "Ed25519 signing key is required (--signing-key or MAANIKKI_RELEASE_SIGNING_KEY)"
+        )
     stats = verify_local_data()
     previous, remote_blob_sha = fetch_latest_remote_manifest(repo)
     resolved_version = (version or next_patch_version(previous["version"] if previous else None)).removeprefix("v")
@@ -461,8 +559,17 @@ def build_candidate(
     manifest_name = f"{ASSET_PREFIX}-{tag}-manifest.json"
     manifest_path = stage / manifest_name
     manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
-    manifest_path.write_text(manifest_text, encoding="utf-8")
+    manifest_bytes = manifest_text.encode("utf-8")
+    manifest_path.write_bytes(manifest_bytes)
     upload_paths.insert(0, manifest_path)
+
+    manifest_sig_bytes: bytes | None = None
+    if effective_key:
+        manifest_sig_bytes = sign_ed25519_bytes(manifest_bytes, effective_key)
+        manifest_sig_asset = stage / f"{manifest_name}.sig"
+        manifest_sig_asset.write_bytes(manifest_sig_bytes)
+        (stage / "manifest.json.sig").write_bytes(manifest_sig_bytes)
+        upload_paths.insert(1, manifest_sig_asset)
 
     checksums_name = f"{ASSET_PREFIX}-{tag}-SHA256SUMS.txt"
     checksums_path = stage / checksums_name
@@ -482,6 +589,7 @@ def build_candidate(
         "stage": stage,
         "manifest": manifest,
         "manifest_text": manifest_text,
+        "manifest_sig_bytes": manifest_sig_bytes,
         "remote_blob_sha": remote_blob_sha,
         "previous": previous,
         "diff": diff,
@@ -577,6 +685,21 @@ def publish_candidate(candidate: dict, *, repo: str = DATA_REPO, assume_yes: boo
         "-X", "PUT", "--input", "-",
         input_bytes=json.dumps(put_body).encode("utf-8"),
     )
+    manifest_sig_bytes: bytes | None = candidate.get("manifest_sig_bytes")
+    if manifest_sig_bytes is not None:
+        existing_sig_raw = run_gh("api", f"repos/{repo}/contents/manifest.json.sig", allow_not_found=True)
+        existing_sig_sha = json.loads(existing_sig_raw.decode("utf-8")).get("sha") if existing_sig_raw else None
+        sig_put_body: dict[str, str] = {
+            "message": f"release(data): {tag} signature",
+            "content": base64.b64encode(manifest_sig_bytes).decode("ascii"),
+        }
+        if existing_sig_sha:
+            sig_put_body["sha"] = existing_sig_sha
+        run_gh(
+            "api", f"repos/{repo}/contents/manifest.json.sig",
+            "-X", "PUT", "--input", "-",
+            input_bytes=json.dumps(sig_put_body).encode("utf-8"),
+        )
     print(f"发布完成：{rel.get('html_url')}（全部 {len(candidate['upload_paths'])} 个资产 SHA-256 校验通过，索引已更新）")
 
 
@@ -595,6 +718,15 @@ def main() -> None:
         p.add_argument("--note", help="Custom Markdown release notes body")
         p.add_argument("--allow-shrink", action="store_true", help="Allow shrinking item counts when intentional")
         p.add_argument("--full-models", action="store_true", help="Upload models.zip even when unchanged")
+        p.add_argument(
+            "--signing-key",
+            help="Optional Ed25519 private key (PEM text, file path, or 64-hex seed; defaults to MAANIKKI_RELEASE_SIGNING_KEY)",
+        )
+        p.add_argument(
+            "--require-signature",
+            action="store_true",
+            help="Fail fast if no Ed25519 signing key is provided",
+        )
         if name == "publish":
             p.add_argument("--yes", action="store_true", help="Skip interactive [y/N] confirmation")
             p.add_argument("--force", action="store_true", help="Publish even if no files changed")
@@ -606,6 +738,7 @@ def main() -> None:
     candidate = build_candidate(
         args.version, repo=args.repo, allow_shrink=args.allow_shrink,
         full_models=args.full_models, custom_note=args.note,
+        signing_key=args.signing_key, require_signature=args.require_signature,
     )
     if args.command == "package":
         print(f"候选数据包已构建：{candidate['stage']}")

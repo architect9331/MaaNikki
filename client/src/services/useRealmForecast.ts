@@ -51,34 +51,60 @@ function useWorkerForecast(input: ForecastInput | null) {
   const [result, setResult] = useState<ForecastResult | null>(null);
   const [busy, setBusy] = useState(false);
   const reqIdRef = useRef(0);
+  const workerRef = useRef<Worker | null>(null);
   const key = input ? JSON.stringify(input) : '';
+
+  // 仅在组件卸载时销毁持久化复用的 Worker 实例
+  useEffect(() => {
+    return () => {
+      workerRef.current?.terminate();
+      workerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!input) {
+      reqIdRef.current += 1;
       setResult(null);
       setBusy(false);
       return;
     }
+
     const reqId = ++reqIdRef.current;
     setBusy(true);
-    const worker = new Worker(new URL('./collectionForecast.worker.ts', import.meta.url), { type: 'module' });
+
+    if (!workerRef.current) {
+      const worker = new Worker(new URL('./collectionForecast.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      worker.onmessage = (
+        event: MessageEvent<{ id?: number; result?: ForecastResult; error?: string }>,
+      ) => {
+        // 丢弃过期请求的响应，确保并发/防抖重算防竞态
+        if (event.data.id !== reqIdRef.current) return;
+        if (event.data.result) {
+          setResult(event.data.result);
+        }
+        setBusy(false);
+      };
+      worker.onerror = () => {
+        if (workerRef.current === worker) {
+          worker.terminate();
+          workerRef.current = null;
+        }
+        setBusy(false);
+      };
+      workerRef.current = worker;
+    }
+
+    const activeWorker = workerRef.current;
     const timer = window.setTimeout(() => {
-      worker.postMessage({ id: reqId, input });
+      if (reqIdRef.current !== reqId) return;
+      activeWorker.postMessage({ id: reqId, input });
     }, 140);
-    worker.onmessage = (event: MessageEvent<{ id?: number; result?: ForecastResult }>) => {
-      if (event.data.id === reqId && event.data.result) {
-        setResult(event.data.result);
-      }
-      setBusy(false);
-      worker.terminate();
-    };
-    worker.onerror = () => {
-      setBusy(false);
-      worker.terminate();
-    };
+
     return () => {
       window.clearTimeout(timer);
-      worker.terminate();
     };
     // The serialized key captures every simulation parameter.
     // eslint-disable-next-line react-hooks/exhaustive-deps

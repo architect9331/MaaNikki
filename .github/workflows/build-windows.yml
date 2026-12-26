@@ -37,11 +37,11 @@ jobs:
       sha: ${{ steps.prepare.outputs.sha }}
       version: ${{ steps.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.ref }}
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12.10'
       - name: Prepare release version and changelog
@@ -57,13 +57,14 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.sha }}
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .node-version
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12.10'
       - name: Install pinned Rust toolchain
@@ -74,14 +75,14 @@ jobs:
         run: ./scripts/build.ps1 -Action Package
       - name: Upload npm diagnostics on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MaaNikki-build-npm-logs
           path: .build/npm-cache/_logs/*.log
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MaaNikki-Windows-x64
           path: artifacts/*
@@ -94,7 +95,9 @@ jobs:
     with:
       sha: ${{ needs.prepare.outputs.sha }}
       runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
-    secrets: inherit
+    secrets:
+      MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+      MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
 
   build-macos-2:
     needs: [prepare, build-macos-1]
@@ -107,7 +110,9 @@ jobs:
     with:
       sha: ${{ needs.prepare.outputs.sha }}
       runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-15' || 'macos-26' }}
-    secrets: inherit
+    secrets:
+      MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+      MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
 
   build-macos-3:
     needs: [prepare, build-macos-1, build-macos-2]
@@ -122,7 +127,9 @@ jobs:
     with:
       sha: ${{ needs.prepare.outputs.sha }}
       runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
-    secrets: inherit
+    secrets:
+      MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+      MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
 
   build-macos-4:
     needs: [prepare, build-macos-1, build-macos-2, build-macos-3]
@@ -138,7 +145,9 @@ jobs:
     with:
       sha: ${{ needs.prepare.outputs.sha }}
       runner: ${{ needs.build-macos-2.result == 'cancelled' && (inputs.macos_runner == 'macos-26' && 'macos-15' || 'macos-26') || (inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15') }}
-    secrets: inherit
+    secrets:
+      MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+      MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
 
   publish:
     needs: [prepare, build, build-macos-1, build-macos-2, build-macos-3, build-macos-4]
@@ -159,18 +168,18 @@ jobs:
       contents: write
       actions: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12.10'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: MaaNikki-Windows-x64
           path: artifacts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: MaaNikki-macOS-arm64
           path: artifacts
@@ -200,4 +209,6 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.sha }}
       tag: v${{ needs.prepare.outputs.version }}
-    secrets: inherit
+    secrets:
+      SOURCEFORGE_SSH_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+      SOURCEFORGE_KNOWN_HOSTS: ${{ secrets.SOURCEFORGE_KNOWN_HOSTS }}

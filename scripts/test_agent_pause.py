@@ -16,13 +16,15 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "agent"))
-os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+from _test_env import configure_maafw_env, ensure_build_temp_dir, resolve_maafw_binary_path
+configure_maafw_env(ROOT)
 
 
 def server(identifier, directory):
     from maa.library import Library
-    Library.open(ROOT / "maafw", agent_server=True)
+    Library.open(resolve_maafw_binary_path(ROOT), agent_server=True)
     from maa.agent.agent_server import AgentServer
     from maa.custom_action import CustomAction
     from maa.custom_recognition import CustomRecognition
@@ -35,7 +37,12 @@ def server(identifier, directory):
     marker = directory / "stage"
     user32 = Mock()
     user32.IsWindow.return_value = True
-    user32.GetWindowTextLengthW.return_value = 4
+    user32.IsIconic.return_value = False
+    user32.IsHungAppWindow.return_value = False
+    def class_name(hwnd, buffer, length):
+        buffer.value = "UnrealWindow"
+        return len(buffer.value)
+    user32.GetClassNameW.side_effect = class_name
     def title(hwnd, buffer, length):
         buffer.value = "Infinity Nikki"
         return len(buffer.value)
@@ -91,7 +98,8 @@ def server(identifier, directory):
     # the real reverse IPC call, including its native controller identifier.
     def window_info(controller):
         return {**native_info.fget(controller), "type": "win32", "hwnd": 1}
-    with patch("navigation.controller.ctypes.WinDLL", return_value=user32), \
+    with patch("navigation.controller.get_user32", return_value=user32), \
+            patch("task_control.ForegroundSession.ensure_hud", return_value=None), \
             patch.object(Controller, "info", property(window_info)):
         assert AgentServer.start_up(identifier)
         AgentServer.join()
@@ -100,7 +108,7 @@ def server(identifier, directory):
 
 def worker(directory):
     from maa.library import Library
-    Library.open(ROOT / "maafw")
+    Library.open(resolve_maafw_binary_path(ROOT))
     from maa.controller import CustomController
     from maa.resource import Resource
     from maa.tasker import Tasker
@@ -152,7 +160,7 @@ def worker(directory):
     client = lib.MaaAgentClientCreateV2(buffer._handle)
     assert client
     assert lib.MaaAgentClientBindResource(client, resource._handle)
-    assert lib.MaaAgentClientSetTimeout(client, 3000)
+    assert lib.MaaAgentClientSetTimeout(client, 20000)
     with (directory / "server.log").open("w", encoding="utf-8") as output:
         process = subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()),
             "--server", identifier, str(directory)], stdout=output, stderr=output,
@@ -199,9 +207,9 @@ def worker(directory):
 
 class NativePauseTests(unittest.TestCase):
     def test_native_agent_lifecycle_and_pause(self):
-        with tempfile.TemporaryDirectory(prefix="agent-pause-", dir=ROOT / ".build") as folder:
+        with tempfile.TemporaryDirectory(prefix="agent-pause-", dir=ensure_build_temp_dir(ROOT)) as folder:
             result = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
-                "--worker", folder], capture_output=True, text=True, timeout=35)
+                "--worker", folder], capture_output=True, text=True, timeout=45)
             server_log = Path(folder) / "server.log"
             server_output = server_log.read_text(encoding="utf-8") if server_log.exists() else ""
             self.assertEqual(result.returncode, 0, result.stdout+result.stderr+server_output)

@@ -3,19 +3,20 @@
 //! 提供流式文件下载功能，支持进度回调和取消
 
 use log::{error, info, warn};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tauri::Emitter;
 
+use super::redaction::{redact_proxy_url, redact_text, redact_url_for_log};
 use super::types::GitHubRelease;
 use super::update_mirrors::{self, AssetIntegrity};
 use reqwest::header::{ACCEPT, AUTHORIZATION};
 
 use super::types::{DownloadProgressEvent, DownloadResult};
 use super::update::move_to_old_folder;
-use super::utils::build_user_agent;
+use super::utils::{build_user_agent, get_app_data_dir};
 
 /// 进度上报任务的守卫，在函数任意返回路径上都能确保发送停止信号
 struct ProgressEmitterGuard(Option<tokio::sync::oneshot::Sender<()>>);
@@ -60,6 +61,83 @@ static DOWNLOAD_CANCELLED: AtomicBool = AtomicBool::new(false);
 /// 当前下载的 session ID，用于区分不同的下载任务
 static CURRENT_DOWNLOAD_SESSION: AtomicU64 = AtomicU64::new(0);
 
+/// 校验 GitHub owner / repo 名称：`^[A-Za-z0-9._-]{1,100}$`
+fn validate_github_ident(value: &str, label: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 100
+        || value == "."
+        || value == ".."
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(format!("无效的 GitHub {}: {}", label, value));
+    }
+    Ok(())
+}
+
+/// 将可能尚未创建的路径解析为规范绝对路径，拒绝非绝对路径、尾段 `..` 与逃逸符号链接。
+fn canonicalize_with_nonexistent_tail(path: &Path) -> Result<PathBuf, String> {
+    if path.as_os_str().is_empty() || path.to_string_lossy().contains('\0') {
+        return Err("路径无效或为空".into());
+    }
+    if !path.is_absolute() {
+        return Err(format!("仅允许绝对路径: {}", path.display()));
+    }
+    if std::fs::symlink_metadata(path).is_ok() {
+        return std::fs::canonicalize(path)
+            .map_err(|e| format!("无法规范化路径 [{}]: {}", path.display(), e));
+    }
+
+    let mut cur = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while std::fs::symlink_metadata(&cur).is_err() {
+        match cur.components().next_back() {
+            Some(Component::Normal(name)) => {
+                tail.push(name.to_os_string());
+                if !cur.pop() {
+                    return Err(format!("无法解析父目录: {}", path.display()));
+                }
+            }
+            Some(Component::CurDir) => {
+                if !cur.pop() {
+                    return Err(format!("无法解析父目录: {}", path.display()));
+                }
+            }
+            Some(Component::ParentDir) => {
+                return Err(format!("路径不允许包含 '..': {}", path.display()));
+            }
+            _ => {
+                return Err(format!("路径缺少有效的现有父目录: {}", path.display()));
+            }
+        }
+    }
+
+    let mut base = std::fs::canonicalize(&cur)
+        .map_err(|e| format!("无法规范化父目录 [{}]: {}", cur.display(), e))?;
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    Ok(base)
+}
+
+/// 限定下载/取消路径必须严格位于 `get_app_data_dir()/cache/` 之内，防止路径遍历写盘或删盘。
+fn resolve_scoped_cache_path(save_path: &str) -> Result<PathBuf, String> {
+    let cache_root = canonicalize_with_nonexistent_tail(&get_app_data_dir()?.join("cache"))?;
+    let raw_path = Path::new(save_path);
+    if std::fs::symlink_metadata(raw_path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("不允许将下载目标指向符号链接".into());
+    }
+    let resolved = canonicalize_with_nonexistent_tail(raw_path)?;
+    if resolved == cache_root || !resolved.starts_with(&cache_root) {
+        return Err(format!(
+            "下载路径必须位于应用缓存目录内: {}",
+            raw_path.display()
+        ));
+    }
+    Ok(resolved)
+}
+
 /// 获取 GitHub Release 列表，支持可选的 PAT 和代理。
 #[tauri::command]
 pub async fn get_github_releases(
@@ -68,6 +146,9 @@ pub async fn get_github_releases(
     github_pat: Option<String>,
     proxy_url: Option<String>,
 ) -> Result<Vec<GitHubRelease>, String> {
+    validate_github_ident(&owner, "owner")?;
+    validate_github_ident(&repo, "repo")?;
+
     let url = format!(
         "https://api.github.com/repos/{}/{}/releases?per_page=100",
         owner, repo
@@ -96,23 +177,200 @@ pub async fn get_github_releases(
         )
         .await;
         match result {
-            Ok(releases)
+            Ok(mut releases)
                 if releases
                     .iter()
                     .any(|release| !release.draft && !release.assets.is_empty()) =>
             {
-                info!("[检查更新] 线路可用: {}", source);
-                update_mirrors::remember(&releases);
+                let safe_source = redact_url_for_log(source);
+                if index == 0 {
+                    info!("[检查更新] 直连 GitHub 线路可用: {}", safe_source);
+                    update_mirrors::remember(&releases);
+                    return Ok(releases);
+                }
+
+                // Third-party mirror: never blindly trust unsigned digest fields.
+                if let Some(pubkey) = update_mirrors::configured_release_pubkey() {
+                    match verify_mirror_releases_with_pubkey(&mut releases, source, &pubkey).await {
+                        Ok(verified_count) => {
+                            info!(
+                                "[检查更新] 镜像线路 Ed25519 验签通过 ({} 个版本): {}",
+                                verified_count, safe_source
+                            );
+                            return Ok(releases);
+                        }
+                        Err(reason) => {
+                            warn!(
+                                "[检查更新] 镜像线路验签失败，已拒绝: {}: {}",
+                                safe_source, reason
+                            );
+                            errors.push(format!("{safe_source}: {reason}"));
+                            continue;
+                        }
+                    }
+                }
+
+                warn!(
+                    "[检查更新] 镜像线路可用（当前构建未嵌入发布公钥，校验值标记为未验签镜像来源）: {}",
+                    safe_source
+                );
+                update_mirrors::remember_with_trust(&releases, false);
                 return Ok(releases);
             }
-            Ok(_) => errors.push(format!("{source}: 未找到发布包")),
+            Ok(_) => errors.push(format!("{}: 未找到发布包", redact_url_for_log(source))),
             Err(error) => {
-                warn!("[检查更新] 线路失败: {}: {}", source, error);
-                errors.push(format!("{source}: {error}"));
+                let safe_source = redact_url_for_log(source);
+                warn!("[检查更新] 线路失败: {}: {}", safe_source, error);
+                errors.push(format!("{safe_source}: {error}"));
             }
         }
     }
     Err(format!("所有更新线路均不可用: {}", errors.join("; ")))
+}
+
+async fn fetch_small_bytes(client: &reqwest::Client, url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    update_mirrors::validate_download_url(url, false)?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
+    if response.content_length().unwrap_or(0) > max_bytes as u64 {
+        return Err("校验文件体积超出限制".into());
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    if bytes.len() > max_bytes {
+        return Err("校验文件体积超出限制".into());
+    }
+    Ok(bytes.to_vec())
+}
+
+fn mirror_proxy_prefix(mirror_source: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(mirror_source).ok()?;
+    let host = parsed.host_str()?;
+    let scheme = parsed.scheme();
+    Some(match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+async fn fetch_via_mirror_or_direct(
+    client: &reqwest::Client,
+    asset_url: &str,
+    mirror_prefix: Option<&str>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let mut candidates = Vec::new();
+    if let Some(prefix) = mirror_prefix {
+        candidates.push(format!("{}/{}", prefix.trim_end_matches('/'), asset_url));
+    }
+    candidates.push(asset_url.to_string());
+    let mut last_err = String::from("无可用校验文件线路");
+    for candidate in candidates {
+        match fetch_small_bytes(client, &candidate, max_bytes).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
+/// 当从第三方镜像获取 Release 元数据且已嵌入 Ed25519 公钥时：
+/// 清除镜像返回的未验签 digest，强制下载并验签 `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`，
+/// 仅将通过签名校验的哈希写入可信缓存。
+async fn verify_mirror_releases_with_pubkey(
+    releases: &mut [GitHubRelease],
+    mirror_source: &str,
+    pubkey: &[u8; 32],
+) -> Result<usize, String> {
+    // 绝不信任镜像 JSON 中自带的未验签 digest
+    for release in releases.iter_mut() {
+        for asset in &mut release.assets {
+            asset.digest = None;
+        }
+    }
+
+    let client = build_http_client(
+        None,
+        std::time::Duration::from_secs(4),
+        std::time::Duration::from_secs(12),
+        None,
+    )?;
+    let mirror_prefix = mirror_proxy_prefix(mirror_source);
+
+    let mut verified_releases = 0usize;
+    let mut checked_candidates = 0usize;
+    for release in releases
+        .iter_mut()
+        .filter(|r| !r.draft && !r.assets.is_empty())
+    {
+        if checked_candidates >= 3 {
+            break;
+        }
+        let sums_url = release
+            .assets
+            .iter()
+            .find(|a| a.name.ends_with("-SHA256SUMS.txt") && !a.name.contains("-macos-"))
+            .map(|a| a.browser_download_url.clone());
+        let sig_url = release
+            .assets
+            .iter()
+            .find(|a| a.name.ends_with("-SHA256SUMS.txt.sig") && !a.name.contains("-macos-"))
+            .map(|a| a.browser_download_url.clone());
+
+        let (Some(sums_url), Some(sig_url)) = (sums_url, sig_url) else {
+            checked_candidates += 1;
+            continue;
+        };
+        checked_candidates += 1;
+
+        let Ok(sums_bytes) =
+            fetch_via_mirror_or_direct(&client, &sums_url, mirror_prefix.as_deref(), 256 * 1024)
+                .await
+        else {
+            continue;
+        };
+        let Ok(sig_bytes) =
+            fetch_via_mirror_or_direct(&client, &sig_url, mirror_prefix.as_deref(), 4 * 1024).await
+        else {
+            continue;
+        };
+
+        if let Err(err) = update_mirrors::verify_ed25519_signature(&sums_bytes, &sig_bytes, pubkey)
+        {
+            return Err(format!("{} 的 SHA256SUMS 签名无效: {}", release.tag_name, err));
+        }
+
+        let sums_text = String::from_utf8(sums_bytes)
+            .map_err(|_| format!("{} 的 SHA256SUMS 不是有效 UTF-8", release.tag_name))?;
+        let checksums = update_mirrors::parse_sha256sums(&sums_text);
+        let mut matched_any = false;
+        for asset in &mut release.assets {
+            if let Some(hash) = checksums.get(&asset.name) {
+                asset.digest = Some(format!("sha256:{hash}"));
+                update_mirrors::remember_verified_asset(
+                    asset.browser_download_url.clone(),
+                    asset.size,
+                    hash,
+                );
+                matched_any = true;
+            }
+        }
+        if matched_any {
+            verified_releases += 1;
+        }
+    }
+
+    if verified_releases == 0 {
+        return Err("镜像源未提供有效的已签名 SHA256SUMS.txt / .sig".into());
+    }
+    Ok(verified_releases)
 }
 
 fn build_http_client(
@@ -123,6 +381,8 @@ fn build_http_client(
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(build_user_agent())
+        .https_only(true)
+        .redirect(update_mirrors::https_safe_redirect_policy())
         .connect_timeout(connect_timeout)
         .timeout(timeout)
         .no_proxy();
@@ -130,18 +390,20 @@ fn build_http_client(
         builder = builder.read_timeout(rt);
     }
     if let Some(proxy) = proxy_url.filter(|s| !s.is_empty()) {
+        let safe_proxy = redact_proxy_url(proxy);
         let reqwest_proxy = reqwest::Proxy::all(proxy).map_err(|e| {
-            error!("代理配置失败: {} (代理地址: {})", e, proxy);
+            let safe_err = redact_text(&e.to_string());
+            error!("代理配置失败: {} (代理地址: {})", safe_err, safe_proxy);
             format!(
                 "代理配置失败: {}。请检查代理格式是否正确（支持 http:// 或 socks5://）",
-                e
+                safe_err
             )
         })?;
         builder = builder.proxy(reqwest_proxy);
     }
     builder
         .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))
+        .map_err(|e| format!("创建 HTTP 客户端失败: {}", redact_text(&e.to_string())))
 }
 
 async fn fetch_releases(
@@ -149,6 +411,7 @@ async fn fetch_releases(
     github_pat: Option<&str>,
     proxy_url: Option<&str>,
 ) -> Result<Vec<GitHubRelease>, String> {
+    update_mirrors::validate_download_url(url, false)?;
     let client = build_http_client(
         proxy_url,
         std::time::Duration::from_secs(3),
@@ -164,9 +427,9 @@ async fn fetch_releases(
     let response = request
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.without_url().to_string())?
         .error_for_status()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     // A mirror index contains only release metadata, never full file manifests.
     if response.content_length().unwrap_or(0) > 8 * 1024 * 1024 {
         return Err("版本索引过大".into());
@@ -186,6 +449,9 @@ pub async fn get_github_release_by_version(
     github_pat: Option<String>,
     proxy_url: Option<String>,
 ) -> Result<Option<GitHubRelease>, String> {
+    validate_github_ident(&owner, "owner")?;
+    validate_github_ident(&repo, "repo")?;
+
     let releases = get_github_releases(owner, repo, github_pat, proxy_url).await?;
     let normalize = |v: &str| {
         v.trim_start_matches(|c| c == 'v' || c == 'V')
@@ -223,17 +489,24 @@ pub async fn download_file(
     proxy_url: Option<String>,
     expected_sha256: Option<String>,
 ) -> Result<DownloadResult, String> {
+    let is_vcredist = update_mirrors::is_vcredist_url(&url);
+    update_mirrors::validate_download_url(&url, is_vcredist)?;
+    let scoped_save_path = resolve_scoped_cache_path(&save_path)?;
+    let scoped_save_path_str = scoped_save_path.to_string_lossy().into_owned();
+
     let session_id = CURRENT_DOWNLOAD_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
     DOWNLOAD_CANCELLED.store(false, Ordering::SeqCst);
     let official_asset = update_mirrors::release_asset(&url);
     let supplied_integrity = expected_sha256
         .map(|hash| {
-            if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            let trimmed = hash.trim();
+            if trimmed.len() != 64 || !trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err("下载校验值无效".to_string());
             }
             Ok(AssetIntegrity {
                 size: total_size.unwrap_or(0),
-                sha256: hash.to_ascii_lowercase(),
+                sha256: trimmed.to_ascii_lowercase(),
+                verified: true,
             })
         })
         .transpose()?;
@@ -246,6 +519,9 @@ pub async fn download_file(
             _ = lookup => {}
         }
         expected = update_mirrors::integrity(&url);
+    }
+    if !is_vcredist && expected.is_none() {
+        return Err("拒绝下载：缺少有效的 64 位十六进制 SHA-256 校验值".into());
     }
     let mut sources = vec![url.clone()];
     // Public mirrors require a published SHA-256; never install unchecked mirror data.
@@ -297,7 +573,7 @@ pub async fn download_file(
         let result = download_file_attempt(
             app.clone(),
             source.clone(),
-            save_path.clone(),
+            scoped_save_path_str.clone(),
             total_size,
             if source == &url {
                 proxy_url.clone()
@@ -307,6 +583,7 @@ pub async fn download_file(
             session_id,
             expected.clone(),
             official_asset.is_some(),
+            is_vcredist,
             index + 1 < candidates.len(),
             candidates.get(index + 1).and_then(|source| source.speed),
         )
@@ -357,7 +634,7 @@ async fn rank_download_sources(
     for (source, speed) in sources[..count].iter_mut().zip(speeds) {
         info!(
             "[下载测速] {}: {:?} KiB/s",
-            source.url,
+            redact_url_for_log(&source.url),
             speed.map(|s| s / 1024)
         );
         source.speed = speed;
@@ -460,6 +737,7 @@ async fn download_file_attempt(
     session_id: u64,
     expected: Option<AssetIntegrity>,
     fixed_filename: bool,
+    allow_vcredist: bool,
     try_next_if_slow: bool,
     next_source_speed: Option<u64>,
 ) -> Result<DownloadResult, String> {
@@ -467,6 +745,7 @@ async fn download_file_attempt(
     use std::io::Write;
     use tokio::time::{sleep, Duration};
 
+    update_mirrors::validate_download_url(&url, allow_vcredist)?;
     let save_path_obj = std::path::Path::new(&save_path);
 
     // 确保目录存在
@@ -476,7 +755,7 @@ async fn download_file_attempt(
 
     // 构建 HTTP 客户端和请求
     if let Some(proxy) = proxy_url.as_deref().filter(|s| !s.is_empty()) {
-        info!("[下载] 使用代理: {}", proxy);
+        info!("[下载] 使用代理: {}", redact_proxy_url(proxy));
     } else {
         info!("[下载] 直连（无代理）");
     }
@@ -518,8 +797,8 @@ async fn download_file_attempt(
         info!("[下载] 检测到文件名: {}", name);
     }
 
-    // 确定实际保存路径
-    let actual_save_path = if let Some(ref filename) = detected_filename {
+    // 确定实际保存路径，并再次校验其位于 cache 目录内
+    let candidate_save_path = if let Some(ref filename) = detected_filename {
         // 使用检测到的文件名，保持原目录
         if let Some(parent) = save_path_obj.parent() {
             parent.join(filename).to_string_lossy().to_string()
@@ -529,6 +808,9 @@ async fn download_file_attempt(
     } else {
         save_path.clone()
     };
+    let actual_save_path = resolve_scoped_cache_path(&candidate_save_path)?
+        .to_string_lossy()
+        .into_owned();
 
     let actual_save_path_obj = std::path::Path::new(&actual_save_path);
 
@@ -814,19 +1096,36 @@ async fn download_file_attempt(
 pub fn cancel_download(save_path: String) -> Result<(), String> {
     info!("cancel_download called for: {}", save_path);
 
+    let scoped_path = resolve_scoped_cache_path(&save_path)?;
+
     // 设置取消标志，让下载循环退出
     DOWNLOAD_CANCELLED.store(true, Ordering::SeqCst);
 
-    // 同时尝试删除临时文件（如果已经创建）
-    let temp_path = format!("{}.downloading", save_path);
-    let path = std::path::Path::new(&temp_path);
-
-    if path.exists() {
-        if let Err(e) = std::fs::remove_file(path) {
-            // 文件可能正在被写入，记录警告但不报错
-            warn!("cancel_download: failed to remove {}: {}", temp_path, e);
-        } else {
-            info!("cancel_download: removed {}", temp_path);
+    // 仅清理应用缓存目录内与该保存路径匹配的 *.downloading 临时文件（拒绝符号链接）
+    let base_name = scoped_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some(parent) = scoped_path.parent() {
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let matches_exact = name == format!("{base_name}.downloading");
+                let matches_session = name.starts_with(&format!("{base_name}."))
+                    && name.ends_with(".downloading");
+                if matches_exact || matches_session {
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        // 文件可能正在被写入，记录警告但不报错
+                        warn!("cancel_download: failed to remove {}: {}", path.display(), e);
+                    } else {
+                        info!("cancel_download: removed {}", path.display());
+                    }
+                }
+            }
         }
     }
 

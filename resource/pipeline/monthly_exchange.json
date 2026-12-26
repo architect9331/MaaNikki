@@ -3,13 +3,21 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.gameplay",
-    "custom_action_param": {"kind": "monthly_exchange"},
+    "custom_action_param": {
+      "kind": "monthly_exchange"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_ResonanceTab": {
     "recognition": "OCR",
-    "roi": [4, 85, 126, 595],
+    "roi": [
+      4,
+      85,
+      126,
+      595
+    ],
     "expected": "^共鸣商店$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -18,28 +26,53 @@
       "source": "MaaNikki_Shop_PageReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_ResonanceSubTabs": {
     "recognition": "OCR",
-    "roi": [135, 85, 145, 195],
+    "roi": [
+      135,
+      85,
+      145,
+      195
+    ],
     "expected": "静谧水滴兑换|澎湃浪花兑换",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_ResonanceReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Shop_PageReady", "MaaNikki_Shop_ResonanceSubTabs"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Shop_PageReady",
+      "MaaNikki_Shop_ResonanceSubTabs"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_SurgeTab": {
     "recognition": "OCR",
-    "roi": [135, 85, 145, 195],
+    "roi": [
+      135,
+      85,
+      145,
+      195
+    ],
     "expected": "^澎湃浪花兑换$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_QuietTab": {
     "recognition": "OCR",
-    "roi": [135, 85, 145, 195],
+    "roi": [
+      135,
+      85,
+      145,
+      195
+    ],
     "expected": "^静谧水滴兑换$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -48,71 +81,144 @@
       "source": "MaaNikki_Shop_ResonanceReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_SurgeOnlyItems": {
     "recognition": "OCR",
-    "roi": [280, 90, 965, 610],
+    "roi": [
+      280,
+      90,
+      965,
+      610
+    ],
     "expected": "慢慢恢复花露|缓速花露|眩晕花露",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_QuietGridAnchor": {
     "recognition": "OCR",
-    "roi": [280, 90, 965, 610],
+    "roi": [
+      280,
+      90,
+      965,
+      610
+    ],
     "expected": "噗灵|纯真丝线|闪亮泡泡|万象星实|璨光棱镜|流辉棱镜|虹彩棱镜|碎星闪粉|生息花露|精萃疗愈花露|猛鲨布|缠绕丝带|振翅布块|本月限购\\s*[0-5]\\s*[/／]\\s*5|已售罄",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_Shop_QuietGridScan": {
+    "recognition": "OCR",
+    "roi": [
+      280,
+      90,
+      965,
+      610
+    ],
+    "expected": "慢慢恢复花露|缓速花露|眩晕花露|噗灵|纯真丝线|闪亮泡泡|万象星实|璨光棱镜|流辉棱镜|虹彩棱镜|碎星闪粉|生息花露|精萃疗愈花露|猛鲨布|缠绕丝带|振翅布块|本月限购\\s*[0-5]\\s*[/／]\\s*5|已售罄",
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_QuietReady": {
     "recognition": "Custom",
     "custom_recognition": "nikki.shop_quiet_ready",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_DetailHeader": {
     "recognition": "OCR",
-    "roi": [520, 140, 240, 50],
+    "roi": [
+      520,
+      140,
+      240,
+      50
+    ],
     "expected": "商品详情",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_RevelationName": {
     "recognition": "OCR",
-    "roi": [520, 185, 240, 55],
+    "roi": [
+      520,
+      185,
+      240,
+      55
+    ],
     "expected": "启示水晶",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_ResonanceName": {
     "recognition": "OCR",
-    "roi": [520, 185, 240, 55],
+    "roi": [
+      520,
+      185,
+      240,
+      55
+    ],
     "expected": "共鸣水晶",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_RevelationTitle": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Shop_DetailHeader", "MaaNikki_Shop_RevelationName"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Shop_DetailHeader",
+      "MaaNikki_Shop_RevelationName"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_ResonanceTitle": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Shop_DetailHeader", "MaaNikki_Shop_ResonanceName"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Shop_DetailHeader",
+      "MaaNikki_Shop_ResonanceName"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_ExchangeMax": {
     "recognition": "TemplateMatch",
-    "roi": [570, 480, 40, 40],
+    "roi": [
+      570,
+      480,
+      40,
+      40
+    ],
     "template": "game/shop/exchange_max.png",
     "threshold": 0.88,
     "action": "Custom",
     "custom_action": "nikki.ui_click",
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_ExchangeConfirm": {
     "recognition": "TemplateMatch",
-    "roi": [665, 505, 250, 55],
+    "roi": [
+      665,
+      505,
+      250,
+      55
+    ],
     "template": "game/shop/confirm.png",
     "threshold": 0.88,
     "action": "Custom",
     "custom_action": "nikki.ui_click",
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   }
 }

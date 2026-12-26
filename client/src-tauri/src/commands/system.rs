@@ -2,13 +2,13 @@
 //!
 //! 提供权限检查、系统信息查询、全局选项设置等功能
 
+use super::app_config::AppConfigState;
 use super::types::MaaState;
 use super::types::SystemInfo;
 use super::types::WebView2DirInfo;
 use clap::Parser;
-use log::info;
-#[cfg(windows)]
-use log::warn;
+use log::{info, warn};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -243,16 +243,49 @@ pub fn maa_set_save_draw(state: State<'_, Arc<MaaState>>, enabled: bool) -> Resu
         .map_err(|e| format!("设置保存调试图像失败: {}", e))
 }
 
-/// 运行程序并等待其退出
+/// 校验 `run_and_wait` 的目标路径：仅允许位于 `cache_dir` 规范目录内且文件名严格匹配 VC++ 运行库安装包。
+fn validate_vcredist_installer_path(file_path: &str, cache_dir: &Path) -> Result<PathBuf, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("无效的安装程序路径".to_string());
+    }
+    let path = Path::new(trimmed);
+    let sym_meta =
+        std::fs::symlink_metadata(path).map_err(|e| format!("无法访问安装程序: {}", e))?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+        return Err("安装程序必须为常规文件且不允许为符号链接".to_string());
+    }
+    let canon = super::utils::canonical_subpath(cache_dir, path)?;
+    let file_name = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .ok_or_else(|| "无法识别安装程序文件名".to_string())?;
+    if !matches!(
+        file_name.as_str(),
+        "vc_redist.x64.exe" | "vc_redist.x86.exe" | "vc_redist.arm64.exe"
+    ) {
+        return Err(format!("拒绝执行非白名单安装程序: {}", file_name));
+    }
+    Ok(canon)
+}
+
+/// 运行程序并等待其退出（仅限缓存目录内的 VC++ 运行库安装包）
 #[tauri::command]
 pub async fn run_and_wait(file_path: String) -> Result<i32, String> {
-    info!("run_and_wait: {}", file_path);
+    info!(
+        "run_and_wait: {}",
+        super::redaction::redact_text(&file_path)
+    );
+
+    let cache_dir = super::utils::get_app_data_dir()?.join("cache");
+    let validated_path = validate_vcredist_installer_path(&file_path, &cache_dir)?;
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
-        let status = Command::new(&file_path)
+        let status = Command::new(&validated_path)
             .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|e| format!("Failed to run file: {}", e))?;
@@ -264,7 +297,7 @@ pub async fn run_and_wait(file_path: String) -> Result<i32, String> {
 
     #[cfg(not(windows))]
     {
-        let _ = file_path;
+        let _ = validated_path;
         Err("run_and_wait is only supported on Windows".to_string())
     }
 }
@@ -522,11 +555,21 @@ pub async fn run_action(
     wait_for_exit: bool,
     use_cmd: Option<bool>,
 ) -> Result<i32, String> {
-    let use_cmd = use_cmd.unwrap_or(false);
+    let requested_use_cmd = use_cmd.unwrap_or(false);
+    if requested_use_cmd {
+        warn!("run_action: use_cmd=true is disabled for security; launching directly");
+    }
 
+    let trimmed_program = program.trim();
+    if trimmed_program.is_empty() || trimmed_program.chars().any(|c| c.is_control()) {
+        return Err("程序路径无效".to_string());
+    }
+
+    let redacted_program = super::redaction::redact_text(trimmed_program);
+    let redacted_args = super::redaction::redact_text(&args);
     info!(
-        "run_action: instance_id={}, program={}, args={}, wait={}, use_cmd={}",
-        instance_id, program, args, wait_for_exit, use_cmd
+        "run_action: instance_id={}, program={}, args={}, wait={}",
+        instance_id, redacted_program, redacted_args, wait_for_exit
     );
 
     // 使用 shell 语义解析参数至数组（支持引号）
@@ -536,14 +579,15 @@ pub async fn run_action(
         shell_words::split(&args).map_err(|e| format!("Failed to parse args: {}", e))?
     };
 
-    let mut cmd = super::utils::build_launch_command(&program, &args_vec, use_cmd);
+    // 严禁通过 cmd.exe /c 启动，始终直接创建目标进程
+    let mut cmd = super::utils::build_launch_command(trimmed_program, &args_vec, false);
 
     // 设置工作目录
     if let Some(ref dir) = cwd {
         cmd.current_dir(dir);
     } else {
         // 默认使用程序所在目录作为工作目录
-        if let Some(parent) = std::path::Path::new(&program).parent() {
+        if let Some(parent) = std::path::Path::new(trimmed_program).parent() {
             if parent.exists() {
                 cmd.current_dir(parent);
             }
@@ -553,12 +597,12 @@ pub async fn run_action(
     if wait_for_exit {
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to run action: {} - {}", program, e))?;
+            .map_err(|e| format!("Failed to run action: {} - {}", redacted_program, e))?;
 
         loop {
             if let Some(status) = child
                 .try_wait()
-                .map_err(|e| format!("Failed to wait action: {} - {}", program, e))?
+                .map_err(|e| format!("Failed to wait action: {} - {}", redacted_program, e))?
             {
                 let exit_code = status.code().unwrap_or(-1);
                 info!("run_action finished with exit code: {}", exit_code);
@@ -585,9 +629,13 @@ pub async fn run_action(
             sleep(Duration::from_millis(100)).await;
         }
     } else {
-        // 不等待，启动后立即返回
-        cmd.spawn()
-            .map_err(|e| format!("Failed to spawn action: {} - {}", program, e))?;
+        // 不等待，启动后交给后台线程 wait 回收，避免 Unix 产生僵尸进程
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to spawn action: {} - {}", redacted_program, e))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
 
         info!("run_action spawned (not waiting)");
         Ok(0) // 不等待时返回 0
@@ -616,6 +664,84 @@ fn extract_pretask_error_message(stderr_text: &str) -> Option<String> {
         })
 }
 
+/// 校验 pretask 的 program、args 与 cwd 必须与 `project_interface["pretask"]` 声明及 `base_path` 一致。
+fn validate_pretask_request(
+    project_interface: Option<&serde_json::Value>,
+    base_path: &Path,
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let canon_base = std::fs::canonicalize(base_path)
+        .map_err(|e| format!("无法解析应用基础目录: {}", e))?;
+
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let canon_cwd = std::fs::canonicalize(dir)
+            .map_err(|_| "pretask 工作目录无效".to_string())?;
+        if canon_cwd != canon_base {
+            return Err("pretask 工作目录必须与应用基础目录一致".to_string());
+        }
+    }
+
+    let Some(pi) = project_interface else {
+        return Err("interface.json 尚未加载，拒绝执行未声明的预任务".to_string());
+    };
+    let declared_items: Vec<&serde_json::Value> = match pi.get("pretask") {
+        Some(serde_json::Value::Array(arr)) => arr.iter().collect(),
+        Some(v) if v.is_object() => vec![v],
+        _ => Vec::new(),
+    };
+
+    let trimmed_program = program.trim();
+    let requested_exec =
+        super::maa_agent::resolve_contained_exec_path(trimmed_program, &canon_base)?;
+
+    let matched = declared_items.iter().any(|item| {
+        let Some(declared_exec) = item.get("exec").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        let Ok(canon_declared) =
+            super::maa_agent::resolve_contained_exec_path(declared_exec, &canon_base)
+        else {
+            return false;
+        };
+        if canon_declared != requested_exec {
+            return false;
+        }
+        let declared_args: Vec<String> = item
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !args.starts_with(&declared_args) {
+            return false;
+        }
+        if args.len() > declared_args.len() + 1 {
+            return false;
+        }
+        if let Some(extra) = args.get(declared_args.len()) {
+            // 附加参数必须是序列化后的 JSON 选项对象
+            if !serde_json::from_str::<serde_json::Value>(extra)
+                .map(|v| v.is_object())
+                .unwrap_or(false)
+            {
+                return false;
+            }
+        }
+        true
+    });
+
+    if !matched {
+        return Err("拒绝执行未在 interface.json pretask 中声明的程序或参数".to_string());
+    }
+
+    Ok((requested_exec, canon_base))
+}
+
 /// 执行 PI v2.7.0 pretask（预任务）外部程序，在连接 Controller 前调用。
 ///
 /// 与 `run_action` 不同：`args` 直接以数组形式传入，不做 shell 分词，从而完整保留
@@ -624,26 +750,45 @@ fn extract_pretask_error_message(stderr_text: &str) -> Option<String> {
 #[tauri::command]
 pub async fn run_pretask(
     state: State<'_, Arc<MaaState>>,
+    app_config: State<'_, Arc<AppConfigState>>,
     instance_id: String,
     program: String,
     args: Vec<String>,
     cwd: Option<String>,
     cancel_on_stop: Option<bool>,
 ) -> Result<PretaskResult, String> {
+    let redacted_program = super::redaction::redact_text(&program);
+    let redacted_args: Vec<String> = args
+        .iter()
+        .map(|a| super::redaction::redact_text(a))
+        .collect();
+    let redacted_cwd = cwd.as_deref().map(super::redaction::redact_text);
     info!(
         "run_pretask: instance_id={}, program={}, args={:?}, cwd={:?}",
-        instance_id, program, args, cwd
+        instance_id, redacted_program, redacted_args, redacted_cwd
     );
 
-    // Windows 下相对可执行路径会相对“父进程当前目录”解析，而非下方设置的 `current_dir`，
-    // 因此必须先基于 cwd 把相对 exec（如 `agent/go-service`）拼成绝对路径，复用 Agent
-    // 启动时相同的解析逻辑，避免出现“系统找不到指定的路径 (os error 3)”。
-    let resolved_program = match cwd {
-        Some(ref dir) => super::maa_agent::resolve_child_exec_path(&program, dir)
-            .to_string_lossy()
-            .into_owned(),
-        None => program.clone(),
+    let base_path = {
+        let base = app_config
+            .base_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !base.trim().is_empty() {
+            PathBuf::from(base)
+        } else {
+            super::utils::get_exe_directory()?
+        }
     };
+
+    let (resolved_program_path, trusted_cwd) = {
+        let pi_guard = app_config
+            .project_interface
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        validate_pretask_request(pi_guard.as_ref(), &base_path, &program, &args, cwd.as_deref())?
+    };
+    let resolved_program = resolved_program_path.to_string_lossy().into_owned();
 
     let pretask_telemetry = super::telemetry::begin_pretask(&instance_id, &program, &args);
 
@@ -665,18 +810,12 @@ pub async fn run_pretask(
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: hide the helper console.
     }
 
-    // 设置工作目录
-    if let Some(ref dir) = cwd {
-        cmd.current_dir(dir);
-    } else if let Some(parent) = std::path::Path::new(&program).parent() {
-        if parent.exists() {
-            cmd.current_dir(parent);
-        }
-    }
+    // 始终使用受信任的规范基础目录作为工作目录
+    cmd.current_dir(&trusted_cwd);
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to run pretask: {} - {}", program, e))?;
+        .map_err(|e| format!("Failed to run pretask: {} - {}", redacted_program, e))?;
 
     let stderr_reader = child.stderr.take().map(|mut pipe| {
         std::thread::spawn(move || {
@@ -810,20 +949,85 @@ pub fn migrate_legacy_autostart() {
     }
 }
 
+/// 严格校验计划任务后缀（仅允许 `^[A-Za-z0-9_-]{1,64}$`），防止任务名注入或路径穿越。
+fn validate_autostart_task_name(suffix: Option<&str>) -> Result<String, String> {
+    match suffix {
+        None => Ok("MXU".to_string()),
+        Some(raw) => {
+            if raw.is_empty() || raw.len() > 64 {
+                return Err("自启动任务后缀长度必须为 1-64 个字符".to_string());
+            }
+            if !raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err("自启动任务后缀仅允许字母、数字、下划线和连字符".to_string());
+            }
+            Ok(format!("MXU-{}", raw))
+        }
+    }
+}
+
+/// 判断可执行文件是否位于受系统 ACL 保护的安装目录（如 `Program Files`），
+/// 用于避免便携式用户可写目录创建 `/rl highest` 计划任务导致本地静默提权（LPE）。
+fn is_path_under_protected_dirs(exe_path: &Path, protected_roots: &[PathBuf]) -> bool {
+    let normalized_exe = super::utils::normalize_path(&exe_path.to_string_lossy());
+    let exe_lower = normalized_exe.to_string_lossy().to_ascii_lowercase();
+    let canon_exe = std::fs::canonicalize(exe_path).ok();
+
+    for root in protected_roots {
+        if root.as_os_str().is_empty() {
+            continue;
+        }
+        if let (Some(c_exe), Ok(c_root)) = (&canon_exe, std::fs::canonicalize(root)) {
+            if c_exe.starts_with(&c_root) {
+                return true;
+            }
+        }
+        let norm_root = super::utils::normalize_path(&root.to_string_lossy());
+        let mut root_lower = norm_root.to_string_lossy().to_ascii_lowercase();
+        if !root_lower.ends_with('\\') && !root_lower.ends_with('/') {
+            root_lower.push(std::path::MAIN_SEPARATOR);
+        }
+        if exe_lower.starts_with(&root_lower) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn is_protected_install_dir(exe_path: &Path) -> bool {
+    let mut roots = Vec::new();
+    for var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "ProgramW6432"] {
+        if let Some(val) = std::env::var_os(var) {
+            if !val.is_empty() {
+                roots.push(PathBuf::from(val));
+            }
+        }
+    }
+    is_path_under_protected_dirs(exe_path, &roots)
+}
+
 #[cfg(windows)]
 fn create_schtask_autostart(suffix: Option<String>) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
     let exe = exe_path.to_string_lossy();
-    let task_name = match suffix {
-        Some(name) => &format!("MXU-{}", name),
-        None => "MXU",
+    let task_name = validate_autostart_task_name(suffix.as_deref())?;
+    let run_level = if is_protected_install_dir(&exe_path) {
+        "highest"
+    } else {
+        info!(
+            "create_schtask_autostart: executable resides in a portable/user-writable directory; using /rl limited instead of /rl highest to prevent local privilege escalation"
+        );
+        "limited"
     };
     let output = std::process::Command::new("schtasks")
         .args([
             "/create",
             "/tn",
-            task_name,
+            &task_name,
             "/tr",
             &format!("\"{}\" --autostart", exe),
             "/sc",
@@ -834,7 +1038,7 @@ fn create_schtask_autostart(suffix: Option<String>) -> Result<(), String> {
             // 强制交互式运行，确保进程绑定到用户桌面会话，避免登录早期会话未就绪导致 WebView 白屏
             "/it",
             "/rl",
-            "highest",
+            run_level,
             "/f",
         ])
         .creation_flags(CREATE_NO_WINDOW)
@@ -925,9 +1129,10 @@ fn has_legacy_registry_autostart() -> bool {
     }
 }
 
-/// 通过 Windows 任务计划程序启用开机自启动（以最高权限运行，避免 UAC 弹窗）
+/// 通过 Windows 任务计划程序启用开机自启动
 #[tauri::command]
 pub fn autostart_enable(suffix: Option<String>) -> Result<(), String> {
+    let _ = validate_autostart_task_name(suffix.as_deref())?;
     #[cfg(windows)]
     {
         create_schtask_autostart(suffix)?;
@@ -943,15 +1148,12 @@ pub fn autostart_enable(suffix: Option<String>) -> Result<(), String> {
 /// 通过 Windows 任务计划程序禁用开机自启动
 #[tauri::command]
 pub fn autostart_disable(suffix: Option<String>) -> Result<(), String> {
+    let task_name = validate_autostart_task_name(suffix.as_deref())?;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let task_name = match suffix {
-            Some(suffix) => &format!("MXU-{}", suffix),
-            None => "MXU",
-        };
         let _ = std::process::Command::new("schtasks")
-            .args(["/delete", "/tn", task_name, "/f"])
+            .args(["/delete", "/tn", &task_name, "/f"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("执行 schtasks 失败: {}", e))?;
@@ -961,6 +1163,7 @@ pub fn autostart_disable(suffix: Option<String>) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = task_name;
         Err("此功能仅在 Windows 上可用".to_string())
     }
 }
@@ -968,15 +1171,14 @@ pub fn autostart_disable(suffix: Option<String>) -> Result<(), String> {
 /// 查询是否存在自启动（任务计划程序或旧版注册表）
 #[tauri::command]
 pub fn autostart_is_enabled(suffix: Option<String>) -> bool {
+    let Ok(task_name) = validate_autostart_task_name(suffix.as_deref()) else {
+        return false;
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let task_name = match suffix {
-            Some(suffix) => &format!("MXU-{}", suffix),
-            None => "MXU",
-        };
         let schtask = std::process::Command::new("schtasks")
-            .args(["/query", "/tn", task_name])
+            .args(["/query", "/tn", &task_name])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| o.status.success())
@@ -985,6 +1187,7 @@ pub fn autostart_is_enabled(suffix: Option<String>) -> bool {
     }
     #[cfg(not(windows))]
     {
+        let _ = task_name;
         false
     }
 }
@@ -1047,6 +1250,15 @@ pub async fn get_web_server_port() -> u16 {
     0
 }
 
+/// 获取 Web 服务器会话鉴权令牌（仅限主桌面窗口调用，防止登录子窗口或 WebView 越权读取）
+#[tauri::command]
+pub fn get_web_server_token(window: tauri::WebviewWindow) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("仅主窗口可获取 Web 服务鉴权令牌".to_string());
+    }
+    Ok(crate::web_server::get_session_token())
+}
+
 /// 获取本机局域网 IP（用于 Web UI 显示可访问的地址）
 #[tauri::command]
 pub fn get_local_lan_ip() -> Option<String> {
@@ -1073,15 +1285,14 @@ pub fn get_webview2_dir() -> WebView2DirInfo {
 /// 运行结束后推送结果。地址通常含用户的推送密钥，不写入日志和错误信息。
 #[tauri::command]
 pub async fn send_run_webhook(url: String) -> Result<(), String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("推送地址需要以 http:// 或 https:// 开头".to_string());
-    }
+    let validated_url = super::utils::is_safe_webhook_url(&url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| error.without_url().to_string())?;
     let response = client
-        .get(&url)
+        .get(validated_url)
         .send()
         .await
         .map_err(|error| error.without_url().to_string())?;
@@ -1089,4 +1300,114 @@ pub async fn send_run_webhook(url: String) -> Result<(), String> {
         return Err(format!("推送服务返回 {}", response.status().as_u16()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn autostart_suffix_validation() {
+        assert_eq!(validate_autostart_task_name(None).unwrap(), "MXU");
+        assert_eq!(
+            validate_autostart_task_name(Some("MaaNikki_01-beta")).unwrap(),
+            "MXU-MaaNikki_01-beta"
+        );
+        for bad in [
+            "",
+            "../evil",
+            "a\\b",
+            "a/b",
+            "name with space",
+            "name\"quote",
+            &"a".repeat(65),
+        ] {
+            assert!(
+                validate_autostart_task_name(Some(bad)).is_err(),
+                "expected invalid suffix to fail: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn vcredist_installer_validation() {
+        let base = std::env::temp_dir().join(format!("mxu-vcredist-test-{}", std::process::id()));
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let good = cache.join("vc_redist.x64.exe");
+        let bad_name = cache.join("calc.exe");
+        let outside = base.join("vc_redist.x64.exe");
+        std::fs::write(&good, b"MZ").unwrap();
+        std::fs::write(&bad_name, b"MZ").unwrap();
+        std::fs::write(&outside, b"MZ").unwrap();
+
+        assert!(validate_vcredist_installer_path(&good.to_string_lossy(), &cache).is_ok());
+        assert!(validate_vcredist_installer_path(&bad_name.to_string_lossy(), &cache).is_err());
+        assert!(validate_vcredist_installer_path(&outside.to_string_lossy(), &cache).is_err());
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn protected_install_dir_distinguishes_portable_and_program_files() {
+        let protected = vec![
+            PathBuf::from(r"C:\Program Files"),
+            PathBuf::from(r"C:\Program Files (x86)"),
+        ];
+        assert!(is_path_under_protected_dirs(
+            Path::new(r"C:\Program Files\MaaNikki\MaaNikki.exe"),
+            &protected
+        ));
+        assert!(!is_path_under_protected_dirs(
+            Path::new(r"D:\Portable\MaaNikki\MaaNikki.exe"),
+            &protected
+        ));
+    }
+
+    #[test]
+    fn pretask_request_validation_enforces_declared_exec_and_args() {
+        let base = std::env::temp_dir().join(format!("mxu-pretask-test-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("python")).unwrap();
+        let py = base.join("python").join("python.exe");
+        std::fs::write(&py, b"").unwrap();
+        let pi = serde_json::json!({
+            "pretask": [{
+                "name": "start_game",
+                "exec": "./python/python.exe",
+                "args": ["./agent/start_game.py"]
+            }]
+        });
+
+        assert!(validate_pretask_request(
+            Some(&pi),
+            &base,
+            "./python/python.exe",
+            &["./agent/start_game.py".to_string(), r#"{"mode":"Launcher"}"#.to_string()],
+            Some(&base.to_string_lossy()),
+        )
+        .is_ok());
+
+        // Reject arbitrary python -c invocation
+        assert!(validate_pretask_request(
+            Some(&pi),
+            &base,
+            "./python/python.exe",
+            &["-c".to_string(), "import os".to_string()],
+            Some(&base.to_string_lossy()),
+        )
+        .is_err());
+
+        // Reject undeclared executable
+        assert!(validate_pretask_request(
+            Some(&pi),
+            &base,
+            "cmd.exe",
+            &["/c".to_string(), "calc".to_string()],
+            None,
+        )
+        .is_err());
+
+        std::fs::remove_dir_all(&base).ok();
+    }
 }

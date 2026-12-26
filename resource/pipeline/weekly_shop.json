@@ -3,19 +3,34 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.gameplay",
-    "custom_action_param": {"kind": "weekly_shop"},
+    "custom_action_param": {
+      "kind": "weekly_shop"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_PageReady": {
     "recognition": "OCR",
-    "roi": [50, 12, 95, 48],
+    "roi": [
+      50,
+      12,
+      95,
+      48
+    ],
     "expected": "^商城$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_GiftsTab": {
     "recognition": "OCR",
-    "roi": [4, 85, 126, 595],
+    "roi": [
+      4,
+      85,
+      126,
+      595
+    ],
     "expected": "^甄\\s*选\\s*礼\\s*包$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -24,13 +39,21 @@
       "source": "MaaNikki_Shop_PageReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_GiftsTabText": {
     "recognition": "OCR",
-    "roi": [4, 85, 126, 595],
+    "roi": [
+      4,
+      85,
+      126,
+      595
+    ],
     "expected": "^甄\\s*选\\s*礼\\s*包$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_GiftsReady": {
     "recognition": "Custom",
@@ -38,61 +61,112 @@
     "custom_recognition_param": {
       "tab_node": "MaaNikki_Shop_GiftsTabText"
     },
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Asset_buttonshopfree": {
     "recognition": "TemplateMatch",
-    "roi": [140, 85, 1085, 605],
+    "roi": [
+      150,
+      180,
+      1060,
+      490
+    ],
     "template": "game/shop/free.png",
     "threshold": 0.75,
     "method": 5,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_DetailReady": {
     "recognition": "OCR",
-    "roi": [560, 140, 160, 55],
+    "roi": [
+      560,
+      140,
+      160,
+      55
+    ],
     "expected": "^商品详情$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_DetailFree": {
     "recognition": "OCR",
-    "roi": [335, 415, 195, 60],
+    "roi": [
+      335,
+      415,
+      195,
+      60
+    ],
     "expected": "^免费$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_TotalZero": {
     "recognition": "OCR",
-    "roi": [530, 450, 215, 65],
+    "roi": [
+      530,
+      450,
+      215,
+      65
+    ],
     "expected": "^合计\\s*[0０]$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_Confirm": {
     "recognition": "TemplateMatch",
-    "roi": [505, 495, 275, 70],
+    "roi": [
+      505,
+      495,
+      275,
+      70
+    ],
     "template": "game/shop/confirm.png",
     "threshold": 0.88,
     "action": "Custom",
     "custom_action": "nikki.ui_click",
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_SoldOut": {
     "recognition": "OCR",
-    "roi": [140, 85, 1085, 605],
+    "roi": [
+      150,
+      100,
+      1060,
+      520
+    ],
     "expected": "^已售罄$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CollectorLetter": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.gameplay",
-    "custom_action_param": {"kind": "collector_letter"},
+    "custom_action_param": {
+      "kind": "collector_letter"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_CollectorTab": {
     "recognition": "OCR",
-    "roi": [4, 85, 126, 595],
+    "roi": [
+      4,
+      85,
+      126,
+      595
+    ],
     "expected": "^收\\s*藏\\s*家\\s*之\\s*函$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -101,13 +175,21 @@
       "source": "MaaNikki_Shop_PageReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Shop_CollectorTabText": {
     "recognition": "OCR",
-    "roi": [4, 85, 126, 595],
+    "roi": [
+      4,
+      85,
+      126,
+      595
+    ],
     "expected": "^收\\s*藏\\s*家\\s*之\\s*函$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Shop_CollectorReady": {
     "recognition": "Custom",
@@ -115,6 +197,8 @@
     "custom_recognition_param": {
       "tab_node": "MaaNikki_Shop_CollectorTabText"
     },
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

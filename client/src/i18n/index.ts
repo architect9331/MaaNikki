@@ -1,10 +1,6 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import zhCN from './locales/zh-CN';
-import zhTW from './locales/zh-TW';
-import enUS from './locales/en-US';
-import jaJP from './locales/ja-JP';
-import koKR from './locales/ko-KR';
 
 /**
  * 支持的语言配置
@@ -21,6 +17,20 @@ export const SUPPORTED_LANGUAGES = {
 
 export type SupportedLanguage = keyof typeof SUPPORTED_LANGUAGES;
 export type LanguagePreference = SupportedLanguage | 'system';
+
+const DEFAULT_LANGUAGE = 'zh-CN' as const;
+
+type LazyLanguage = Exclude<SupportedLanguage, typeof DEFAULT_LANGUAGE>;
+
+const LOCALE_LOADERS: Record<LazyLanguage, () => Promise<{ default: Record<string, unknown> }>> = {
+  'zh-TW': () => import('./locales/zh-TW'),
+  'en-US': () => import('./locales/en-US'),
+  'ja-JP': () => import('./locales/ja-JP'),
+  'ko-KR': () => import('./locales/ko-KR'),
+};
+
+const pendingLocaleLoads = new Map<SupportedLanguage, Promise<void>>();
+let languageSwitchSeq = 0;
 
 /** 获取所有支持的语言列表 */
 export const getSupportedLanguages = (): SupportedLanguage[] => {
@@ -75,12 +85,33 @@ export const getStoredLanguagePreference = (): LanguagePreference | null => {
   return null;
 };
 
+/** 按需动态加载非默认语言包并注册到 i18next 资源表 */
+export async function ensureLanguageLoaded(lang: SupportedLanguage): Promise<void> {
+  if (lang === DEFAULT_LANGUAGE) {
+    return;
+  }
+  if (i18n.hasResourceBundle(lang, 'translation')) {
+    return;
+  }
+
+  const existing = pendingLocaleLoads.get(lang);
+  if (existing) return existing;
+
+  const loader = LOCALE_LOADERS[lang];
+  const loadPromise = loader()
+    .then((mod) => {
+      i18n.addResourceBundle(lang, 'translation', mod.default, true, true);
+    })
+    .finally(() => {
+      pendingLocaleLoads.delete(lang);
+    });
+
+  pendingLocaleLoads.set(lang, loadPromise);
+  return loadPromise;
+}
+
 const resources = {
   'zh-CN': { translation: zhCN },
-  'zh-TW': { translation: zhTW },
-  'en-US': { translation: enUS },
-  'ja-JP': { translation: jaJP },
-  'ko-KR': { translation: koKR },
 };
 
 // 获取系统语言或存储的语言偏好
@@ -90,19 +121,68 @@ const getInitialLanguage = (): SupportedLanguage => {
   return detectSystemLanguage();
 };
 
+const initialLanguage = getInitialLanguage();
+
 i18n.use(initReactI18next).init({
   resources,
-  lng: getInitialLanguage(),
-  fallbackLng: 'en-US',
+  lng: initialLanguage,
+  fallbackLng: DEFAULT_LANGUAGE,
   interpolation: {
     escapeValue: false,
   },
 });
 
+// 兼容直接调用 i18n.changeLanguage(...) 的外部代码：若目标语言包未加载则自动补载并刷新
+i18n.on('languageChanged', (lng) => {
+  if (lng !== DEFAULT_LANGUAGE && lng in LOCALE_LOADERS && !i18n.hasResourceBundle(lng, 'translation')) {
+    const target = lng as SupportedLanguage;
+    void ensureLanguageLoaded(target)
+      .then(() => {
+        if (i18n.language === target) {
+          return i18n.changeLanguage(target);
+        }
+      })
+      .catch(() => {
+        // 加载失败时保持 fallbackLng
+      });
+  }
+});
+
+// 初始化检测到非默认语言时立即异步加载对应语言包
+if (initialLanguage !== DEFAULT_LANGUAGE) {
+  const seq = ++languageSwitchSeq;
+  void ensureLanguageLoaded(initialLanguage)
+    .then(() => {
+      if (seq === languageSwitchSeq) {
+        return i18n.changeLanguage(initialLanguage);
+      }
+    })
+    .catch(() => {
+      // 加载失败时保持 fallbackLng
+    });
+}
+
 export const setLanguage = (pref: LanguagePreference) => {
   const resolved = resolveLanguagePreference(pref);
-  i18n.changeLanguage(resolved);
   localStorage.setItem('mxu-language', pref);
+  const seq = ++languageSwitchSeq;
+
+  if (resolved === DEFAULT_LANGUAGE || i18n.hasResourceBundle(resolved, 'translation')) {
+    void i18n.changeLanguage(resolved);
+    return;
+  }
+
+  void ensureLanguageLoaded(resolved)
+    .then(() => {
+      if (seq === languageSwitchSeq) {
+        return i18n.changeLanguage(resolved);
+      }
+    })
+    .catch(() => {
+      if (seq === languageSwitchSeq) {
+        void i18n.changeLanguage(DEFAULT_LANGUAGE);
+      }
+    });
 };
 
 export default i18n;

@@ -7,6 +7,7 @@
  */
 
 import { createLogger } from '@/utils/logger';
+import { getWebSessionToken } from '@/utils/backendApi';
 
 const log = createLogger('wsService');
 
@@ -89,10 +90,10 @@ export function setServerPort(port: number): void {
   log.info('WebSocket 目标端口已设置:', port);
 }
 
-function getWsUrl(): string {
+function getWsBaseUrl(): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 
-  // 已探测到后端端口：直连（tauri 生产模式下 tauri://localhost 相对路径不可用）
+  // 已探测到后端端口：直连
   if (serverPort && serverPort > 0) {
     const hostname = window.location.hostname || '127.0.0.1';
     return `${protocol}//${hostname}:${serverPort}/api/ws`;
@@ -107,6 +108,12 @@ function getWsUrl(): string {
   const hostname = window.location.hostname || '127.0.0.1';
   const port = serverPort || 12701;
   return `${protocol}//${hostname}:${port}/api/ws`;
+}
+
+function getWsUrl(): string {
+  const baseUrl = getWsBaseUrl();
+  const token = getWebSessionToken();
+  return token ? `${baseUrl}?token=${encodeURIComponent(token)}` : baseUrl;
 }
 
 // ============================================================================
@@ -197,8 +204,9 @@ export function connect(): void {
   }
 
   stopped = false;
+  const baseUrl = getWsBaseUrl();
   const url = getWsUrl();
-  log.info('连接 WebSocket:', url);
+  log.info('连接 WebSocket:', baseUrl);
 
   ws = new WebSocket(url);
   ws.addEventListener('open', onOpen);

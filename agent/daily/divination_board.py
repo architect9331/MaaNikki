@@ -36,6 +36,20 @@ def template(name):
     return image
 
 
+@lru_cache(maxsize=1)
+def _card_templates():
+    """Pre-split 56x56 glyph templates and 4x downsampled unit-norm coarse matrix."""
+    refs = tuple(np.ascontiguousarray(r) for r in np.split(template("cards"), len(GLYPHS)))
+    small = np.stack(
+        [r.reshape(14, 4, 14, 4).mean(axis=(1, 3), dtype=np.float32).ravel() for r in refs],
+        axis=0,
+    )
+    small -= small.mean(axis=1, keepdims=True)
+    norms = np.sqrt(np.einsum("ij,ij->i", small, small))
+    small /= np.maximum(norms[:, None], 1e-6)
+    return refs, np.ascontiguousarray(small.T), GLYPHS.index("ball")
+
+
 def match(gray, ref):
     result = cv2.matchTemplate(gray, ref, cv2.TM_CCOEFF_NORMED)
     _, score, _, (x, y) = cv2.minMaxLoc(result)
@@ -356,27 +370,88 @@ def read_board(image, gray, *, text_reader=None):
         return None
     unlocked = bool(find(gray, "unlocked", (115, 295, 208, 83)))
     lucky = bool(find(gray, "lucky", (115, 295, 208, 83)))
-    patches = np.array([image[y-36:y+36, x-36:x+36] for x, y in CENTERS])
-    edges = np.median(np.concatenate((patches[:, :8], patches[:, -8:]), axis=1), axis=(1, 2))
-    distances = np.linalg.norm(edges[:, None] - PALETTE, axis=2)
-    colors = distances.argmin(axis=1).tolist()
-    refs = np.split(template("cards"), len(GLYPHS))
-    icons = []
+
+    # Extract only the 8px top and bottom border strips (4.5x less memory than full 72x72x3).
+    edge_strips = np.empty((36, 16, 72, 3), dtype=image.dtype)
     for i, (x, y) in enumerate(CENTERS):
-        tile = gray[y-36:y+36, x-36:x+36]
+        edge_strips[i, :8] = image[y-36:y-28, x-36:x+36]
+        edge_strips[i, 8:] = image[y+28:y+36, x-36:x+36]
+    flat_edges = edge_strips.reshape(36, 1152, 3)
+    part_edges = np.partition(flat_edges, (575, 576), axis=1)
+    edges = 0.5 * (part_edges[:, 575, :].astype(np.float32) + part_edges[:, 576, :].astype(np.float32))
+    distances = np.linalg.norm(edges[:, None] - PALETTE, axis=2)
+    min_dists = distances.min(axis=1)
+    colors = distances.argmin(axis=1).tolist()
+
+    refs, refs_small_t, ball_idx = _card_templates()
+    tiles = np.empty((36, 72, 72), dtype=gray.dtype)
+    for i, (x, y) in enumerate(CENTERS):
+        tiles[i] = gray[y-36:y+36, x-36:x+36]
+
+    # Stage 1: Vectorized 4x downsampled NCC across all 36 tiles x 25 shifts x 17 glyphs in one GEMM.
+    tiles_small = tiles.reshape(36, 18, 4, 18, 4).mean(axis=(2, 4), dtype=np.float32)
+    windows = np.lib.stride_tricks.sliding_window_view(tiles_small, (14, 14), axis=(1, 2))
+    flat_w = windows.reshape(36 * 25, 196)
+    w_zero = flat_w - flat_w.mean(axis=1, keepdims=True)
+    w_norms = np.sqrt(np.einsum("ij,ij->i", w_zero, w_zero))
+    np.divide(w_zero, w_norms[:, None], out=w_zero, where=w_norms[:, None] > 1e-6)
+    w_zero[w_norms <= 1e-6] = 0.0
+    coarse = (w_zero @ refs_small_t).reshape(36, 25, len(GLYPHS))
+    coarse_best_pos = coarse.argmax(axis=1)
+    coarse_max = np.take_along_axis(coarse, coarse_best_pos[:, None, :], axis=1)[:, 0, :]
+
+    icons = []
+    n_glyphs = len(GLYPHS)
+    for i in range(36):
+        tile = tiles[i]
         # The unique bright card has no normal background color.
-        if distances[i].min() > 34:
-            if lucky and match(tile, refs[GLYPHS.index("ball")])[0] >= .62:
+        if min_dists[i] > 34:
+            if lucky and match(tile, refs[ball_idx])[0] >= .62:
                 colors[i] = -1
                 icons.append("ball")
                 continue
             return None
-        scores = [cv2.minMaxLoc(cv2.matchTemplate(tile, ref, cv2.TM_CCOEFF_NORMED))[1]
-                  for ref in refs]
-        k = int(np.argmax(scores))
-        if scores[k] < .7 or GLYPHS[k] == "ball":
+
+        # Stage 2: Exact full-res verification of top coarse candidates around predicted shift.
+        row_c = coarse_max[i]
+        order = np.argsort(row_c)[::-1]
+        best_k = -1
+        best_score = -1.0
+        checked = 0
+        for k_raw in order:
+            k = int(k_raw)
+            pos = int(coarse_best_pos[i, k])
+            sy, sx = divmod(pos, 5)
+            y0 = max(0, sy * 4 - 4)
+            x0 = max(0, sx * 4 - 4)
+            y1 = min(72, sy * 4 + 60)
+            x1 = min(72, sx * 4 + 60)
+            sc = cv2.minMaxLoc(cv2.matchTemplate(tile[y0:y1, x0:x1], refs[k], cv2.TM_CCOEFF_NORMED))[1]
+            if sc > best_score:
+                best_score = sc
+                best_k = k
+            checked += 1
+            # Early exit once top candidate clears 0.70 with strong coarse separation from next candidate.
+            if best_score >= .7 and (
+                checked >= 3
+                or (checked == 1 and row_c[order[0]] - row_c[order[1]] >= .12)
+                or (checked == 2 and row_c[order[1]] - row_c[order[2]] >= .10)
+            ):
+                break
+            if checked >= 4 and best_score < .55:
+                break
+
+        if best_score < .7:
+            # Exact full-tile fallback on top candidates in case of boundary shift >4px.
+            for k_raw in order[:6]:
+                k = int(k_raw)
+                sc = cv2.minMaxLoc(cv2.matchTemplate(tile, refs[k], cv2.TM_CCOEFF_NORMED))[1]
+                if sc > best_score:
+                    best_score = sc
+                    best_k = k
+        if best_score < .7 or best_k == ball_idx or best_k < 0:
             return None
-        icons.append(GLYPHS[k])
+        icons.append(GLYPHS[best_k])
     if icons.count("ball") != int(lucky):
         return None
     counters = read_counters(image[:, :, 2], gray)

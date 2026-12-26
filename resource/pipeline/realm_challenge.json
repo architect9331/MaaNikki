@@ -12,7 +12,9 @@
     "focus": {
       "Node.Action.Starting": "正在执行所选幻境挑战。",
       "Node.Action.Failed": "幻境挑战未完成，请查看上一条任务记录并检查游戏画面。"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RealmFearless": {
     "recognition": "DirectHit",
@@ -24,7 +26,9 @@
     "on_error": [],
     "focus": {
       "Node.Action.Starting": "正在检查今日无畏心芒试炼挑战次数。"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RealmWeekly": {
     "recognition": "DirectHit",
@@ -36,7 +40,9 @@
     "on_error": [],
     "focus": {
       "Node.Action.Starting": "正在检查本周幻境挑战次数。"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RealmQueue": {
     "recognition": "DirectHit",
@@ -53,7 +59,9 @@
     ],
     "focus": {
       "Node.Action.Starting": "正在按刷取顺序使用剩余活跃能量。"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RealmEnergy": {
     "recognition": "DirectHit",
@@ -63,7 +71,9 @@
     ],
     "focus": {
       "Node.Action.Starting": "刷取顺序中的目标已完成，正在用剩余活跃能量挑战兜底幻境。"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RealmReview": {
     "recognition": "DirectHit",
@@ -72,7 +82,9 @@
     "custom_action_param": {
       "stage": "settle",
       "realm_success": true
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RealmReviewFailed": {
     "recognition": "DirectHit",
@@ -81,7 +93,9 @@
     "custom_action_param": {
       "stage": "settle",
       "realm_success": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RealmFearlessIncomplete": {
     "recognition": "DirectHit",
@@ -91,7 +105,9 @@
     ],
     "focus": {
       "Node.Action.Starting": "无畏心芒试炼未完成；已安全返回主界面，继续按刷取顺序使用剩余活跃能量。"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RealmWeeklyIncomplete": {
     "recognition": "DirectHit",
@@ -101,7 +117,9 @@
     ],
     "focus": {
       "Node.Action.Starting": "每周幻境部分挑战未完成；已安全返回主界面，继续按刷取顺序使用剩余活跃能量。"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Weekly_CountOCR": {
     "recognition": "OCR",
@@ -112,6 +130,8 @@
       85
     ],
     "expected": "[0-9]+\\s*[/／]\\s*[0-9]+",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

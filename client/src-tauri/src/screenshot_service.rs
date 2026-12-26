@@ -99,6 +99,11 @@ pub trait ScreenshotInstance {
     fn has_controller(&self) -> bool;
     fn is_task_running(&self) -> bool;
     fn trigger_screencap(&self);
+    /// 准备可在释放 `instances` 锁后执行的截图触发器，避免持锁执行 FFI 调用。
+    /// 返回 `None` 时回退到 `is_task_running` + `trigger_screencap`。
+    fn prepare_screencap(&self) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        None
+    }
     fn screenshot_stream(&self) -> Option<&ScreenshotStream>;
     fn screenshot_stream_mut(&mut self) -> Option<&mut ScreenshotStream>;
     fn take_screenshot_stream(&mut self) -> Option<ScreenshotStream>;
@@ -127,6 +132,16 @@ impl ScreenshotInstance for InstanceRuntime {
         if let Some(ctrl) = self.controller.as_ref() {
             let _ = ctrl.post_screencap();
         }
+    }
+
+    fn prepare_screencap(&self) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        let ctrl = self.controller.as_ref()?.clone();
+        let tasker = self.tasker.as_ref().cloned();
+        Some(Box::new(move || {
+            if !tasker.as_ref().is_some_and(|t| t.running()) {
+                let _ = ctrl.post_screencap();
+            }
+        }))
     }
 
     fn screenshot_stream(&self) -> Option<&ScreenshotStream> {
@@ -471,23 +486,28 @@ pub(crate) enum TickOutcome {
     Exit,
 }
 
-/// 执行单步截图循环决策：
-/// - 在 `instances` 锁内完成身份核验、过期清理、截图触发与下次等待时长计算；
-/// - 绝不在持锁期间 `.await`；
-/// - 任何失效场景（状态释放、锁损坏、实例不存在、token 不匹配、无控制器、无有效订阅）均返回 `Exit`，不重启。
-pub(crate) fn tick_once<S, C>(
+enum TickStep {
+    Sleep {
+        delay: Duration,
+        notify: Arc<Notify>,
+        trigger: Option<Box<dyn FnOnce() + Send + 'static>>,
+    },
+    Exit,
+}
+
+fn tick_once_step<S, C>(
     state: &Weak<S>,
     instance_id: &str,
     token: WorkerToken,
     clock: &C,
     last_capture: &mut Option<Instant>,
-) -> TickOutcome
+) -> TickStep
 where
     S: ScreenshotStore,
     C: Clock,
 {
     let Some(state) = state.upgrade() else {
-        return TickOutcome::Exit;
+        return TickStep::Exit;
     };
 
     let mut instances = match state.lock_instances() {
@@ -498,7 +518,7 @@ where
                 instance_id,
                 token
             );
-            return TickOutcome::Exit;
+            return TickStep::Exit;
         }
     };
 
@@ -508,16 +528,16 @@ where
             instance_id,
             token
         );
-        return TickOutcome::Exit;
+        return TickStep::Exit;
     };
 
     let Some(current_token) = instance.screenshot_stream().map(ScreenshotStream::token) else {
-        return TickOutcome::Exit;
+        return TickStep::Exit;
     };
 
     // 身份校验：同 ID 重建或 stream 替换后，旧 worker 不得截图也不得移除新 stream
     if current_token != token {
-        return TickOutcome::Exit;
+        return TickStep::Exit;
     }
 
     if !instance.has_controller() {
@@ -529,13 +549,13 @@ where
         if let Some(old_stream) = instance.take_screenshot_stream() {
             old_stream.detach_for_self_exit();
         }
-        return TickOutcome::Exit;
+        return TickStep::Exit;
     }
 
     let now = clock.now();
     let schedule = {
         let Some(stream) = instance.screenshot_stream_mut() else {
-            return TickOutcome::Exit;
+            return TickStep::Exit;
         };
         stream
             .purge_and_schedule(now)
@@ -550,30 +570,69 @@ where
         if let Some(old_stream) = instance.take_screenshot_stream() {
             old_stream.detach_for_self_exit();
         }
-        return TickOutcome::Exit;
+        return TickStep::Exit;
     };
 
     if let Some(prev) = *last_capture {
         let elapsed = now.saturating_duration_since(prev);
         if let Some(remaining) = plan.min_interval.checked_sub(elapsed) {
             if !remaining.is_zero() {
-                return TickOutcome::Sleep {
+                return TickStep::Sleep {
                     delay: remaining.min(plan.next_expiry),
                     notify,
+                    trigger: None,
                 };
             }
         }
     }
 
-    // 任务运行中由任务管线更新缓存，跳过主动 post_screencap
-    if !instance.is_task_running() {
-        instance.trigger_screencap();
-    }
+    // 优先提取锁外触发器（克隆 Controller/Tasker 句柄后立即释锁），避免持锁执行 FFI
+    let trigger = if let Some(prepared) = instance.prepare_screencap() {
+        Some(prepared)
+    } else {
+        // 任务运行中由任务管线更新缓存，跳过主动 post_screencap
+        if !instance.is_task_running() {
+            instance.trigger_screencap();
+        }
+        None
+    };
     *last_capture = Some(now);
+    drop(instances);
 
-    TickOutcome::Sleep {
+    TickStep::Sleep {
         delay: plan.min_interval.min(plan.next_expiry),
         notify,
+        trigger,
+    }
+}
+
+/// 执行单步截图循环决策：
+/// - 在 `instances` 锁内完成身份核验、过期清理、句柄提取与下次等待时长计算；
+/// - 绝不在持锁期间 `.await` 或执行生产环境 FFI `post_screencap`；
+/// - 任何失效场景（状态释放、锁损坏、实例不存在、token 不匹配、无控制器、无有效订阅）均返回 `Exit`，不重启。
+pub(crate) fn tick_once<S, C>(
+    state: &Weak<S>,
+    instance_id: &str,
+    token: WorkerToken,
+    clock: &C,
+    last_capture: &mut Option<Instant>,
+) -> TickOutcome
+where
+    S: ScreenshotStore,
+    C: Clock,
+{
+    match tick_once_step(state, instance_id, token, clock, last_capture) {
+        TickStep::Sleep {
+            delay,
+            notify,
+            trigger,
+        } => {
+            if let Some(trigger) = trigger {
+                trigger();
+            }
+            TickOutcome::Sleep { delay, notify }
+        }
+        TickStep::Exit => TickOutcome::Exit,
     }
 }
 
@@ -596,18 +655,25 @@ where
         let mut last_capture: Option<Instant> = None;
 
         loop {
-            match tick_once(
+            match tick_once_step(
                 &state,
                 &instance_id,
                 token,
                 clock.as_ref(),
                 &mut last_capture,
             ) {
-                TickOutcome::Sleep { delay, notify } => {
+                TickStep::Sleep {
+                    delay,
+                    notify,
+                    trigger,
+                } => {
+                    if let Some(trigger) = trigger {
+                        let _ = tokio::task::spawn_blocking(move || trigger()).await;
+                    }
                     // 等待下一帧或被新订阅唤醒（使用 timeout 避免依赖 tokio macros 特性）
                     let _ = tokio::time::timeout(delay, notify.notified()).await;
                 }
-                TickOutcome::Exit => break,
+                TickStep::Exit => break,
             }
         }
 

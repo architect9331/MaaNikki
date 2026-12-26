@@ -1,4 +1,14 @@
-import type { RegionFilterConfig } from '../collectionRegions';
+export type CollectionRegion = 'wishfield' | 'izhan' | 'xixiya';
+export type RegionPriorityMode = 'global' | 'ordered';
+
+export interface RegionFilterConfig {
+  /** Enabled regions included in all/power collection scope (non-empty). */
+  enabled: CollectionRegion[];
+  /** 'global' = cross-region optimal; 'ordered' = farm strictly in `order`. */
+  priority: RegionPriorityMode;
+  /** Priority order used when `priority === 'ordered'`. */
+  order: CollectionRegion[];
+}
 
 export const ATTRIBUTES = ['典雅', '清新', '甜美', '性感', '帅气'];
 export const HEART_GROUPS = ['发型', '外套', '衣服', '袜子', '鞋子', '饰品'];

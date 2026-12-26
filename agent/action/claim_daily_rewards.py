@@ -42,16 +42,15 @@ class ClaimDailyRewardsAction(CustomAction):
                 target = candidates[0]
                 attempted.append(target)
                 claimed = (rt.action("Click", target=list(target))
-                           and rt.ui.unhover()
                            and rt.ui.skip_reward())
                 if not claimed and not rt.stopped:
-                    page_still_open = any(
-                        getattr(rt.recognize(node), "hit", None) is True
-                        for node in ("MaaNikki_Zhaoxi_DailyReady", "MaaNikki_Xinghai_DailyReady")
-                    )
+                    with rt.observe():
+                        page_still_open = any(
+                            getattr(rt.recognize(node), "hit", None) is True
+                            for node in ("MaaNikki_Zhaoxi_DailyReady", "MaaNikki_Xinghai_DailyReady")
+                        )
                     if page_still_open:
                         claimed = (rt.action("Click", target=list(target))
-                                   and rt.ui.unhover()
                                    and rt.ui.skip_reward())
                 if not claimed:
                     if not rt.stopped:
@@ -64,12 +63,13 @@ class ClaimDailyRewardsAction(CustomAction):
                 deadline = time.monotonic()+5
                 returned = False
                 while not rt.stopped and time.monotonic() < deadline:
-                    if rt.hit("MaaNikki_Zhaoxi_DailyReady") or rt.hit("MaaNikki_Xinghai_DailyReady"):
-                        returned = True
+                    with rt.observe():
+                        if rt.hit("MaaNikki_Zhaoxi_DailyReady") or rt.hit("MaaNikki_Xinghai_DailyReady"):
+                            returned = True
+                            break
+                    if not rt.pause(.25):
                         break
-                    if not rt.pause(.3):
-                        break
-                if not returned or not rt.ui.unhover() or not rt.pause(.3):
+                if not returned or not rt.ui.unhover() or not rt.pause(.2):
                     rt.log("领取后未能回到每日奖励页面，本项停止。")
                     return False
             return not rt.stopped

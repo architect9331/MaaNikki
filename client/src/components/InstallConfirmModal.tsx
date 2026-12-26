@@ -9,7 +9,9 @@ import {
   Loader2,
   PartyPopper,
 } from 'lucide-react';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
+import { useShallow } from 'zustand/react/shallow';
 import {
   installUpdate,
   restartApp,
@@ -25,10 +27,14 @@ export function InstallConfirmModal() {
   const { t } = useTranslation();
   const [installStage, setInstallStage] = useState<string>('');
 
+  const { projectInterface, basePath } = useConfigStore(
+    useShallow((s) => ({
+      projectInterface: s.projectInterface,
+      basePath: s.basePath,
+    })),
+  );
   const {
     updateInfo,
-    projectInterface,
-    basePath,
     downloadSavePath,
     showInstallConfirmModal,
     installStatus,
@@ -43,7 +49,25 @@ export function InstallConfirmModal() {
     resetInstallState,
     autoInstallPending,
     setAutoInstallPending,
-  } = useAppStore();
+  } = useRuntimeStore(
+    useShallow((s) => ({
+      updateInfo: s.updateInfo,
+      downloadSavePath: s.downloadSavePath,
+      showInstallConfirmModal: s.showInstallConfirmModal,
+      installStatus: s.installStatus,
+      installError: s.installError,
+      downloadStatus: s.downloadStatus,
+      downloadProgress: s.downloadProgress,
+      justUpdatedInfo: s.justUpdatedInfo,
+      setShowInstallConfirmModal: s.setShowInstallConfirmModal,
+      setInstallStatus: s.setInstallStatus,
+      setInstallError: s.setInstallError,
+      setJustUpdatedInfo: s.setJustUpdatedInfo,
+      resetInstallState: s.resetInstallState,
+      autoInstallPending: s.autoInstallPending,
+      setAutoInstallPending: s.setAutoInstallPending,
+    })),
+  );
 
   const currentVersion = projectInterface?.version || '';
   const projectName = projectInterface?.name;

@@ -423,9 +423,10 @@ class FarmingTests(unittest.TestCase):
         with patch.object(farm, "refresh_monsters") as refresh, patch.object(farm, "time") as clock, \
              patch.object(rt, "_wait_dragon_return"), patch.object(farm, "spirit_visible", return_value=False):
             clock.monotonic.side_effect = range(0, 500, 3)
-            self.assertFalse(rt.run({"suit": "dragonbone", "rounds": 3}))
+            self.assertFalse(rt.run({"suit": "dragonbone", "rounds": 3, "dragon_r_key": "T"}))
         refresh.assert_called_once()
-        self.assertEqual([c.args[1].code for c in rt._hold_binding.call_args_list], [17, 82])
+        self.assertEqual([c.args[1].code for c in rt._hold_binding.call_args_list], [17, 84])
+        self.assertIn("按 T 后", farm.write_json.call_args.args[1]["stop_reason"])
 
     def test_pause_retries_only_after_stable_arena(self):
         rt = Mock(stopped=False, _focus_generation=0)

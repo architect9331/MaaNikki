@@ -403,6 +403,9 @@ export default {
     importProjectMismatch: '导入失败：项目不匹配',
     importVersionUnsupported:
       '导入失败：该配置由更高版本的 {{projectName}} 导出，请更新 {{projectName}} 后重试',
+    importPayloadTooLarge: '导入失败：配置数据过大或存在异常压缩',
+    importDangerousStrippedWarning:
+      '出于安全原因，已自动忽略分享码中包含的 {{count}} 项高风险系统操作（前置程序、自定义程序、电源/进程控制或 Webhook）',
     exportSuccess: '配置已复制到剪贴板',
     exportFailed: '导出失败：无法写入剪贴板',
     exportFileSuccess: '配置已导出为 txt 文件',

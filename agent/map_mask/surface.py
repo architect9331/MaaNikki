@@ -7,10 +7,9 @@ from functools import lru_cache
 import math
 import numpy as np
 
+from core.layered_window import LayeredDIBSurface
 from overlay_style import (
     FONT_FAMILY,
-    BitmapInfo,
-    Blend,
     _blend_rect,
     _blend_stamp,
     _gdi_text_extent,
@@ -134,50 +133,9 @@ def _blend_premul_stamp(pixels: np.ndarray, stamp: np.ndarray, left: int, top: i
     _blend_stamp(pixels, scaled, left, top)
 
 
-class LayeredSurface:
+class LayeredSurface(LayeredDIBSurface):
     def __init__(self, width, height):
-        self.width, self.height = width, height
-        self.user = ctypes.WinDLL("user32", use_last_error=True)
-        self.gdi = ctypes.WinDLL("gdi32", use_last_error=True)
-        self.dc = self.bitmap = self.old_bitmap = None
-        self.pixels = None
-        self.select = bind(self.gdi, "SelectObject", w.HANDLE, w.HDC, w.HANDLE)
-        self.delete = bind(self.gdi, "DeleteObject", w.BOOL, w.HANDLE)
-        self.delete_dc = bind(self.gdi, "DeleteDC", w.BOOL, w.HDC)
-        try:
-            self.dc = checked(bind(self.gdi, "CreateCompatibleDC", w.HDC, w.HDC)(None),
-                              "创建遮罩绘图缓冲")
-            info = BitmapInfo()
-            info.size = BitmapInfo.color_table.offset
-            info.width, info.height = width, -height
-            info.planes, info.bits = 1, 32
-            bits = ctypes.c_void_p()
-            make_bitmap = bind(self.gdi, "CreateDIBSection", w.HBITMAP, w.HDC,
-                               ctypes.POINTER(BitmapInfo), w.UINT,
-                               ctypes.POINTER(ctypes.c_void_p), w.HANDLE, w.DWORD)
-            self.bitmap = checked(make_bitmap(self.dc, ctypes.byref(info), 0,
-                                             ctypes.byref(bits), None, 0), "创建遮罩透明位图")
-            self.old_bitmap = checked(self.select(self.dc, self.bitmap), "选择遮罩透明位图")
-            storage = (ctypes.c_uint32 * (width * height)).from_address(bits.value)
-            self.pixels = np.ctypeslib.as_array(storage).reshape(height, width)
-        except Exception:
-            self.close()
-            raise
-        self.update = bind(self.user, "UpdateLayeredWindow", w.BOOL, w.HWND, w.HDC,
-                           ctypes.POINTER(w.POINT), ctypes.POINTER(w.SIZE), w.HDC,
-                           ctypes.POINTER(w.POINT), w.DWORD, ctypes.POINTER(Blend), w.DWORD)
-
-    def close(self):
-        self.pixels = None
-        if self.old_bitmap:
-            self.select(self.dc, self.old_bitmap)
-            self.old_bitmap = None
-        if self.bitmap:
-            self.delete(self.bitmap)
-            self.bitmap = None
-        if self.dc:
-            self.delete_dc(self.dc)
-            self.dc = None
+        super().__init__(width, height, label="遮罩透明")
 
     def draw(self, points, hint, circle, *, active_key=None, card=None, delegate_hint=False):
         self.pixels.fill(0)
@@ -452,8 +410,3 @@ class LayeredSurface:
                 self.select(dc, old_font)
             for item in objects:
                 self.delete(item)
-
-    def present(self, hwnd, origin):
-        size, source, blend = w.SIZE(self.width, self.height), w.POINT(0, 0), Blend(0, 0, 255, 1)
-        checked(self.update(hwnd, None, ctypes.byref(origin), ctypes.byref(size), self.dc,
-                            ctypes.byref(source), 0, ctypes.byref(blend), 2), "显示遮罩透明图层")

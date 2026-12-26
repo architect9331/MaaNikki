@@ -14,16 +14,33 @@ import type {
   InstanceRuntimeInfo,
 } from '@/types/maa';
 import { loggers } from '@/utils/logger';
-import { redactSecretsInText } from '@/utils/passwordOptionValues';
+import { collectPasswordPlaintexts, redactSecretsInText } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
 import i18n from '@/i18n';
 import { apiDelete, apiGet, apiPost, apiPut, getApiBase } from '@/utils/backendApi';
 import * as wsService from '@/services/wsService';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { registerSaveDrawHandler, useRuntimeStore } from '@/stores/runtimeStore';
 import { isUpdateInstalledPendingRestart } from '@/services/updateService';
 import { isDeveloperTask, ROUTE_TEST_ENTRY } from '@/utils/developerTasks';
 
 const log = loggers.maa;
+
+function collectInstancePasswordSecrets(instanceId: string): string[] {
+  const { instances, globalOptionValues, projectInterface } = useConfigStore.getState();
+  const allOptions = projectInterface?.option;
+  if (!allOptions) return [];
+  const secrets = new Set<string>(collectPasswordPlaintexts(globalOptionValues, allOptions));
+  const inst = instances.find((i) => i.id === instanceId);
+  if (inst) {
+    for (const task of inst.selectedTasks) {
+      for (const secret of collectPasswordPlaintexts(task.optionValues, allOptions)) {
+        secrets.add(secret);
+      }
+    }
+  }
+  return [...secrets];
+}
 
 /** 任务尚未提交至后端即被前置守卫拒绝（如已有任务运行或启动中）。 */
 export class TaskStartRejectedError extends Error {
@@ -81,7 +98,7 @@ async function fetchScreenshotDataUrl(instanceId: string): Promise<string> {
 
 function syncMaaVersionToStore(version: string): void {
   try {
-    useAppStore.getState().setMaaInitialized(true, version);
+    useRuntimeStore.getState().setMaaInitialized(true, version);
   } catch (err) {
     log.debug('同步 MaaFramework 版本到 store 失败:', err);
   }
@@ -306,7 +323,7 @@ export const maaService = {
     } else {
       await invoke('maa_destroy_instance', { instanceId });
     }
-    useAppStore.getState().clearCallbackIds(instanceId);
+    useRuntimeStore.getState().clearCallbackIds(instanceId);
     log.info('销毁实例成功:', instanceId);
   },
 
@@ -410,17 +427,18 @@ export const maaService = {
     if (isUpdateInstalledPendingRestart()) {
       throw new Error('软件更新已安装完成，请先重启客户端后再运行任务。');
     }
-    const { projectInterface } = useAppStore.getState();
+    const { projectInterface } = useConfigStore.getState();
     if (entry === ROUTE_TEST_ENTRY || isDeveloperTask(projectInterface?.task.find((def) => def.entry === entry))) {
       throw new Error('开发者任务请在停止当前任务后，通过任务列表启动。');
     }
+    const redactSecrets = collectInstancePasswordSecrets(instanceId);
     log.info(
       '运行任务, 实例:',
       instanceId,
       ', 入口:',
       entry,
       ', pipelineOverride:',
-      pipelineOverride,
+      redactSecretsInText(pipelineOverride, redactSecrets),
     );
     if (!isTauri()) {
       const result = await apiPost<{ taskIds: number[] }>(
@@ -468,13 +486,14 @@ export const maaService = {
     taskId: number,
     pipelineOverride: string,
   ): Promise<boolean> {
+    const redactSecrets = collectInstancePasswordSecrets(instanceId);
     log.info(
       '覆盖 Pipeline, 实例:',
       instanceId,
       ', taskId:',
       taskId,
       ', override:',
-      pipelineOverride,
+      redactSecretsInText(pipelineOverride, redactSecrets),
     );
     const success = isTauri()
       ? await invoke<boolean>('maa_override_pipeline', {
@@ -544,7 +563,7 @@ export const maaService = {
     if (isUpdateInstalledPendingRestart()) {
       throw new TaskStartRejectedError('软件更新已安装完成，请先重启客户端后再运行任务。');
     }
-    const { devMode, projectInterface, helpImproveRouteTelemetry, helpImproveBlessingStats } = useAppStore.getState();
+    const { devMode, projectInterface, helpImproveRouteTelemetry, helpImproveBlessingStats } = useConfigStore.getState();
     const hasDeveloperTask = tasks.some((task) => task.entry === ROUTE_TEST_ENTRY ||
       isDeveloperTask(projectInterface?.task.find((def) => def.entry === task.entry)));
     if (hasDeveloperTask && !devMode) {
@@ -987,5 +1006,8 @@ export const maaService = {
     }
   },
 };
+
+// 注册调试图像开关处理器到 runtimeStore，避免 store 反向依赖 maaService
+registerSaveDrawHandler((enabled) => maaService.setSaveDraw(enabled));
 
 export default maaService;

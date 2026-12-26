@@ -5,12 +5,19 @@ import re
 import json
 import cv2
 import numpy as np
-from task_control import task_time as time
+from task_control import active_session, task_time as time
 
-from .ui import catalog, expected_text, fields
-from .settings import ROOT
+from account_state import AccountState, parse_account_key
 from adventure_report import lookup_monster_drop, normalize_item_name, try_record_adventure_entry
 from client_config import config_dir
+from data_paths import data_path
+from navigation.models import NavigationError, maps
+from navigation.teleport import Teleporter
+from navigation.vision import Locator
+from .modal_handlers import step_dismiss_reward_input
+from .runtime_interactions import INTERACTION_ROI
+from .ui import catalog, expected_text, fields
+from .settings import ROOT
 
 
 class Gameplay:
@@ -36,21 +43,20 @@ class Gameplay:
 
     def read_energy(self):
         """Read only on the confirmed calendar; an OCR miss is not zero."""
-        if not self.rt.hit("MaaNikki_CalendarReady"):
-            return None
         # Returning from a realm challenge plays a ~2s Mira Level EXP gain
         # banner ("经验 +...") across the top-center Vital Energy counter.
         for attempt in range(16):
-            if attempt > 0 and not self.rt.hit("MaaNikki_CalendarReady"):
-                return None
-            result = self.rt.recognize("MaaNikki_Energy_Remaining")
+            with self.rt.observe(fresh=(attempt > 0)):
+                if not self.rt.hit("MaaNikki_CalendarReady"):
+                    return None
+                result = self.rt.recognize("MaaNikki_Energy_Remaining")
             raw = getattr(result.best_result, "text", "") if result and result.hit else ""
             match = re.fullmatch(r"\s*(\d+)\s*[/／]\s*(\d+)\s*", raw)
             if match:
                 current, total = map(int, match.groups())
                 if 0 <= current <= 1000 and 0 < total <= 1000:
                     return current
-            if not self.rt.pause(.25):
+            if not self.rt.pause(.18):
                 break
         return None
 
@@ -414,10 +420,11 @@ class Gameplay:
         return re.search(r"(\d+)\s*[/／]", raw)
 
     def _dig_choice_modal_open(self):
-        for node in ("MaaNikki_Dig_Again", "MaaNikki_Dig_GatherConfirm"):
-            res = self.rt.recognize(node)
-            if getattr(res, "hit", None) is not True:
-                return False
+        with self.rt.observe():
+            for node in ("MaaNikki_Dig_Again", "MaaNikki_Dig_GatherConfirm"):
+                res = self.rt.recognize(node)
+                if getattr(res, "hit", None) is not True:
+                    return False
         return True
 
     def dig(self):
@@ -428,16 +435,20 @@ class Gameplay:
             # The queue reads 0/4 until the dig data loads after the page frame
             # appears; keep re-reading before treating it as empty.
             deadline = time.monotonic() + self.DIG_QUEUE_SETTLE_SECONDS
+            raw = ""
+            count = None
+            active = False
             while True:
-                gather = self.rt.hit("MaaNikki_Dig_Gather")
-                if gather:
-                    break
-                raw = self.ui.text(self.ui.roi("AreaDigingNumText"))
-                count = re.search(r"(\d+)\s*[/／]", raw)
-                if count is None:
-                    count = self.read_dig_queue_count()
+                with self.rt.observe(fresh=True):
+                    gather = self.rt.hit("MaaNikki_Dig_Gather")
+                    if gather:
+                        break
+                    raw = self.ui.text(self.ui.roi("AreaDigingNumText"))
+                    count = re.search(r"(\d+)\s*[/／]", raw)
+                    if count is None:
+                        count = self.read_dig_queue_count()
                 active = bool(count and int(count.group(1)) > 0)
-                if active or time.monotonic() >= deadline or not self.rt.pause(0.5):
+                if active or time.monotonic() >= deadline or not self.rt.pause(0.25):
                     break
             if not gather:
                 if not active and not self.rt.stopped:
@@ -455,7 +466,7 @@ class Gameplay:
             label = "再次挖掘" if repeat else "确认收获"
             if (
                 not self.ui.enter_page(
-                    lambda: self.rt.click_template("MaaNikki_Dig_Gather", attempts=1),
+                    lambda: self.rt.click_template("MaaNikki_Dig_Gather", attempts=1, wait_seconds=0),
                     choice,
                     source="MaaNikki_Dig_Gather",
                     attempts=3,
@@ -472,7 +483,7 @@ class Gameplay:
             self.rt.log(f"挖掘收取方式：{label}。", detail=True)
             # Submit choice after modal reveal stabilizes. If '再次挖掘' was
             # ignored while the modal remained open, retry once on that modal.
-            if not self.rt.click_template(choice, attempts=1):
+            if not self.rt.click_template(choice, attempts=1, wait_seconds=0):
                 if not self.rt.stopped:
                     self.rt.diagnostic("dig", "choice_click_failed", details={"choice": choice})
                 return False
@@ -483,7 +494,7 @@ class Gameplay:
                 return False
             returned_dig = self.ui.wait_page("MaaNikki_Dig_PageReady")
             if not returned_dig and repeat and not self.rt.stopped and self._dig_choice_modal_open():
-                if self.rt.pause(0.3) and self.rt.click_template(choice, attempts=1):
+                if self.rt.pause(0.2) and self.rt.click_template(choice, attempts=1, wait_seconds=0):
                     returned_dig = self.ui.wait_page("MaaNikki_Dig_PageReady")
             if not returned_dig:
                 if not self.rt.stopped:
@@ -515,8 +526,6 @@ class Gameplay:
     def _stats_account(self):
         """Resolve an already-bound account UID without leaving modal dialogs."""
         try:
-            from account_state import AccountState, parse_account_key
-            from task_control import active_session
             session = active_session()
             uid = (
                 getattr(self.rt, "_account_uid", None)
@@ -666,11 +675,11 @@ class Gameplay:
                     attempts=1 if can_skip else 3):
                 # Only a failure before opening the submission dialog can
                 # authorize another realm. An unknown page remains an error.
-                if (can_skip and not self.rt.stopped
-                        and self.ui.wait_page("MaaNikki_Bless_PageReady", seconds=2)
-                        and not self.rt.hit(confirm) and not self.rt.hit(cancel)):
-                    self.quick_unavailable = True
-                    return False
+                if can_skip and not self.rt.stopped and self.ui.wait_page("MaaNikki_Bless_PageReady", seconds=2):
+                    with self.rt.observe():
+                        if not self.rt.hit(confirm) and not self.rt.hit(cancel):
+                            self.quick_unavailable = True
+                            return False
                 return self.confirm_unavailable(kind, allow_exhausted,
                                                 cancel if self.rt.hit(cancel) else None)
             if fixed_count is not None and not self.rt.set_amount(kind, 0, desired_count=fixed_count):
@@ -699,19 +708,28 @@ class Gameplay:
             if not result and not self.rt.stopped and kind in ("weekly", "bless"):
                 if self.handle_blessing_overflow():
                     return False
-            if (not result and not self.rt.stopped and self.rt.hit(confirm)
-                    and not self.rt.text([380, 200, 520, 340], r"(?:活跃)?能量(?:不足|不够)|体力(?:不足|不够)")
-                    and (kind != "weekly" or self.weekly_state()[0] != 0)):
-                if self.rt.click_template(confirm):
+            if not result and not self.rt.stopped:
+                with self.rt.observe(fresh=True):
+                    still_confirm = self.rt.hit(confirm)
+                    retry_confirm = (
+                        still_confirm
+                        and not self.rt.text([380, 200, 520, 340], r"(?:活跃)?能量(?:不足|不够)|体力(?:不足|不够)")
+                        and (kind != "weekly" or self.weekly_state(self.rt.frame())[0] != 0)
+                    )
+                if retry_confirm and self.rt.click_template(confirm, wait_seconds=0):
                     result = self.ui.skip_reward(
                         abort=_overflow_abort if kind in ("weekly", "bless") else None,
                     )
                     if overflow_box is not None:
                         self.handle_blessing_overflow(box=overflow_box)
                         return False
-            if not result and not self.rt.stopped and (self.rt.hit(cancel) or self.rt.hit(confirm)):
-                return self.confirm_unavailable(kind, allow_exhausted,
-                                                cancel if self.rt.hit(cancel) else None)
+            if not result and not self.rt.stopped:
+                with self.rt.observe(fresh=True):
+                    has_cancel = self.rt.hit(cancel)
+                    has_confirm = has_cancel or self.rt.hit(confirm)
+                if has_cancel or has_confirm:
+                    return self.confirm_unavailable(kind, allow_exhausted,
+                                                    cancel if has_cancel else None)
             if result and kind == "bless":
                 self.invalidate_blessing_inventory("已确认祝福闪光挑战奖励，新增库存数量待复核")
             if result and record_report and not self.energy_exhausted and not self.weekly_quota_used:
@@ -748,7 +766,6 @@ class Gameplay:
         # Applies to ordinary farming and daily supplementation too. Resource
         # acquisition never silently leaves an older full snapshot reusable.
         from collection.storage import InventoryStore
-        from data_paths import data_path
         catalog = json.loads(data_path("resource/data/blessing_catalog.json").read_text(encoding="utf-8"))
         InventoryStore(ROOT, catalog, self.rt).invalidate(reason, source="realm_bless")
 
@@ -929,10 +946,12 @@ class Gameplay:
         if self.find_realm_level(kind, node, click=True):
             return True
         if not self.rt.stopped:
-            if (kind == "weekly" and self.rt.hit("MaaNikki_Weekly_PageReady")
-                    and self.rt.text(self.REALM_LEVEL_ROI, "挑战|守护|幻象")):
-                self.level_missing = True
-                return False
+            if kind == "weekly":
+                with self.rt.observe():
+                    if (self.rt.hit("MaaNikki_Weekly_PageReady")
+                            and self.rt.text(self.REALM_LEVEL_ROI, "挑战|守护|幻象")):
+                        self.level_missing = True
+                        return False
             self.rt.log("未找到所选幻境关卡，请确认已在游戏中解锁该试炼。")
             self.realm_level_diagnostic(kind, node)
         return False
@@ -1057,10 +1076,6 @@ class Gameplay:
     }
 
     def leave_home_for_jihua(self):
-        from navigation.models import NavigationError, maps
-        from navigation.teleport import Teleporter
-        from navigation.vision import Locator
-
         try:
             with self.rt.input_guard():
                 teleporter = Teleporter(
@@ -1169,16 +1184,22 @@ class Gameplay:
     def jihua_reward(self):
         # Animation skip and reward skip are separate layers.
         if not self.rt.wait_hit("MaaNikki_Energy_SkipReward", 4):
-            if not self.rt.stopped and self.rt.hit("MaaNikki_Jihua_NumConfirm"):
-                self.rt.click_template("MaaNikki_Jihua_NumConfirm", attempts=1, wait_seconds=.3)
-            if not self.rt.stopped and self.rt.hit("MaaNikki_Jihua_FinalConfirm"):
-                self.rt.click_template("MaaNikki_Jihua_FinalConfirm", attempts=1, wait_seconds=.2)
+            if not self.rt.stopped:
+                with self.rt.observe(fresh=True):
+                    has_num_confirm = self.rt.hit("MaaNikki_Jihua_NumConfirm")
+                    has_final_confirm = (not has_num_confirm) and self.rt.hit("MaaNikki_Jihua_FinalConfirm")
+                if has_num_confirm:
+                    self.rt.click_template("MaaNikki_Jihua_NumConfirm", attempts=1, wait_seconds=.2)
+                    if not self.rt.stopped and self.rt.hit("MaaNikki_Jihua_FinalConfirm"):
+                        self.rt.click_template("MaaNikki_Jihua_FinalConfirm", attempts=1, wait_seconds=.15)
+                elif has_final_confirm:
+                    self.rt.click_template("MaaNikki_Jihua_FinalConfirm", attempts=1, wait_seconds=.15)
             if not self.rt.wait_hit("MaaNikki_Energy_SkipReward", 8):
                 if not self.rt.stopped:
                     self.rt.diagnostic("jihua_reward", "未识别到素材激化动画跳过提示")
                     self.rt.log("未识别到素材激化动画跳过提示，请检查游戏画面。")
                 return False
-        if not self.rt.pause(.5) or not self.rt.key("skip", .5):
+        if not self.rt.pause(.25) or not self.rt.key("skip", .3):
             return False
         result = self.ui.skip_reward()
         if not result and not self.rt.stopped:
@@ -1187,7 +1208,6 @@ class Gameplay:
         return result
 
     def jihua_open_table(self):
-        from .runtime import INTERACTION_ROI
         # World interaction labels move with the object/camera. Use the same
         # search area as other world prompts, rather than the old sample crop.
         prompt = self.ui.feature(text=r"素\s*材\s*激\s*化\s*台", roi=INTERACTION_ROI)
@@ -1249,11 +1269,12 @@ class Gameplay:
 
     def jihua_select_target(self):
         def cost_ready():
-            return bool(
-                self.rt.text([900, 560, 240, 100], r"激\s*化\s*材\s*料")
-                or (not self.rt.text([740, 95, 220, 70], r"选\s*择\s*产\s*物")
-                    and self.rt.text([740, 95, 500, 430], r"预计获得|消耗材料"))
-            )
+            with self.rt.observe():
+                return bool(
+                    self.rt.text([900, 560, 240, 100], r"激\s*化\s*材\s*料")
+                    or (not self.rt.text([740, 95, 220, 70], r"选\s*择\s*产\s*物")
+                        and self.rt.text([740, 95, 500, 430], r"预计获得|消耗材料"))
+                )
 
         target_roi = self.ui.roi("AreaJihuaTargetSelect")
         if self.ui.enter_page(
@@ -1266,10 +1287,13 @@ class Gameplay:
         return False
 
     def jihua_table_idle(self):
-        if self.rt.stopped or self.rt.hit("MaaNikki_Jihua_NumConfirm"):
+        if self.rt.stopped:
             return False
-        return (not self.rt.hit("MaaNikki_Jihua_FinalConfirm")
-                and bool(self.rt.text([900, 560, 240, 100], r"激\s*化\s*材\s*料")))
+        with self.rt.observe():
+            if self.rt.hit("MaaNikki_Jihua_NumConfirm"):
+                return False
+            return (not self.rt.hit("MaaNikki_Jihua_FinalConfirm")
+                    and bool(self.rt.text([900, 560, 240, 100], r"激\s*化\s*材\s*料")))
 
     def jihua_stage_one(self, open_dialog, maximize, target_energy):
         if self.ui.dismiss_tutorial() is False or self.ui.dismiss_reward() is False:
@@ -1279,7 +1303,7 @@ class Gameplay:
                 return ("error" if self.rt.stopped else "not_opened"), 0
             if not self.ui.wait_page("MaaNikki_Jihua_NumConfirm", seconds=3):
                 return ("error" if self.rt.stopped else "not_opened"), 0
-        if not self.rt.pause(.3):
+        if not self.rt.pause(.15):
             return "error", 0
         staged_energy = 0
         capped = False
@@ -1395,13 +1419,10 @@ class Gameplay:
             if reward or continuation:
                 if dismissed >= 15:
                     break
-                use_blank_click = dismissed >= 2 and dismissed % 2 == 1
+                attempt = dismissed
                 dismissed += 1
                 self.rt.log("乐园构想：已识别奖励继续提示，尝试关闭奖励页面。", detail=True)
-                if use_blank_click:
-                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.5)):
-                        return False
-                elif not self.rt.key("skip", .5):
+                if not step_dismiss_reward_input(self.rt, attempt, pause_seconds=0.5):
                     return False
             elif returned and dismissed:
                 return self.ui.wait_page(page_returned)
@@ -1452,12 +1473,9 @@ class Gameplay:
                             return False
                         submitted = True
             if reward:
-                use_blank_click = reward_dismissed >= 2 and reward_dismissed % 2 == 1
+                attempt = reward_dismissed
                 reward_dismissed += 1
-                if use_blank_click:
-                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.25)):
-                        return False
-                elif not self.rt.key("skip", .25):
+                if not step_dismiss_reward_input(self.rt, attempt, pause_seconds=0.25):
                     return False
             if not self.rt.pause(.1):
                 return False
@@ -1477,11 +1495,7 @@ class Gameplay:
                 settled = 0
                 if dismissed >= 15:
                     break
-                use_blank_click = dismissed >= 2 and dismissed % 2 == 1
-                if use_blank_click:
-                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.25)):
-                        return False
-                elif not self.rt.key("skip", .25):
+                if not step_dismiss_reward_input(self.rt, dismissed, pause_seconds=0.25):
                     return False
                 dismissed += 1
             elif returned:
@@ -1522,7 +1536,7 @@ class Gameplay:
                                      and not self.rt.hit("MaaNikki_Monthly_ParadiseReward")
                                      and not self.rt.hit("MaaNikki_Monthly_ParadiseContinue")):
                     return "empty"
-            if attempt < 2 and not self.rt.pause(1):
+            if attempt < 2 and not self.rt.pause(0.35):
                 return None
         return "unknown"
 
@@ -1584,7 +1598,7 @@ class Gameplay:
                      else f"MaaNikki_Monthly_Claim{page}")
             if kind == "paradise":
                 result = self.paradise_claims(claim)
-                if result is None or not self.rt.pause(.5):
+                if result is None or not self.rt.pause(.2):
                     return False
                 claimed = claimed or result
                 continue

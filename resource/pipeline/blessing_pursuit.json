@@ -3,93 +3,156 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.blessing_pursuit",
-    "custom_action_param": {"return_page": "calendar"},
+    "custom_action_param": {
+      "return_page": "calendar"
+    },
     "post_delay": 0,
-    "next": ["MaaNikki_RealmReview"],
-    "on_error": ["MaaNikki_RealmReviewFailed"]
+    "next": [
+      "MaaNikki_RealmReview"
+    ],
+    "on_error": [
+      "MaaNikki_RealmReviewFailed"
+    ],
+    "pre_delay": 0
   },
   "MaaNikki_BlessMaintain_Organize": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.blessing_maintain",
-    "custom_action_param": {"mode": "organize"},
+    "custom_action_param": {
+      "mode": "organize"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_BlessMaintain_Upgrade": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.blessing_maintain",
-    "custom_action_param": {"mode": "upgrade"},
+    "custom_action_param": {
+      "mode": "upgrade"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_BlessMaintain_Decompose": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.blessing_maintain",
-    "custom_action_param": {"mode": "decompose"},
+    "custom_action_param": {
+      "mode": "decompose"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Pursuit_OrganizeOption": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"mode": "auto"}
+    "custom_action_param": {
+      "mode": "auto"
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_DecomposeOption": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"enabled": true}
+    "custom_action_param": {
+      "enabled": true
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_BlingOption": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"enabled": true}
+    "custom_action_param": {
+      "enabled": true
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_WorkflowOption": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"mode": "managed"}
+    "custom_action_param": {
+      "mode": "managed"
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_ReserveBlingOption": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"amount": 0}
+    "custom_action_param": {
+      "amount": 0
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_PriorityOption": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"mode": "chance"}
+    "custom_action_param": {
+      "mode": "chance"
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_StatsOption": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
-    "custom_action_param": {"enabled": true}
+    "custom_action_param": {
+      "enabled": true
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_UpgradeReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Pursuit_UpgradeColorLabel", "MaaNikki_Pursuit_UpgradeButton"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Pursuit_UpgradeColorLabel",
+      "MaaNikki_Pursuit_UpgradeButton"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_UpgradeColorLabel": {
     "recognition": "OCR",
-    "roi": [948, 180, 80, 35],
+    "roi": [
+      948,
+      180,
+      80,
+      35
+    ],
     "expected": "颜色",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_UpgradeButton": {
     "recognition": "OCR",
-    "roi": [1070, 635, 175, 48],
+    "roi": [
+      1070,
+      635,
+      175,
+      48
+    ],
     "expected": "^(升级|已满级|(?:前往)?臻彩进阶)$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_ZhencaiPage": {
     "recognition": "Or",
@@ -97,73 +160,228 @@
       "MaaNikki_Pursuit_ZhencaiTitle",
       "MaaNikki_Pursuit_ZhencaiPanelHeader"
     ],
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_ZhencaiTitle": {
     "recognition": "OCR",
-    "roi": [60, 14, 280, 48],
+    "roi": [
+      60,
+      14,
+      280,
+      48
+    ],
     "expected": "臻彩进阶",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_ZhencaiPanelHeader": {
     "recognition": "OCR",
-    "roi": [860, 82, 360, 46],
+    "roi": [
+      860,
+      82,
+      360,
+      46
+    ],
     "expected": "祝福闪光臻彩进阶",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_UpgradeResult": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_Pursuit_UpgradeResultPrompt", "MaaNikki_Pursuit_UpgradeResultStats"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_Pursuit_UpgradeResultPrompt",
+      "MaaNikki_Pursuit_UpgradeResultStats"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_UpgradeResultPrompt": {
     "recognition": "OCR",
-    "roi": [1060, 670, 220, 45],
+    "roi": [
+      1060,
+      670,
+      220,
+      45
+    ],
     "expected": "空白区域继续",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_UpgradeResultStats": {
     "recognition": "OCR",
-    "roi": [400, 210, 260, 140],
+    "roi": [
+      400,
+      210,
+      260,
+      140
+    ],
     "expected": "评分属性提升",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_DecomposeLayout": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
-      "count": [830, 455, 280, 35],
-      "capacity": [650, 645, 150, 40],
-      "particles": [1166, 18, 99, 38],
-      "gain": [982, 307, 125, 36],
-      "filter": [836, 490, 215, 38],
-      "filter_choices": [830, 300, 230, 190],
-      "auto_fill": [1060, 490, 148, 38],
-      "clear": [1245, 507],
-      "submit": [1070, 635, 175, 48],
-      "dialog": [330, 180, 620, 360]
-    }
+      "count": [
+        830,
+        455,
+        280,
+        35
+      ],
+      "capacity": [
+        650,
+        645,
+        150,
+        40
+      ],
+      "particles": [
+        1166,
+        18,
+        99,
+        38
+      ],
+      "gain": [
+        982,
+        307,
+        125,
+        36
+      ],
+      "filter": [
+        836,
+        490,
+        215,
+        38
+      ],
+      "filter_choices": [
+        830,
+        300,
+        230,
+        190
+      ],
+      "auto_fill": [
+        1060,
+        490,
+        148,
+        38
+      ],
+      "clear": [
+        1245,
+        507
+      ],
+      "submit": [
+        1070,
+        635,
+        175,
+        48
+      ],
+      "dialog": [
+        330,
+        180,
+        620,
+        360
+      ]
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Pursuit_Layout": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
-      "entrance": [22, 654, 172, 44],
-      "name": [825, 62, 270, 40],
-      "level": [948, 115, 180, 41],
-      "xp": [1160, 119, 105, 40],
-      "bling": [1135, 18, 122, 38],
-      "color": [948, 180, 215, 35],
-      "maxed": [978, 458, 150, 40],
-      "material_count": [832, 456, 220, 30],
-      "material_filter": [836, 490, 215, 38],
-      "filter_choices": [834, 373, 220, 116],
-      "auto_fill": [1060, 490, 148, 38],
-      "clear": [1245, 507],
-      "cost": [830, 640, 190, 38],
-      "submit": [1070, 635, 175, 48]
-    }
+      "entrance": [
+        22,
+        654,
+        172,
+        44
+      ],
+      "name": [
+        825,
+        62,
+        270,
+        40
+      ],
+      "level": [
+        948,
+        115,
+        180,
+        41
+      ],
+      "xp": [
+        1160,
+        119,
+        105,
+        40
+      ],
+      "bling": [
+        1135,
+        18,
+        122,
+        38
+      ],
+      "color": [
+        948,
+        180,
+        215,
+        35
+      ],
+      "maxed": [
+        978,
+        458,
+        150,
+        40
+      ],
+      "material_count": [
+        832,
+        456,
+        220,
+        30
+      ],
+      "material_filter": [
+        836,
+        490,
+        215,
+        38
+      ],
+      "filter_choices": [
+        834,
+        373,
+        220,
+        116
+      ],
+      "auto_fill": [
+        1060,
+        490,
+        148,
+        38
+      ],
+      "clear": [
+        1245,
+        507
+      ],
+      "cost": [
+        830,
+        640,
+        190,
+        38
+      ],
+      "submit": [
+        1070,
+        635,
+        175,
+        48
+      ]
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

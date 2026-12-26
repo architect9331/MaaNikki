@@ -15,15 +15,19 @@ import time
 import cv2
 import numpy as np
 
+from core.layered_window import (
+    LayeredDIBSurface,
+    destroy_layered_window,
+    pump_win32_messages,
+    register_and_create_layered_window,
+)
+from core.terrain_store import load_catalog_pillars, load_terrain_heightmap
 from message_log import write_message
 from overlay_style import (
     FONT_FAMILY,
     PROC,
-    BitmapInfo,
-    Blend,
     Paint,
     Win32WakeEvent,
-    WindowClass,
     _blend_rect,
     _gdi_text_extent,
     bgr_to_colorref,
@@ -35,7 +39,6 @@ from overlay_style import (
     resolve_overlay_theme,
     sync_overlay_zorder,
 )
-from vision import read_image
 from client_config import config_dir
 
 
@@ -102,41 +105,31 @@ class _TerrainSampler:
         self._query_lock = threading.Lock()
         self.pillars: list[tuple[float, float, float]] = self._load_pillars(map_id)
         try:
-            manifest_path = NAV_ROOT / "terrain/manifest.json"
-            if manifest_path.is_file():
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                info = manifest.get(map_id)
-                if info and info.get("image"):
-                    self.px_scale = float(info.get("px_scale", 0.5))
-                    self.z_offset = float(info.get("z_offset", -500.0))
-                    self.z_scale = float(info.get("z_scale", 10.0))
-                    img = read_image(NAV_ROOT / info["image"], cv2.IMREAD_COLOR)
-                    if img is not None and img.ndim == 3:
-                        self.h, self.w = img.shape[:2]
-                        b = img[:, :, 0]
-                        g = img[:, :, 1].astype(np.uint16)
-                        r = img[:, :, 2].astype(np.uint16)
-                        hu16 = (r << 8) | g
-                        valid = ((b & 1) != 0) & (hu16 > 0)
-                        self.obs_grid = ((b >> 1) & 1) != 0
-                        self.hu16_grid = np.where(valid, hu16, np.uint16(0))
-                        del img, b, g, r, hu16, valid
-                if info and info.get("structures"):
-                    struct_path = NAV_ROOT / info["structures"]
-                    if struct_path.is_file():
-                        sdata = json.loads(struct_path.read_text(encoding="utf-8"))
-                        self._raw_meshes = sdata.get("meshes") or []
-                        self._instances = sdata.get("instances") or []
-                        buckets: dict[tuple[int, int], list[int]] = {}
-                        for idx, row in enumerate(self._instances):
-                            bx0 = int(math.floor(float(row[0]))) >> 5
-                            bx1 = int(math.floor(float(row[2]))) >> 5
-                            by0 = int(math.floor(float(row[1]))) >> 5
-                            by1 = int(math.floor(float(row[3]))) >> 5
-                            for bx in range(bx0, bx1 + 1):
-                                for by in range(by0, by1 + 1):
-                                    buckets.setdefault((bx, by), []).append(idx)
-                        self._buckets = buckets
+            decoded, info = load_terrain_heightmap(NAV_ROOT, map_id, include_slope=False)
+            if decoded is not None:
+                self.px_scale = decoded.px_scale
+                self.z_offset = decoded.z_offset
+                self.z_scale = decoded.z_scale
+                self.h = decoded.height
+                self.w = decoded.width
+                self.obs_grid = decoded.obs_grid
+                self.hu16_grid = decoded.hu16_grid
+            if info and info.get("structures"):
+                struct_path = NAV_ROOT / info["structures"]
+                if struct_path.is_file():
+                    sdata = json.loads(struct_path.read_text(encoding="utf-8"))
+                    self._raw_meshes = sdata.get("meshes") or []
+                    self._instances = sdata.get("instances") or []
+                    buckets: dict[tuple[int, int], list[int]] = {}
+                    for idx, row in enumerate(self._instances):
+                        bx0 = int(math.floor(float(row[0]))) >> 5
+                        bx1 = int(math.floor(float(row[2]))) >> 5
+                        by0 = int(math.floor(float(row[1]))) >> 5
+                        by1 = int(math.floor(float(row[3]))) >> 5
+                        for bx in range(bx0, bx1 + 1):
+                            for by in range(by0, by1 + 1):
+                                buckets.setdefault((bx, by), []).append(idx)
+                    self._buckets = buckets
         except Exception:
             self.hu16_grid = None
             self.obs_grid = None
@@ -144,16 +137,10 @@ class _TerrainSampler:
     @classmethod
     def _load_pillars(cls, map_id: str) -> list[tuple[float, float, float]]:
         if cls._pillars_by_map is None:
-            loaded: dict[str, list[tuple[float, float, float]]] = {}
             try:
-                cat_path = NAV_ROOT / "materials_catalog_v1.json"
-                if cat_path.is_file():
-                    cat = json.loads(cat_path.read_text(encoding="utf-8"))
-                    for mid, pts in (cat.get("pillars") or {}).items():
-                        loaded[mid] = [(float(p[0]), float(p[1]), float(p[2])) for p in pts if len(p) >= 3]
+                cls._pillars_by_map = load_catalog_pillars(NAV_ROOT / "materials_catalog_v1.json")
             except Exception:
-                loaded = {}
-            cls._pillars_by_map = loaded
+                cls._pillars_by_map = {}
         return cls._pillars_by_map.get(map_id, [])
 
     @classmethod
@@ -677,7 +664,7 @@ def _premul(bgr: tuple[int, int, int], alpha: float) -> tuple[int, int, int, int
     )
 
 
-class MinimapHudSurface:
+class MinimapHudSurface(LayeredDIBSurface):
     """Full-client BGRA surface rendering both the 3D AR ground route and top-left minimap."""
 
     MM_REF_W = 420
@@ -689,8 +676,6 @@ class MinimapHudSurface:
         self.sx = self.client_w / 1280.0
         self.sy = self.client_h / 720.0
         self.s = min(self.sx, self.sy)
-        self.width = self.client_w
-        self.height = self.client_h
         self.mm_w = max(64, min(self.client_w, round(self.MM_REF_W * self.sx)))
         self.mm_h = max(64, min(self.client_h, round(self.MM_REF_H * self.sy)))
         self.dirty_boxes: list[tuple[int, int, int, int]] = []
@@ -701,65 +686,61 @@ class MinimapHudSurface:
         self._smooth_pitch_deg: float | None = None
         self._last_jump_start: float = 0.0
         self._jump_takeoff_z: float = 0.0
-        self.user = ctypes.WinDLL("user32", use_last_error=True)
-        self.gdi = ctypes.WinDLL("gdi32", use_last_error=True)
-        self.dc = self.bitmap = self.old_bitmap = None
-        self.pixels = None
-        self.select = bind(self.gdi, "SelectObject", w.HANDLE, w.HDC, w.HANDLE)
-        self.delete = bind(self.gdi, "DeleteObject", w.BOOL, w.HANDLE)
-        self.delete_dc = bind(self.gdi, "DeleteDC", w.BOOL, w.HDC)
-        try:
-            self.dc = checked(bind(self.gdi, "CreateCompatibleDC", w.HDC, w.HDC)(None),
-                              "创建小地图路线遮罩绘图缓冲")
-            info = BitmapInfo()
-            info.size = BitmapInfo.color_table.offset
-            info.width, info.height = self.width, -self.height
-            info.planes, info.bits = 1, 32
-            bits = ctypes.c_void_p()
-            make_bitmap = bind(self.gdi, "CreateDIBSection", w.HBITMAP, w.HDC,
-                               ctypes.POINTER(BitmapInfo), w.UINT,
-                               ctypes.POINTER(ctypes.c_void_p), w.HANDLE, w.DWORD)
-            self.bitmap = checked(make_bitmap(self.dc, ctypes.byref(info), 0,
-                                             ctypes.byref(bits), None, 0), "创建小地图路线遮罩位图")
-            self.old_bitmap = checked(self.select(self.dc, self.bitmap), "选择小地图路线遮罩位图")
-            storage = (ctypes.c_uint32 * (self.width * self.height)).from_address(bits.value)
-            self.pixels = np.ctypeslib.as_array(storage).reshape(self.height, self.width)
-        except Exception:
-            self.close()
-            raise
-        self.update = bind(self.user, "UpdateLayeredWindow", w.BOOL, w.HWND, w.HDC,
-                           ctypes.POINTER(w.POINT), ctypes.POINTER(w.SIZE), w.HDC,
-                           ctypes.POINTER(w.POINT), w.DWORD, ctypes.POINTER(Blend), w.DWORD)
+        self._font_cache: dict[tuple[int, int], int] = {}
+        self._circle_clip_key: tuple[float, float, float] | None = None
+        self._circle_clip: np.ndarray | None = None
+        super().__init__(self.client_w, self.client_h, label="小地图路线遮罩")
+        self._create_font = bind(
+            self.gdi, "CreateFontW", w.HFONT, *([ctypes.c_int] * 5), *([w.DWORD] * 8), w.LPCWSTR)
+        self._text_out = bind(
+            self.gdi, "TextOutW", w.BOOL, w.HDC, ctypes.c_int, ctypes.c_int, w.LPCWSTR, ctypes.c_int)
+        self._set_bk_mode = bind(self.gdi, "SetBkMode", ctypes.c_int, w.HDC, ctypes.c_int)
+        self._set_text_color = bind(self.gdi, "SetTextColor", w.DWORD, w.HDC, w.DWORD)
+        self._gdi_flush = bind(self.gdi, "GdiFlush", w.BOOL)
+        self._mm_bgr = np.zeros((self.mm_h, self.mm_w, 3), dtype=np.uint8)
+        self._mm_alpha = np.zeros((self.mm_h, self.mm_w), dtype=np.uint8)
+
+    def _get_font(self, height_px: int, weight: int):
+        key = (int(height_px), int(weight))
+        h_font = self._font_cache.get(key)
+        if h_font:
+            return h_font
+        h_font = checked(
+            self._create_font(-key[0], 0, 0, 0, key[1], 0, 0, 0, 1, 0, 0, 5, 0, FONT_FAMILY),
+            "创建导航遮罩字体",
+        )
+        self._font_cache[key] = h_font
+        return h_font
+
+    def _get_circle_clip(self, cx_ref: float, cy_ref: float, r_ref: float) -> np.ndarray:
+        key = (round(float(cx_ref), 3), round(float(cy_ref), 3), round(float(r_ref), 3))
+        if self._circle_clip is not None and self._circle_clip_key == key:
+            return self._circle_clip
+        yy, xx = np.ogrid[:self.mm_h, :self.mm_w]
+        dist_circle = np.hypot(xx / self.sx - cx_ref, yy / self.sy - cy_ref)
+        self._circle_clip = np.clip(r_ref + 0.5 - dist_circle, 0.0, 1.0).astype(np.float32)
+        self._circle_clip_key = key
+        return self._circle_clip
 
     def close(self):
-        self.pixels = None
-        if self.old_bitmap:
-            self.select(self.dc, self.old_bitmap)
-            self.old_bitmap = None
-        if self.bitmap:
-            self.delete(self.bitmap)
-            self.bitmap = None
-        if self.dc:
-            self.delete_dc(self.dc)
-            self.dc = None
-
-    def present(self, hwnd, origin):
-        size, source, blend = w.SIZE(self.width, self.height), w.POINT(0, 0), Blend(0, 0, 255, 1)
-        checked(self.update(hwnd, None, ctypes.byref(origin), ctypes.byref(size), self.dc,
-                            ctypes.byref(source), 0, ctypes.byref(blend), 2), "显示小地图路线图层")
+        for h_font in self._font_cache.values():
+            if h_font:
+                self.delete(h_font)
+        self._font_cache.clear()
+        self._circle_clip = None
+        self._circle_clip_key = None
+        super().close()
 
     def _measure_text_pill(self, text: str, *, font_px: int, font_scale: float = 1.0) -> tuple[int, int]:
         _, _, base_s = hud_scale(self.width, self.height)
         s = base_s * font_scale
         f_h = max(10, round(font_px * s))
-        font_fn = bind(self.gdi, "CreateFontW", w.HFONT, *([ctypes.c_int] * 5), *([w.DWORD] * 8), w.LPCWSTR)
-        h_font = checked(font_fn(-f_h, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, FONT_FAMILY), "测量导航标签字体")
+        h_font = self._get_font(f_h, 700)
         old = checked(self.select(self.dc, h_font), "选择测量字体")
         try:
             tw, th = _gdi_text_extent(self.dc, self.gdi, text)
         finally:
             self.select(self.dc, old)
-            self.delete(h_font)
         pad_x = max(8, round(9 * s))
         pad_y = max(4, round(5 * s))
         return tw + pad_x * 2, max(round(20 * s), th + pad_y * 2)
@@ -792,43 +773,35 @@ class MinimapHudSurface:
             border_bgr=border_bgr, border_px=max(1.0, 1.3 * s),
         )
         dc, gdi = self.dc, self.gdi
-        text_out = bind(gdi, "TextOutW", w.BOOL, w.HDC, ctypes.c_int, ctypes.c_int, w.LPCWSTR, ctypes.c_int)
-        font_fn = bind(gdi, "CreateFontW", w.HFONT, *([ctypes.c_int] * 5), *([w.DWORD] * 8), w.LPCWSTR)
-        f_bold = f_sub = old_font = None
+        old_font = None
         try:
             sub_px = pixels[y0:y1, x0:x1]
             alpha_before = sub_px[..., 3].copy()
             rgb_slice = self.pixels[y0:y1, x0:x1]
             rgb_before = (rgb_slice & 0x00FFFFFF).copy()
-            f_bold = checked(font_fn(-max(10, round(12 * s)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, FONT_FAMILY), "创建遮罩标题字体")
-            if sub_line:
-                f_sub = checked(font_fn(-max(9, round(11 * s)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, FONT_FAMILY), "创建遮罩正文字体")
-            bind(gdi, "SetBkMode", ctypes.c_int, w.HDC, ctypes.c_int)(dc, 1)
-            set_color = bind(gdi, "SetTextColor", w.DWORD, w.HDC, w.DWORD)
+            f_bold = self._get_font(max(10, round(12 * s)), 700)
+            f_sub = self._get_font(max(9, round(11 * s)), 400) if sub_line else None
+            self._set_bk_mode(dc, 1)
             tx = x0 + max(7, round(9 * s))
             if title_line:
                 old_font = checked(self.select(dc, f_bold), "选择遮罩字体")
                 _, th = _gdi_text_extent(dc, gdi, title_line)
-                set_color(dc, title_color)
+                self._set_text_color(dc, title_color)
                 ty_title = y0 + max(1, (y1 - y0 - th) // 2) if not sub_line else y0 + round(4 * s)
-                checked(text_out(dc, tx, ty_title, title_line, len(title_line)), "绘制遮罩标题")
+                checked(self._text_out(dc, tx, ty_title, title_line, len(title_line)), "绘制遮罩标题")
             if sub_line and f_sub:
                 handle = self.select(dc, f_sub)
                 if old_font is None:
                     old_font = checked(handle, "选择遮罩副字体")
-                set_color(dc, sub_color)
+                self._set_text_color(dc, sub_color)
                 ty = y0 + round((21 if title_line else 5) * s)
-                checked(text_out(dc, tx, ty, sub_line, len(sub_line)), "绘制遮罩副标题")
-            checked(bind(gdi, "GdiFlush", w.BOOL)(), "提交遮罩文字")
+                checked(self._text_out(dc, tx, ty, sub_line, len(sub_line)), "绘制遮罩副标题")
+            checked(self._gdi_flush(), "提交遮罩文字")
             changed = (rgb_slice & 0x00FFFFFF) != rgb_before
             sub_px[..., 3] = np.where(changed, 255, alpha_before)
         finally:
             if old_font:
                 self.select(dc, old_font)
-            if f_bold:
-                self.delete(f_bold)
-            if f_sub:
-                self.delete(f_sub)
         self.dirty_boxes.append((x0, y0, x1, y1))
 
     def _draw_3d_ar_route(
@@ -1414,8 +1387,10 @@ class MinimapHudSurface:
             rx, ry = r_ref * sx, r_ref * sy
             r_px = min(rx, ry)
 
-            canvas_bgr = np.zeros((mm_h, mm_w, 3), dtype=np.uint8)
-            canvas_alpha = np.zeros((mm_h, mm_w), dtype=np.uint8)
+            canvas_bgr = self._mm_bgr
+            canvas_alpha = self._mm_alpha
+            canvas_bgr.fill(0)
+            canvas_alpha.fill(0)
 
             def to_px(wx: float, wy: float) -> tuple[int, int]:
                 mx = cx_ref + (wx - px_world) / map_scale
@@ -1486,10 +1461,8 @@ class MinimapHudSurface:
                     cv2.circle(canvas_bgr, (rim_x, rim_y), act_r, theme.accent_bgr, -1, cv2.LINE_AA)
                     cv2.circle(canvas_alpha, (rim_x, rim_y), act_r + 2, 250, -1, cv2.LINE_AA)
 
-            yy, xx = np.ogrid[:mm_h, :mm_w]
-            dist_circle = np.hypot(xx / sx - cx_ref, yy / sy - cy_ref)
-            clip = np.clip(r_ref + 0.5 - dist_circle, 0.0, 1.0).astype(np.float32)
-            alpha_f = (canvas_alpha.astype(np.float32) / 255.0) * clip
+            clip = self._get_circle_clip(cx_ref, cy_ref, r_ref)
+            alpha_f = (canvas_alpha.astype(np.float32) * (1.0 / 255.0)) * clip
             mm_slice = pixels[:mm_h, :mm_w]
             mask_nz = alpha_f > 0.01
             mm_slice[mask_nz, :3] = np.clip(
@@ -1906,15 +1879,16 @@ class RouteMinimapOverlay:
             return default(window, message, wp, lp)
 
         try:
-            register = bind(user, "RegisterClassW", w.ATOM, ctypes.POINTER(WindowClass))
-            checked(register(ctypes.byref(WindowClass(0, procedure, 0, 0, module, None, None,
-                                                      None, None, class_name))), "注册小地图路线遮罩窗口")
-            registered = True
-            create = bind(user, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
-                          *([ctypes.c_int] * 4), w.HWND, w.HMENU, w.HINSTANCE, ctypes.c_void_p)
             exstyle = 0x08080080 | 0x00000020  # LAYERED | TOOLWINDOW | NOACTIVATE | TRANSPARENT
-            hwnd = checked(create(exstyle, class_name, "MaaNikki 路线导航遮罩", 0x80000000,
-                                  0, 0, 1, 1, None, None, module, None), "创建小地图路线遮罩窗口")
+            hwnd, registered = register_and_create_layered_window(
+                user,
+                module,
+                class_name,
+                "MaaNikki 路线导航遮罩",
+                procedure,
+                exstyle=exstyle,
+                label="小地图路线遮罩窗口",
+            )
             affinity = 0x11 if self.exclude_from_capture else 0
             if affinity and not bind(user, "SetWindowDisplayAffinity", w.BOOL, w.HWND, w.DWORD)(hwnd, affinity):
                 return
@@ -1939,6 +1913,7 @@ class RouteMinimapOverlay:
                 with self.lock:
                     snap, updated = self.snapshot, self.updated_at
                 ar_active = False
+                ar_moving = False
                 now = time.monotonic()
                 if now >= next_cfg_poll:
                     next_cfg_poll = now + 0.35
@@ -1975,6 +1950,13 @@ class RouteMinimapOverlay:
                             surface = MinimapHudSurface(rect.right, rect.bottom)
                             rendered = None
                         ar_active = bool(snap.get("ar_active")) and (mode == "full")
+                        jump_start = float(snap.get("jump_start") or 0.0)
+                        ar_moving = ar_active and (
+                            float(snap.get("move_until") or 0.0) > now
+                            or (jump_start > 0.0 and now - jump_start < _FLOAT_MAX_AIRTIME_S)
+                            or (now - updated < 0.35)
+                        )
+                        ar_hz = 24 if ar_moving else 6
                         draw_snap = dict(snap)
                         draw_snap["ar_active"] = ar_active
                         draw_snap["delegate_banner"] = hud_alive
@@ -1984,7 +1966,7 @@ class RouteMinimapOverlay:
                             hud_alive,
                             theme.mode,
                             theme.accent_name,
-                            int(now * 28) if ar_active else None,
+                            int(now * ar_hz) if ar_active else None,
                             snap.get("pose"),
                             snap.get("heading"),
                             snap.get("current_index"),
@@ -2016,31 +1998,19 @@ class RouteMinimapOverlay:
                     self._window_shown = False
                     rendered = None
                     last_z = None
-                msg = w.MSG()
-
                 def pump_messages() -> int:
-                    pump_started = time.monotonic()
-                    drained = 0
-                    for _ in range(32):
-                        if self.stop.is_set() or time.monotonic() - pump_started >= 0.01:
-                            break
-                        if not peek(ctypes.byref(msg), None, 0, 0, 1):
-                            break
-                        drained += 1
-                        translate(ctypes.byref(msg))
-                        dispatch(ctypes.byref(msg))
-                    return drained
+                    return pump_win32_messages(
+                        peek, translate, dispatch, self.stop, max_messages=32, max_seconds=0.01
+                    )
 
                 pump_messages()
-                wait_sec = 1 / 28 if (visible and ar_active) else 0.08 if visible else 0.2
+                wait_sec = (
+                    (1 / 24 if ar_moving else 1 / 6) if (visible and ar_active)
+                    else 0.10 if visible else 0.2
+                )
                 self.wake.wait_or_pump(wait_sec, pump_fn=pump_messages, stop_event=self.stop)
         finally:
             self._window_shown = False
-            if hwnd:
-                bind(user, "DestroyWindow", w.BOOL, w.HWND)(hwnd)
-            if surface:
-                surface.close()
-            if registered:
-                bind(user, "UnregisterClassW", w.BOOL, w.LPCWSTR, w.HINSTANCE)(class_name, module)
+            destroy_layered_window(user, hwnd, surface, registered, class_name, module)
             if previous_dpi:
                 dpi(previous_dpi)

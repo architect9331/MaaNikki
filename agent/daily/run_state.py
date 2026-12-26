@@ -112,7 +112,7 @@ def defer(runtime, task_id, score, energy_card=None, *, upgrade_card=None):
     if not can_review() or runtime.stopped:
         return False
     claim_node = "MaaNikki_ClaimZhaoxiRewards"
-    from .runtime import parameters
+    from client_config import node_action_params as parameters
     claim = runtime.context.get_node_data(claim_node) or {}
     _pending[key(runtime)] = PendingReview(
         source_task_id=task_id, score=score, energy_remaining=energy_card.remaining if energy_card else None,

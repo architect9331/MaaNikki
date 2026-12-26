@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime
+import os
 import re
 import sys
 
@@ -10,7 +11,7 @@ import cv2
 import numpy as np
 
 from task_control import ForegroundChanged, TaskStopped
-from daily.runtime import parameters
+from client_config import node_action_params as parameters
 from daily.settings import ROOT
 from tall_window import clamp_capture_park_point, is_capture_point_safe, safe_capture_y_range
 from .card_models import CardModels, badge_roi as classifier_roi
@@ -23,6 +24,68 @@ from .scanner import (MIN_SCROLL_STEP, FocusRetryBudget, IncompleteObservation, 
 
 
 READY = "MaaNikki_Blessing_InventoryReady"
+_LOCK_ASSETS_CACHE: dict[tuple, dict] = {}
+
+
+def _load_lock_assets(root, icon_size, bg_size, white_mask_fn):
+    cache_key = (str(root), tuple(icon_size), tuple(bg_size))
+    cached = _LOCK_ASSETS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    lock_templates = {}
+    references = {}
+    for state in ("locked", "unlocked"):
+        reference = root / f"resource/image/blessing_lock/{state}.png"
+        image = cv2.imdecode(np.fromfile(str(reference), np.uint8), cv2.IMREAD_COLOR)
+        if image is None or image.shape[:2] != tuple(reversed(icon_size)):
+            raise ValueError(f"锁按钮图像资源缺失或尺寸不符：{state}")
+        lock_templates[state] = white_mask_fn(image) > 0
+        references[state] = image
+    # Extract the connected upper-left stroke that exists only when closed.
+    # The shared body/keyhole and the right-hand chain never decide state.
+    closed, opened = lock_templates["locked"], lock_templates["unlocked"]
+    height, width = closed.shape
+    gap = (closed & ~opened).astype(np.uint8)
+    gap[height // 2:] = 0
+    gap[:, width // 2:] = 0
+    count, labels, areas, _ = cv2.connectedComponentsWithStats(gap)
+    if count <= 1:
+        raise ValueError("锁扣素材缺少已锁与未锁的左上缺口差异")
+    component = 1 + int(np.argmax(areas[1:, cv2.CC_STAT_AREA]))
+    lock_gap_mask = labels == component
+    gx, gy, gw, gh = [int(value) for value in areas[component, :4]]
+    lock_gap_roi = [gx, gy, gw, gh]
+    # Shared upper/right strokes align the gap within the existing +/-2 px
+    # capture tolerance. The gap itself is excluded from alignment scoring.
+    lock_shackle_anchor = closed & opened
+    lock_shackle_anchor[gy + gh:] = False
+    if not lock_shackle_anchor.any():
+        raise ValueError("锁扣素材缺少可对齐的共同锁梁")
+    # Learn white brightness from the labelled white/non-white gap patches,
+    # independently of whichever clothing appears behind the live button.
+    white_floor = float(references["locked"][lock_gap_mask].min(axis=1).min())
+    open_ceiling = float(references["unlocked"][lock_gap_mask].min(axis=1).max())
+    if white_floor <= open_ceiling:
+        raise ValueError("锁扣缺口素材无法区分白色与非白色")
+    lock_white_cutoff = (white_floor + open_ceiling) / 2
+    reference = root / "resource/image/blessing_lock/locked_background.png"
+    background = cv2.imdecode(np.fromfile(str(reference), np.uint8), cv2.IMREAD_UNCHANGED)
+    if (background is None or background.ndim != 3 or background.shape[2] != 4
+            or background.shape[:2] != tuple(reversed(bg_size))):
+        raise ValueError("锁按钮背景资源缺失或尺寸不符")
+    lock_background_mask = background[:, :, 3] > 0
+    lock_background_lab = cv2.cvtColor(background[:, :, :3], cv2.COLOR_BGR2LAB)
+    assets = {
+        "lock_templates": lock_templates,
+        "lock_gap_mask": lock_gap_mask,
+        "lock_gap_roi": lock_gap_roi,
+        "lock_shackle_anchor": lock_shackle_anchor,
+        "lock_white_cutoff": lock_white_cutoff,
+        "lock_background_mask": lock_background_mask,
+        "lock_background_lab": lock_background_lab,
+    }
+    _LOCK_ASSETS_CACHE[cache_key] = assets
+    return assets
 
 
 class BlessingLocker(InventoryScanner):
@@ -44,49 +107,16 @@ class BlessingLocker(InventoryScanner):
         self._sort_verified = False
         self.grid = self.layout["grid"]
         self._ordered_scroll_step = self.layout["scroll_step"]
-        self.lock_templates = {}
-        references = {}
-        for state in ("locked", "unlocked"):
-            reference = ROOT / f"resource/image/blessing_lock/{state}.png"
-            image = cv2.imdecode(np.fromfile(str(reference), np.uint8), cv2.IMREAD_COLOR)
-            if image is None or image.shape[:2] != tuple(reversed(self.layout["lock_icon"][2:])):
-                raise ValueError(f"锁按钮图像资源缺失或尺寸不符：{state}")
-            self.lock_templates[state] = self.white_mask(image) > 0
-            references[state] = image
-        # Extract the connected upper-left stroke that exists only when closed.
-        # The shared body/keyhole and the right-hand chain never decide state.
-        closed, opened = self.lock_templates["locked"], self.lock_templates["unlocked"]
-        height, width = closed.shape
-        gap = (closed & ~opened).astype(np.uint8)
-        gap[height // 2:] = 0
-        gap[:, width // 2:] = 0
-        count, labels, areas, _ = cv2.connectedComponentsWithStats(gap)
-        if count <= 1:
-            raise ValueError("锁扣素材缺少已锁与未锁的左上缺口差异")
-        component = 1 + int(np.argmax(areas[1:, cv2.CC_STAT_AREA]))
-        self.lock_gap_mask = labels == component
-        gx, gy, gw, gh = [int(value) for value in areas[component, :4]]
-        self.lock_gap_roi = [gx, gy, gw, gh]
-        # Shared upper/right strokes align the gap within the existing +/-2 px
-        # capture tolerance. The gap itself is excluded from alignment scoring.
-        self.lock_shackle_anchor = closed & opened
-        self.lock_shackle_anchor[gy + gh:] = False
-        if not self.lock_shackle_anchor.any():
-            raise ValueError("锁扣素材缺少可对齐的共同锁梁")
-        # Learn white brightness from the labelled white/non-white gap patches,
-        # independently of whichever clothing appears behind the live button.
-        white_floor = float(references["locked"][self.lock_gap_mask].min(axis=1).min())
-        open_ceiling = float(references["unlocked"][self.lock_gap_mask].min(axis=1).max())
-        if white_floor <= open_ceiling:
-            raise ValueError("锁扣缺口素材无法区分白色与非白色")
-        self.lock_white_cutoff = (white_floor + open_ceiling) / 2
-        reference = ROOT / "resource/image/blessing_lock/locked_background.png"
-        background = cv2.imdecode(np.fromfile(str(reference), np.uint8), cv2.IMREAD_UNCHANGED)
-        if (background is None or background.ndim != 3 or background.shape[2] != 4
-                or background.shape[:2] != tuple(reversed(self.layout["lock_background"][2:]))):
-            raise ValueError("锁按钮背景资源缺失或尺寸不符")
-        self.lock_background_mask = background[:, :, 3] > 0
-        self.lock_background_lab = cv2.cvtColor(background[:, :, :3], cv2.COLOR_BGR2LAB)
+        assets = _load_lock_assets(
+            ROOT, self.layout["lock_icon"][2:], self.layout["lock_background"][2:], self.white_mask
+        )
+        self.lock_templates = assets["lock_templates"]
+        self.lock_gap_mask = assets["lock_gap_mask"]
+        self.lock_gap_roi = list(assets["lock_gap_roi"])
+        self.lock_shackle_anchor = assets["lock_shackle_anchor"]
+        self.lock_white_cutoff = assets["lock_white_cutoff"]
+        self.lock_background_mask = assets["lock_background_mask"]
+        self.lock_background_lab = assets["lock_background_lab"]
         self.counter = 0
         self.report = {"created": datetime.now().isoformat(timespec="seconds"),
                        "unlock_nonconforming": allow_unlock,
@@ -97,27 +127,70 @@ class BlessingLocker(InventoryScanner):
         self.lock_groups = {}
         self._hover_box = None
         self._hover_panel = None
-        from data_paths import data_path
         self.stack_count_cache = {}
-        self.card_models = CardModels(data_path("resource/model"), catalog)
+        self._card_models = None
         self._model_slot = None
+        self._save_durable = True
+        self.save_all_card_diagnostics = bool(
+            self.layout.get("debug_card_snapshots", False)
+            or os.environ.get("MAANIKKI_DEBUG_CARD_SNAPSHOTS") == "1"
+        )
         self.snapshot["scan"].update(verification_policy="page_card_models", model_cards=0, model_seconds=0.0)
 
+    @property
+    def card_models(self):
+        if self._card_models is None:
+            from data_paths import data_path
+            self._card_models = CardModels(data_path("resource/model"), self.catalog)
+        return self._card_models
+
+    @card_models.setter
+    def card_models(self, value):
+        self._card_models = value
+
     def save(self):
-        write_json(self.folder / "locking.json", self.report)
+        durable = bool(getattr(self, "_save_durable", True))
+        write_json(self.folder / "locking.json", self.report, durable=durable)
+
+    def save_progress(self):
+        """Write traversal progress atomically without blocking on fsync."""
+        previous = getattr(self, "_save_durable", True)
+        self._save_durable = False
+        try:
+            self.save()
+        finally:
+            self._save_durable = previous
 
     def record_card(self, frame, box, row, evidence, generation, index, *, error=None):
-        """Keep the original card, quantity corner and lock corner together."""
+        """Persist per-card snapshots on anomalies/low-confidence or explicit debug mode."""
         self.check_generation(generation)
-        x, y, w, h = box
-        badge_roi = [x + w - 51, y + h - 28, 48, 21]
-        lock_roi = [x + w - 30, y + h - 35, 30, 32]
-        prefix = f"card_{index:05d}"
         lock_recognition = dict(self.report.get("last_card_lock", {}))
         if not row["mutable"] and not row.get("catalog_unknown"):
             lock_recognition = {"source": "catalogue_immutable", "state": "locked"}
         elif lock_recognition.get("box") != list(box):
             lock_recognition = {"source": "unavailable"}
+        id_gap = evidence.get("identity_logit_gap")
+        col_gap = evidence.get("colour_logit_gap")
+        low_confidence = (
+            (id_gap is not None and id_gap < 1.5)
+            or (col_gap is not None and col_gap < 1.5)
+        )
+        should_persist = bool(
+            self.save_all_card_diagnostics
+            or error is not None
+            or row.get("catalog_unknown")
+            or row.get("protected_inventory")
+            or lock_recognition.get("source") == "unavailable"
+            or lock_recognition.get("reason") is not None
+            or evidence.get("selected_for_observation", False)
+            or low_confidence
+        )
+        if not should_persist:
+            return
+        x, y, w, h = box
+        badge_roi = [x + w - 51, y + h - 28, 48, 21]
+        lock_roi = [x + w - 30, y + h - 35, 30, 32]
+        prefix = f"card_{index:05d}"
         diagnostic = {
             "index": index, "box": list(box), "badge_roi": badge_roi, "lock_roi": lock_roi,
             "reading_window": dict(self.report.get("reading_window", {})),
@@ -148,7 +221,7 @@ class BlessingLocker(InventoryScanner):
             # actual button frame used for its gap/background classification,
             # rather than only the earlier hover screenshot.
             diagnostic["selected_page"] = self.image(prefix + "_selected.jpg", self._lock_frame)
-        write_json(self.folder / (prefix + ".json"), diagnostic)
+        write_json(self.folder / (prefix + ".json"), diagnostic, durable=False)
 
     def set_tall_layout(self, enabled: bool):
         self._tall_mode = bool(enabled)

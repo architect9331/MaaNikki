@@ -1,16 +1,17 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
-import { useAppStore } from '@/stores/appStore';
-import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
-import { buildDesktopWindowControllerConfig, findGameWindowController, getDesktopWindowFilters } from '@/utils/controller';
-import { computeResourcePaths } from '@/utils/resourcePath';
+import { useConfigStore } from '@/stores/configStore';
+import type { SelectedTask } from '@/types/interface';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
-import { buildPiEnvVars } from '@/utils/piEnv';
-import { getInterfaceLangKey } from '@/i18n';
 import { isTauri } from '@/utils/paths';
 import { focusWindow } from '@/utils/windowUtils';
-import { startGlobalCallbackListener, waitForCtrlResult, waitForResResult, waitForTaskResult } from '@/components/connection/callbackCache';
+import { waitForTaskResult } from '@/components/connection/callbackCache';
 import { maaService } from './maaService';
+import {
+  prepareDesktopWindowSession,
+  resolveDesktopWindowSessionContext,
+  startSessionTasks,
+} from './maaSession';
 import { dailyWindowReserved, reserveDailyWindow } from './explorationService';
 import { stopInstanceTasks } from './taskStopService';
 import { wardrobeBusy } from './wardrobeService';
@@ -56,13 +57,11 @@ async function run(signal: AbortSignal) {
   const check = () => { if (signal.aborted) throw new Error('钓鱼已停止'); };
   try {
     if (!isTauri()) throw new Error('请在桌面客户端钓鱼。');
-    const state = useAppStore.getState();
+    const configState = useConfigStore.getState();
     const busy = '请等待当前任务结束后再钓鱼。';
-    if (wardrobeBusy() || dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) throw new Error(busy);
-    const pi = state.projectInterface;
-    const controller = findGameWindowController(pi?.controller);
-    const resource = pi?.resource[0];
-    if (!pi || !controller || !resource) throw new Error('请先加载项目资源。');
+    if (wardrobeBusy() || dailyWindowReserved() || configState.instances.some((instance) => instance.isRunning)) throw new Error(busy);
+    const sessionCtx = resolveDesktopWindowSessionContext('请先加载项目资源。');
+    const { projectInterface: pi, controller, resource } = sessionCtx;
     if (await maaService.isWorkstationLocked()) throw new Error('请解锁桌面后再钓鱼。');
     check();
     release = await reserveDailyWindow();
@@ -70,35 +69,37 @@ async function run(signal: AbortSignal) {
     const backend = await maaService.getAllStates();
     if (!backend) throw new Error('无法读取任务状态。');
     if (Object.values(backend.instances).some((item) => item.isRunning)) throw new Error(busy);
-    if (!state.maaInitialized) await maaService.init();
-    await startGlobalCallbackListener();
-    check();
-    await maaService.createInstance(INSTANCE_ID);
-    created = true;
-    const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
-    const windows = await maaService.findWin32Windows(classRegex, titleRegex);
-    if (!windows[0]) throw new Error('请先打开游戏。');
-    const config = buildDesktopWindowControllerConfig(controller, windows[0].handle);
-    if (!config) throw new Error('游戏窗口控制器配置无效。');
-    const ctrlId = await maaService.connectController(INSTANCE_ID, config);
-    state.registerCtrlIdName(INSTANCE_ID, ctrlId, windows[0].window_name || windows[0].class_name, 'window');
-    if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error('连接游戏窗口失败。');
-    check();
-    const resources = await maaService.loadResource(INSTANCE_ID, computeResourcePaths(resource, controller, state.basePath));
-    const loaded = await Promise.all(resources.map((value) => waitForResResult(value, 60000)));
-    if (!resources.length || loaded.some((result) => result !== 'succeeded')) throw new Error('钓鱼资源加载失败。');
-    check();
+    await prepareDesktopWindowSession({
+      instanceId: INSTANCE_ID,
+      context: sessionCtx,
+      checkCancelled: check,
+      onInstanceCreated: () => {
+        created = true;
+      },
+      errors: {
+        resourceFailed: '钓鱼资源加载失败。',
+      },
+    });
     const task: SelectedTask = { id: INSTANCE_ID, taskName: 'current_fishing', enabled: true, expanded: false, optionValues: {} };
     const definition = { ...pi, task: [...pi.task, { name: 'current_fishing', label: '当前位置钓鱼', entry: 'MaaNikki_Fishing' }] };
-    const envs = buildPiEnvVars({ projectInterface: pi, controllerName: controller.name, resourceName: resource.name,
-      language: state.language, maaVersion: state.maaVersion,
-      translations: state.interfaceTranslations[getInterfaceLangKey(state.language)] });
-    state.registerEntryTaskName('MaaNikki_Fishing', '当前位置钓鱼');
-    submitted = true;
-    const ids = await maaService.startTasks(INSTANCE_ID, [{ entry: 'MaaNikki_Fishing', task_name: 'current_fishing', selected_task_id: INSTANCE_ID,
-      pipeline_override: generateTaskPipelineOverride(task, definition, controller.name, resource.name, state.globalOptionValues) }],
-    normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-    ids.forEach((value) => state.registerTaskIdName(value, '当前位置钓鱼', INSTANCE_ID));
+    const ids = await startSessionTasks({
+      instanceId: INSTANCE_ID,
+      projectInterface: pi,
+      tasks: [{
+        entry: 'MaaNikki_Fishing',
+        task_name: 'current_fishing',
+        selected_task_id: INSTANCE_ID,
+        pipeline_override: generateTaskPipelineOverride(task, definition, controller.name, resource.name, configState.globalOptionValues),
+      }],
+      taskDisplayNames: ['当前位置钓鱼'],
+      controllerName: controller.name,
+      controllerType: controller.type,
+      resourceName: resource.name,
+      basePath: sessionCtx.basePath,
+      onBeforeSubmit: () => {
+        submitted = true;
+      },
+    });
     if (ids.length !== 1) throw new Error('钓鱼任务提交失败。');
     useFishingStore.setState({ status: 'fishing' });
     const outcome = await waitForTaskResult(ids[0], { signal });

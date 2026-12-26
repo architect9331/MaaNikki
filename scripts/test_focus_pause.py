@@ -10,8 +10,10 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "agent"))
-os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+from _test_env import configure_maafw_env
+configure_maafw_env(ROOT)
 
 from task_control import TaskStopped, task_session, task_time, _SESSIONS, _ACTIVE
 from daily.runtime import Runtime
@@ -29,15 +31,21 @@ class PauseTests(unittest.TestCase):
         controller.post_key_down.return_value.wait.return_value.succeeded = True
         controller.post_key_up.return_value.wait.return_value.succeeded = True
         controller.post_touch_up.return_value.wait.return_value.succeeded = True
-        frames = [np.full((16, 24, 3), n, np.uint8) for n in range(1, 20)]
-        controller.post_screencap.side_effect = [SimpleNamespace(wait=lambda frame=frame:
-            SimpleNamespace(succeeded=True, get=lambda: frame)) for frame in frames]
-        context = SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=False),
+        frames = [np.full((720, 1280, 3), n, np.uint8) for n in range(1, 20)]
+        def make_job(frame):
+            job = SimpleNamespace(succeeded=True, get=lambda frame=frame: frame)
+            job.wait = lambda job=job: job
+            return job
+        controller.post_screencap.side_effect = [make_job(frame) for frame in frames]
+        context = SimpleNamespace(
+            tasker=SimpleNamespace(controller=controller, stopping=False, post_stop=Mock()),
             run_task=Mock(), run_recognition=Mock(return_value=SimpleNamespace(hit=True)),
             get_node_data=Mock(return_value={}))
         inputs = ForegroundInput.__new__(ForegroundInput)
         inputs.controller, inputs.hwnd, inputs.user32 = controller, 1, Mock()
         inputs.user32.IsWindow.return_value = True
+        inputs.user32.IsIconic.return_value = False
+        inputs.user32.IsHungAppWindow.return_value = False
         inputs.stopped = lambda: context.tasker.stopping
         inputs.foreground = lambda: state.focused
         inputs.held, inputs.buttons = set(), set()
@@ -137,12 +145,17 @@ class PauseTests(unittest.TestCase):
         with self.simulation() as (context, inputs, session, state):
             inputs.bindings = GameKeys()
             inputs.ready = lambda: True
-            locator = SimpleNamespace(spec=SimpleNamespace(id="map"), previous=object())
+            locator = SimpleNamespace(
+                spec=SimpleNamespace(
+                    id="map", transit_radius_scale=1.0, transit_pass_radius_scale=1.0,
+                    heading_tolerance_far=15.0, heading_tolerance_near=8.0, heading_position_slack=1.0),
+                previous=object())
+            locator.reset = lambda: setattr(locator, "previous", None)
             old = Pose(5, 0, 1, 1, 0, 1)
             fresh = Pose(.5, 0, 1, 1, 0, 1)
             navigator = Navigator(locator, inputs, Mock(), lambda: False, Mock(),
-                                  waypoint=lambda point: "done")
-            navigator.observe = Mock(side_effect=[old, fresh])
+                                  waypoint=lambda point: "done", wasd_mode=False)
+            navigator.observe = Mock(side_effect=[old, fresh, fresh])
             navigator.turn = Mock()
             context.tasker.controller.post_click_key.return_value.wait.return_value.succeeded = True
             def startup(key):
@@ -153,7 +166,7 @@ class PauseTests(unittest.TestCase):
             route = SimpleNamespace(map_id="map", points=[point], timeout=30, start_radius=10)
             self.assertEqual(navigator.follow(route), fresh)
             self.assertIsNone(locator.previous)
-            self.assertEqual(navigator.observe.call_count, 2)
+            self.assertEqual(navigator.observe.call_count, 3)
             navigator.turn.assert_not_called()
 
     def test_physical_hold_resumes_and_stop_cleanup_does_not_refocus(self):

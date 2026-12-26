@@ -12,7 +12,8 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, rectSortingStrategy } from '@dnd-kit/sortable';
 
-import { useAppStore } from '@/stores/appStore';
+import { useShallow } from 'zustand/react/shallow';
+import { useConfigStore } from '@/stores/configStore';
 import { getAccentInfoList, type AccentColor, type CustomAccent } from '@/themes';
 import { SortableAccentTile } from './SortableAccentTile';
 import { isTauri } from '@/utils/windowUtils';
@@ -42,7 +43,22 @@ export function AppearanceSection({
     setBackgroundImage,
     backgroundOpacity,
     setBackgroundOpacity,
-  } = useAppStore();
+  } = useConfigStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      setTheme: s.setTheme,
+      accentColor: s.accentColor,
+      setAccentColor: s.setAccentColor,
+      customAccents: s.customAccents,
+      reorderCustomAccents: s.reorderCustomAccents,
+      language: s.language,
+      setLanguage: s.setLanguage,
+      backgroundImage: s.backgroundImage,
+      setBackgroundImage: s.setBackgroundImage,
+      backgroundOpacity: s.backgroundOpacity,
+      setBackgroundOpacity: s.setBackgroundOpacity,
+    })),
+  );
 
   // 获取强调色列表（包含自定义强调色）
   const accentColors = useMemo(

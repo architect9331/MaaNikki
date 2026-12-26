@@ -47,7 +47,7 @@ import {
   getImportErrorType,
 } from '@/utils/tabExportImport';
 import { generateId, initializeAllOptionValues, sanitizeOptionValues } from '@/stores/helpers';
-import { decryptPasswordOptionValues } from '@/utils/passwordOptionValues';
+import { stripPasswordOptionValues } from '@/utils/passwordOptionValues';
 import { isPretaskName } from '@/types/pretasks';
 import { loggers } from '@/utils/logger';
 import { toast } from 'sonner';
@@ -138,7 +138,7 @@ function useImportConfigActions(instanceId: string) {
           : await importTabConfigFromClipboard(projectName);
       if (!result) return;
 
-      const { tabName, payload } = result;
+      const { tabName, payload, strippedDangerousCount, strippedDangerousItems } = result;
 
       const specialTaskDefs = getAllMxuSpecialTasks().map((t) => t.taskDef);
       const specialTaskOptions = getAllMxuSpecialTasksOptions();
@@ -160,11 +160,10 @@ function useImportConfigActions(instanceId: string) {
               ? initializeAllOptionValues(taskDef.option, mergedOptions)
               : {};
           const cleanedValues = mergedOptions
-            ? decryptPasswordOptionValues(
+            ? (stripPasswordOptionValues(
                 sanitizeOptionValues(task.optionValues, mergedOptions),
                 mergedOptions,
-                projectName,
-              )
+              ) ?? {})
             : {};
 
           return {
@@ -180,6 +179,7 @@ function useImportConfigActions(instanceId: string) {
         .filter((task): task is SavedTask & { expanded: boolean } => task !== null);
 
       // 任务写入后 PresetSelector 自动消失，无需调用 skipPreset（避免触发 showAddTaskPanel）
+      // 出于安全原因，绝不从外部导入的分享码应用 preActions
       updateInstance(instanceId, {
         selectedTasks: importedTasks,
         ...(payload.controllerName !== undefined && {
@@ -188,7 +188,6 @@ function useImportConfigActions(instanceId: string) {
         ...(payload.resourceName !== undefined && {
           resourceName: payload.resourceName,
         }),
-        preActions: payload.preActions,
       });
 
       if (payload.controllerName) {
@@ -200,12 +199,19 @@ function useImportConfigActions(instanceId: string) {
 
       renameInstance(instanceId, tabName);
       toast.success(t('preset.importSuccess'));
+      if (strippedDangerousItems.length > 0) {
+        toast.warning(
+          t('preset.importDangerousStrippedWarning', { count: strippedDangerousCount }),
+        );
+      }
     } catch (err) {
       const errorType = getImportErrorType(err);
       if (errorType === 'project_mismatch') {
         toast.error(t('preset.importProjectMismatch'));
       } else if (errorType === 'unsupported_version') {
         toast.error(t('preset.importVersionUnsupported', { projectName }));
+      } else if (errorType === 'payload_too_large') {
+        toast.error(t('preset.importPayloadTooLarge'));
       } else {
         toast.error(t('preset.importFailed'));
       }

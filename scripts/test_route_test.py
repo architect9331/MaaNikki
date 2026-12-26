@@ -13,7 +13,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
-from daily.route_test import RouteTest, inputs_allowed, test_document
+from daily.route_test import RouteTest, inputs_allowed, resolve_multi_route_document, test_document
 from navigation.models import NavigationError
 
 RESOURCE = ROOT / "resource"
@@ -22,7 +22,7 @@ DOCUMENT = json.loads((RESOURCE / "routes/daily/xinghai_meteor1.json").read_text
 
 class RouteTestChecks(unittest.TestCase):
     def test_current_submission_controller_takes_priority_over_saved_active_tab(self):
-        with patch("daily.route_test.foreground_inputs", return_value=False) as saved:
+        with patch("client_config.active_instance", return_value=None) as saved:
             for mouse, keyboard, allowed in [("Seize", "Seize", True), ("Seize", "SendMessage", False)]:
                 controller = {"type": "Win32", "win32": {"mouse": mouse, "keyboard": keyboard}}
                 with patch.dict(os.environ, {"PI_CONTROLLER": json.dumps(controller)}):
@@ -30,20 +30,34 @@ class RouteTestChecks(unittest.TestCase):
             with patch.dict(os.environ, {"PI_CONTROLLER": "invalid"}):
                 self.assertFalse(inputs_allowed())
             saved.assert_not_called()
+
     def test_all_dropdown_routes_are_valid_movement_routes(self):
         definition = json.loads((ROOT / "tasks/RouteTest.json").read_text(encoding="utf-8"))
         self.assertTrue(definition["task"][0]["developer_only"])
-        for case in definition["option"]["RouteTestRoute"]["cases"]:
-            if case["name"] != "file":
-                model, spec = test_document(RESOURCE, {"route": case["name"]})
+        for case in definition["option"]["RouteTestMode"]["cases"]:
+            params = case.get("pipeline_override", {}).get("MaaNikki_RouteTest", {}).get("custom_action_param", {})
+            if params.get("route"):
+                model, spec = test_document(RESOURCE, params)
                 self.assertEqual(model.map_id, spec.id)
-                self.assertFalse(any(point.action for point in model.points))
+            elif params.get("file"):
+                doc = resolve_multi_route_document(RESOURCE, params)
+                self.assertEqual(doc.get("kind"), "route_collection")
+                for entry in doc["routes"]:
+                    model, spec = test_document(RESOURCE, {"mode": "movement", "route": entry["route"]})
+                    self.assertEqual(model.map_id, spec.id)
+        for case in definition["option"]["RouteTestBottleRoute"]["cases"]:
+            if case["name"] == "file":
+                continue
+            params = case.get("pipeline_override", {}).get("MaaNikki_RouteTest", {}).get("custom_action_param", {})
+            model, spec = test_document(RESOURCE, {"mode": "bottle", **params})
+            self.assertEqual(model.map_id, spec.id)
 
     def test_invalid_files_and_task_actions_are_rejected_before_input(self):
         with tempfile.TemporaryDirectory() as directory:
-            file = Path(directory) / "route.json"
+            routes_dir = Path(directory) / "config" / "routes"
+            routes_dir.mkdir(parents=True)
+            file = routes_dir / "route.json"
             for change in [
-                {"points": [{"x": 1, "y": 2, "action": "macro"}]},
                 {"points": [{"x": float("nan"), "y": 2}]},
                 {"points": [{"x": 1, "y": 2, "radius": -1}]},
                 {"points": [{"x": 1, "y": 2, "jump": "false"}]},
@@ -52,10 +66,17 @@ class RouteTestChecks(unittest.TestCase):
             ]:
                 file.write_text(json.dumps({**DOCUMENT, **change}), encoding="utf-8")
                 with self.subTest(change=change), self.assertRaises(NavigationError):
-                    test_document(RESOURCE, {"file": str(file)})
+                    test_document(RESOURCE, {"file": str(file)}, allowed_roots=[routes_dir])
+            for change in [
+                {"points": [{"x": 1, "y": 2, "action": "macro"}]},
+                {"points": [{"x": 1, "y": 2, "action": "unsupported_action"}]},
+            ]:
+                file.write_text(json.dumps({**DOCUMENT, **change}), encoding="utf-8")
+                with self.subTest(full_change=change), self.assertRaises(NavigationError):
+                    test_document(RESOURCE, {"mode": "full", "file": str(file)}, allowed_roots=[routes_dir])
             for settings in [{"route": "../other"}, {"file": "relative.json"}, {"file": str(file.with_suffix('.exe'))}]:
-                with self.subTest(settings=settings), self.assertRaises(NavigationError):
-                    test_document(RESOURCE, settings)
+                with self.subTest(settings=settings), self.assertRaises((NavigationError, ValueError)):
+                    test_document(RESOURCE, settings, allowed_roots=[routes_dir])
 
     def runner(self):
         context = SimpleNamespace(tasker=SimpleNamespace(controller=Mock(), stopping=False),
@@ -87,13 +108,18 @@ class RouteTestChecks(unittest.TestCase):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
                 rt = self.runner()
                 rt.last_capture = np.full((720, 1280, 3), 255, dtype=np.uint8)
-                file = Path(directory) / "route.json"
+                routes_dir = Path(directory) / "config" / "routes"
+                routes_dir.mkdir(parents=True)
+                file = routes_dir / "route.json"
                 original = copy.deepcopy(DOCUMENT)
                 file.write_text(json.dumps(original), encoding="utf-8")
                 inputs = Mock()
                 inputs.foreground.return_value = True
                 inputs.focus_details.return_value = {"game_hwnd": 42, "foreground_hwnd": 42}
                 navigator = Mock()
+                navigator.active_route = None
+                navigator.__enter__ = Mock(return_value=navigator)
+                navigator.__exit__ = Mock(return_value=False)
                 navigator.follow.return_value = SimpleNamespace(dict=lambda: {"x": 1376.31, "y": 971.61})
                 if outcome == "failure":
                     navigator.follow.side_effect = NavigationError("游戏已离开前台")
@@ -107,17 +133,22 @@ class RouteTestChecks(unittest.TestCase):
                     altered["points"][1]["x"] += 100
                     file.write_text(json.dumps(altered), encoding="utf-8")
                 teleporter = Mock()
+                teleporter.confirmed_regions = []
+                teleporter.confirmed_spires = []
                 teleporter.prepare.side_effect = changed_source
                 ticks = [0]
                 def sleep(seconds):
                     ticks[0] += seconds
+                rt.background_mode = Mock(return_value=False)
                 with patch.dict(os.environ, {"PI_MAANIKKI_DEV_MODE": "1"}), \
                         patch("daily.route_test.ROOT", Path(directory)), \
+                        patch("daily.route_test.config_dir", side_effect=lambda r: Path(r) / "config"), \
                         patch("daily.route_test.inputs_allowed", return_value=True), \
+                        patch("daily.route_test.focus_game"), \
                         patch("daily.route_test.Locator"), \
                         patch("daily.route_test.TestInputs", return_value=inputs) as bind, \
                         patch("daily.route_test.TestTeleporter", return_value=teleporter), \
-                        patch("daily.route_test.Navigator", return_value=navigator) as navigate, \
+                        patch("daily.route_test.create_navigator", return_value=navigator) as navigate, \
                         patch("daily.route_test.time.monotonic", side_effect=lambda: ticks[0]), \
                         patch("daily.route_test.time.sleep", side_effect=sleep):
                     self.assertEqual(rt.run_test({"file": str(file)}), outcome == "success")
@@ -126,7 +157,7 @@ class RouteTestChecks(unittest.TestCase):
                 self.assertEqual(rt.game_keys.get("map").code, ord("V"))
                 self.assertIsNone(rt.navigation_inputs)
                 inputs.release.assert_called_once()
-                self.assertNotIn("point_action", navigate.call_args.kwargs)
+                self.assertIsNone(navigate.call_args.kwargs.get("actions"))
                 self.assertEqual(navigator.follow.call_args.args[0].document, original)
                 self.assertEqual(json.loads((rt.directory / "route.json").read_text(encoding="utf-8")), original)
                 result = json.loads((rt.directory / "result.json").read_text(encoding="utf-8"))

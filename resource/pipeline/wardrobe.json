@@ -8,11 +8,17 @@
       "source": "MaaNikki_MainDetected"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Compendium_Entrance": {
     "recognition": "OCR",
-    "roi": [70, 130, 660, 460],
+    "roi": [
+      70,
+      130,
+      660,
+      460
+    ],
     "expected": "^博物图鉴$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -20,28 +26,53 @@
       "ready": "MaaNikki_CompendiumReady",
       "source": "MaaNikki_MenuReady"
     },
-    "post_delay": 400
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_CompendiumReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_CompendiumTitle", "MaaNikki_CompendiumSearchLabel"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_CompendiumTitle",
+      "MaaNikki_CompendiumSearchLabel"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CompendiumTitle": {
     "recognition": "OCR",
-    "roi": [66, 15, 140, 38],
+    "roi": [
+      66,
+      15,
+      140,
+      38
+    ],
     "expected": "^博物图鉴$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CompendiumSearchLabel": {
     "recognition": "OCR",
-    "roi": [340, 480, 180, 120],
+    "roi": [
+      340,
+      480,
+      180,
+      120
+    ],
     "expected": "^检索$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Compendium_ClothesEntrance": {
     "recognition": "OCR",
-    "roi": [600, 400, 280, 120],
+    "roi": [
+      600,
+      400,
+      280,
+      120
+    ],
     "expected": "服装图鉴",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -49,17 +80,30 @@
       "ready": "MaaNikki_Compendium_ClothesReady",
       "source": "MaaNikki_CompendiumReady"
     },
-    "post_delay": 400
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_Compendium_ClothesReady": {
     "recognition": "OCR",
-    "roi": [66, 15, 140, 38],
+    "roi": [
+      66,
+      15,
+      140,
+      38
+    ],
     "expected": "^服装图鉴$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Compendium_SearchEntrance": {
     "recognition": "OCR",
-    "roi": [340, 480, 180, 120],
+    "roi": [
+      340,
+      480,
+      180,
+      120
+    ],
     "expected": "^检索$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -67,45 +111,89 @@
       "ready": "MaaNikki_CompendiumSearchReady",
       "source": "MaaNikki_CompendiumReady"
     },
-    "post_delay": 400
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_CompendiumSearchReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_CompendiumSearchTitle", "MaaNikki_CompendiumSearchClothesTab"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_CompendiumSearchTitle",
+      "MaaNikki_CompendiumSearchClothesTab"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CompendiumSearchTitle": {
     "recognition": "OCR",
-    "roi": [66, 15, 110, 38],
+    "roi": [
+      66,
+      15,
+      110,
+      38
+    ],
     "expected": "^检索$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CompendiumSearchClothesTab": {
     "recognition": "OCR",
-    "roi": [25, 115, 110, 65],
+    "roi": [
+      25,
+      115,
+      110,
+      65
+    ],
     "expected": "^服装图鉴$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CompendiumFilterReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_CompendiumFilterTitle", "MaaNikki_CompendiumFilterAcquire"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_CompendiumFilterTitle",
+      "MaaNikki_CompendiumFilterAcquire"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CompendiumFilterTitle": {
     "recognition": "OCR",
-    "roi": [540, 125, 200, 65],
+    "roi": [
+      540,
+      125,
+      200,
+      65
+    ],
     "expected": "^筛选$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CompendiumFilterAcquire": {
     "recognition": "OCR",
-    "roi": [300, 200, 680, 280],
+    "roi": [
+      300,
+      200,
+      680,
+      280
+    ],
     "expected": "已获得",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Rejuvenate_Entrance": {
     "recognition": "OCR",
-    "roi": [70, 130, 660, 460],
+    "roi": [
+      70,
+      130,
+      660,
+      460
+    ],
     "expected": "^服装焕新$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -113,13 +201,21 @@
       "ready": "MaaNikki_RejuvenateReady",
       "source": "MaaNikki_MenuReady"
     },
-    "post_delay": 400
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_RejuvenateReady": {
     "recognition": "OCR",
-    "roi": [65, 15, 200, 48],
+    "roi": [
+      65,
+      15,
+      200,
+      48
+    ],
     "expected": "^服装[焕煥]新$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RenewalRead": {
     "recognition": "DirectHit",
@@ -131,7 +227,8 @@
       "mode": "full"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_RenewalIncrementalRead": {
     "recognition": "DirectHit",
@@ -143,13 +240,21 @@
       "mode": "incremental"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_BackpackReady": {
     "recognition": "OCR",
-    "roi": [65, 15, 240, 48],
+    "roi": [
+      65,
+      15,
+      240,
+      48
+    ],
     "expected": "背包",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_BackpackRead": {
     "recognition": "DirectHit",
@@ -160,13 +265,21 @@
       "source": "MaaNikki_MainDetected"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_InfiniteHeartReady": {
     "recognition": "OCR",
-    "roi": [60, 14, 170, 44],
+    "roi": [
+      60,
+      14,
+      170,
+      44
+    ],
     "expected": "^无限之心$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_InfiniteHeartRead": {
     "recognition": "DirectHit",
@@ -177,11 +290,17 @@
       "source": "MaaNikki_MainDetected"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Sketch_Entrance": {
     "recognition": "OCR",
-    "roi": [70, 130, 660, 460],
+    "roi": [
+      70,
+      130,
+      660,
+      460
+    ],
     "expected": "^设计图$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -189,13 +308,21 @@
       "ready": "MaaNikki_SketchReady",
       "source": "MaaNikki_MenuReady"
     },
-    "post_delay": 400
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_SketchReady": {
     "recognition": "OCR",
-    "roi": [65, 15, 220, 48],
+    "roi": [
+      65,
+      15,
+      220,
+      48
+    ],
     "expected": "^[设設][计計][图圖]$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_SketchRead": {
     "recognition": "DirectHit",
@@ -206,6 +333,7 @@
       "source": "MaaNikki_MainDetected"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   }
 }

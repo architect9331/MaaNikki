@@ -1,199 +1,426 @@
 {
   "MaaNikki_Asset_AccountUid": {
     "recognition": "OCR",
-    "roi": [30, 700, 66, 20],
+    "roi": [
+      30,
+      700,
+      66,
+      20
+    ],
     "expected": "^[0-9\\s]+$",
     "only_rec": true,
     "order_by": "Horizontal",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_MenuReady": {
     "recognition": "OCR",
-    "roi": [66, 15, 153, 37],
+    "roi": [
+      66,
+      15,
+      153,
+      37
+    ],
     "expected": "^美鸭梨$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RewardOverlayReady": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_RewardLayer"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_RewardLayer"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RewardOverlayContinue": {
     "recognition": "OCR",
-    "roi": [1050, 655, 230, 65],
+    "roi": [
+      1050,
+      655,
+      230,
+      65
+    ],
     "expected": "空白区域继续|点击.*继续|轻触.*继续",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Dig_PageReady": {
     "recognition": "TemplateMatch",
-    "roi": [0, 0, 1280, 720],
+    "roi": [
+      660,
+      325,
+      290,
+      150
+    ],
     "template": "game/dig/feature.png",
     "threshold": 0.68,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_PageReady": {
     "recognition": "OCR",
-    "roi": [450, 0, 350, 80],
+    "roi": [
+      450,
+      0,
+      350,
+      80
+    ],
     "expected": "旅行任务|旅行秘宝|构想契约|乐园纪事|构想百货",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_Opened": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_Monthly_PageReady", "MaaNikki_Monthly_IntroSkip", "MaaNikki_Monthly_Start"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_Monthly_PageReady",
+      "MaaNikki_Monthly_IntroSkip",
+      "MaaNikki_Monthly_Start"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_TravelReady": {
     "recognition": "OCR",
-    "roi": [450, 0, 350, 80],
+    "roi": [
+      450,
+      0,
+      350,
+      80
+    ],
     "expected": "旅行任务|旅行秘宝",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_TravelOpened": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_Monthly_TravelReady", "MaaNikki_Monthly_IntroSkip", "MaaNikki_Monthly_Start"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_Monthly_TravelReady",
+      "MaaNikki_Monthly_IntroSkip",
+      "MaaNikki_Monthly_Start"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_ParadiseReady": {
     "recognition": "OCR",
-    "roi": [65, 15, 170, 55],
+    "roi": [
+      65,
+      15,
+      170,
+      55
+    ],
     "expected": "乐园构想",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_ParadiseContinue": {
     "recognition": "OCR",
-    "roi": [1050, 655, 230, 65],
+    "roi": [
+      1050,
+      655,
+      230,
+      65
+    ],
     "expected": "空白区域继续|点击.*继续|轻触.*继续",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monthly_ParadiseReward": {
     "recognition": "OCR",
-    "roi": [480, 140, 320, 110],
+    "roi": [
+      480,
+      140,
+      320,
+      110
+    ],
     "expected": "恭喜获得",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_ModeReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Crown_MatchOpen", "MaaNikki_Crown_ContestLabel"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Crown_MatchOpen",
+      "MaaNikki_Crown_ContestLabel"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_ContestLabel": {
     "recognition": "OCR",
-    "roi": [840, 210, 360, 100],
+    "roi": [
+      840,
+      210,
+      360,
+      100
+    ],
     "expected": "奇迹之冠争锋赛",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_Crown_PopupTitleOCR": {
+    "recognition": "OCR",
+    "roi": [
+      480,
+      145,
+      320,
+      115
+    ],
+    "expected": "^(?:巅峰赛速报|恭喜获得)$",
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_Crown_HeaderTitleOCR": {
+    "recognition": "OCR",
+    "roi": [
+      55,
+      85,
+      550,
+      65
+    ],
+    "expected": "奇迹之冠(?:搭配赛|巅峰赛)",
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_EntryReady": {
-    "recognition": "Or",
-    "any_of": ["MaaNikki_Crown_ModeReady", "MaaNikki_Crown_MatchReady"],
-    "action": "DoNothing"
+    "recognition": "Custom",
+    "custom_recognition": "nikki.crown_ready",
+    "custom_recognition_param": {
+      "mode": "entry_ready"
+    },
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_MatchReady": {
-    "recognition": "Or",
-    "any_of": ["MaaNikki_Crown_SummitArrivalReady", "MaaNikki_Crown_PageReady"],
-    "action": "DoNothing"
+    "recognition": "Custom",
+    "custom_recognition": "nikki.crown_ready",
+    "custom_recognition_param": {
+      "mode": "match_ready"
+    },
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_ReportTitle": {
     "recognition": "OCR",
-    "roi": [480, 145, 320, 90],
+    "roi": [
+      480,
+      145,
+      320,
+      90
+    ],
     "expected": "^巅峰赛速报$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_ReportReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Crown_ReportTitle", "MaaNikki_Crown_ReportClaim"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Crown_ReportTitle",
+      "MaaNikki_Crown_ReportClaim"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_EntryRewardTitle": {
     "recognition": "OCR",
-    "roi": [480, 150, 320, 110],
+    "roi": [
+      480,
+      150,
+      320,
+      110
+    ],
     "expected": "^恭喜获得$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_EntryRewardReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Crown_EntryRewardTitle", "MaaNikki_Crown_EntryRewardContinue"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Crown_EntryRewardTitle",
+      "MaaNikki_Crown_EntryRewardContinue"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_SummitArrivalReady": {
-    "recognition": "Or",
-    "any_of": [
-      "MaaNikki_Crown_ReportReady", "MaaNikki_Crown_EntryRewardReady",
-      "MaaNikki_Crown_SummitReady"
-    ],
-    "action": "DoNothing"
+    "recognition": "Custom",
+    "custom_recognition": "nikki.crown_ready",
+    "custom_recognition_param": {
+      "mode": "summit_arrival"
+    },
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Wardrobe_TextReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Wardrobe_Tabs", "MaaNikki_Wardrobe_Save"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Wardrobe_Tabs",
+      "MaaNikki_Wardrobe_Save"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Wardrobe_Tabs": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Wardrobe_DressTab", "MaaNikki_Wardrobe_AbilityTab"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Wardrobe_DressTab",
+      "MaaNikki_Wardrobe_AbilityTab"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Wardrobe_DressTab": {
     "recognition": "OCR",
-    "roi": [387, 0, 193, 75],
+    "roi": [
+      387,
+      0,
+      193,
+      75
+    ],
     "expected": "^换装$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Wardrobe_AbilityTab": {
     "recognition": "OCR",
-    "roi": [517, 0, 203, 75],
+    "roi": [
+      517,
+      0,
+      203,
+      75
+    ],
     "expected": "^能力配置$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Wardrobe_Save": {
     "recognition": "OCR",
-    "roi": [25, 615, 270, 85],
+    "roi": [
+      25,
+      615,
+      270,
+      85
+    ],
     "expected": "^保存搭配$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_PageReady": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_Crown_MatchTitle", "MaaNikki_Crown_LegacyPageReady"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_Crown_MatchTitle",
+      "MaaNikki_Crown_LegacyPageReady"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_MatchTitle": {
     "recognition": "OCR",
-    "roi": [55, 85, 550, 65],
+    "roi": [
+      55,
+      85,
+      550,
+      65
+    ],
     "expected": "奇迹之冠搭配赛",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_LegacyPageReady": {
     "recognition": "TemplateMatch",
-    "roi": [92, 203, 169, 134],
+    "roi": [
+      92,
+      203,
+      169,
+      134
+    ],
     "template": "game/ui/areamiracrownentrance.png",
     "threshold": 0.8,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_SummitReady": {
     "recognition": "Custom",
     "custom_recognition": "nikki.crown_ready",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_SummitFeature": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_Crown_SummitTitle", "MaaNikki_Crown_SummitLegacyFeature"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_Crown_SummitTitle",
+      "MaaNikki_Crown_SummitLegacyFeature"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_SummitTitle": {
     "recognition": "OCR",
-    "roi": [55, 85, 500, 65],
+    "roi": [
+      55,
+      85,
+      500,
+      65
+    ],
     "expected": "奇迹之冠巅峰赛",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_SummitLegacyFeature": {
     "recognition": "Custom",
     "custom_recognition": "nikki.ui_template",
     "custom_recognition_param": {
-      "roi": [736, 9, 50, 50],
+      "roi": [
+        736,
+        9,
+        50,
+        50
+      ],
       "template": "game/ui/buttonmiracrownrank.png",
       "method": 3,
-      "gray_limit": [50, 255],
+      "gray_limit": [
+        50,
+        255
+      ],
       "threshold": 0.98
     },
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

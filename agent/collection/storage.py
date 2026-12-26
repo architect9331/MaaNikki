@@ -7,10 +7,12 @@ The scan's created timestamp remains unchanged; record.updated_at tracks writes.
 from __future__ import annotations
 
 from copy import deepcopy
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+from threading import Lock
 
 from .report import validate_snapshot
 from account_state import AccountState
@@ -19,6 +21,26 @@ from .blessing import SLOTS
 from .policy import capabilities, definition_for, protected_inventory, unregistered_inventory
 from .recovery import operation_scope
 from client_config import config_dir
+
+_STORE_READ_LOCK = Lock()
+_STORE_READ_CACHE: OrderedDict[tuple[str, str, str], tuple[tuple[int, int, int], dict]] = OrderedDict()
+_STORE_READ_CACHE_MAX = 16
+
+
+def _file_sig(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _invalidate_store_cache(path: Path) -> None:
+    resolved = str(path.resolve())
+    with _STORE_READ_LOCK:
+        stale = [key for key in _STORE_READ_CACHE if key[0] == resolved]
+        for key in stale:
+            _STORE_READ_CACHE.pop(key, None)
 
 
 class InventoryStore:
@@ -29,14 +51,39 @@ class InventoryStore:
         self.catalog = catalog
         self.account = AccountState.for_runtime(root, runtime)
 
+    def _load_account(self):
+        """Read account JSON at most once per (UID, file stat) across repeated lookups."""
+        account = self.account
+        path = getattr(account, "path", None)
+        if not isinstance(path, Path) or "load" in getattr(account, "__dict__", {}):
+            return account.load()
+        sig = _file_sig(path)
+        if sig is None:
+            return account.load()
+        cache_key = (str(path.resolve()), getattr(account, "region", ""), getattr(account, "uid", ""))
+        with _STORE_READ_LOCK:
+            cached = _STORE_READ_CACHE.get(cache_key)
+            if cached is not None and cached[0] == sig:
+                _STORE_READ_CACHE.move_to_end(cache_key)
+                return cached[1]
+        data = account._load_readonly() if hasattr(account, "_load_readonly") else account.load()
+        after_sig = _file_sig(path)
+        if after_sig is not None:
+            with _STORE_READ_LOCK:
+                _STORE_READ_CACHE[cache_key] = (after_sig, data)
+                _STORE_READ_CACHE.move_to_end(cache_key)
+                while len(_STORE_READ_CACHE) > _STORE_READ_CACHE_MAX:
+                    _STORE_READ_CACHE.popitem(last=False)
+        return data
+
     def exists(self, path):
-        return self.account.load()["blessing"].get(path.stem) is not None
+        return self._load_account()["blessing"].get(path.stem) is not None
 
     def reference(self, path):
         return f"{self.account.path}#blessing/{path.stem}"
 
     def read_snapshot(self, path):
-        data = self.account.load()["blessing"].get(path.stem)
+        data = self._load_account()["blessing"].get(path.stem)
         if data is None:
             raise ValueError("尚未保存祝福闪光库存 JSON")
         return validate_snapshot(deepcopy(data), self.catalog)
@@ -441,7 +488,7 @@ class InventoryStore:
         return sorted(grouped.values(), key=lambda item: (
             item["name"], item["slot"], item["color"] or "", item["level"], item["xp"], item["xp_known"]))
 
-    def save(self, snapshot, *, source="task", evidence_dir=None):
+    def save(self, snapshot, *, source="task", evidence_dir=None, durable: bool = True):
         """Replace known inventory atomically; unknown colours remain explicit.
 
         Callers must keep count/level/colour and scan.reported_capacity in sync
@@ -453,10 +500,12 @@ class InventoryStore:
         data = self.prepare(snapshot, source=source, evidence_dir=evidence_dir)
         if not data["scan"]["identity_complete"]:
             raise ValueError("部件及等级不完整的记录不能覆盖本地库存")
-        self.account.save_blessing("inventory", data)
+        self.account.save_blessing("inventory", data, durable=durable)
+        if isinstance(getattr(self.account, "path", None), Path):
+            _invalidate_store_cache(self.account.path)
         return data
 
-    def save_scan(self, snapshot, evidence_dir, *, source="scan"):
+    def save_scan(self, snapshot, evidence_dir, *, source="scan", durable: bool = True):
         """Always retain the latest attempt, publishing only complete identities."""
         incomplete_order = not snapshot.get("organization", {}).get("complete")
         if (source == "scan" and "organization" not in snapshot
@@ -479,10 +528,12 @@ class InventoryStore:
                     for name, slot, color in sorted(protected)]}
         data = self.prepare(snapshot, source=source, evidence_dir=evidence_dir)
         published = data["scan"]["identity_complete"]
-        self.account.save_blessing("last_scan", data, publish=published)
+        self.account.save_blessing("last_scan", data, publish=published, durable=durable)
+        if isinstance(getattr(self.account, "path", None), Path):
+            _invalidate_store_cache(self.account.path)
         return data, published
 
-    def mark_organization_change(self, slot):
+    def mark_organization_change(self, slot, *, durable: bool = True):
         """Keep an established baseline, with a slot audit required after toggles."""
         try:
             order, protected, _ = self.load_organization()
@@ -502,9 +553,11 @@ class InventoryStore:
             {"name": name, "slot": part, "color": color}
             for name, part, color in sorted(protected)]}
         data = self.prepare(partial, source="organization")
-        self.account.save_blessing("last_scan", data)
+        self.account.save_blessing("last_scan", data, durable=durable)
+        if isinstance(getattr(self.account, "path", None), Path):
+            _invalidate_store_cache(self.account.path)
 
-    def invalidate(self, reason, *, source):
+    def invalidate(self, reason, *, source, durable: bool = True):
         """Mark stock stale before a reward submission without scanning the UI.
 
         Keep the last full inventory on disk and retain previously confirmed
@@ -536,5 +589,7 @@ class InventoryStore:
                     {"name": name, "slot": slot, "color": color}
                     for name, slot, color in sorted(protected)]}
         data = self.prepare(partial, source=source)
-        self.account.save_blessing("last_scan", data)
+        self.account.save_blessing("last_scan", data, durable=durable)
+        if isinstance(getattr(self.account, "path", None), Path):
+            _invalidate_store_cache(self.account.path)
         return data

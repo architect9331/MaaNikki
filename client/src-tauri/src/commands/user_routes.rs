@@ -83,41 +83,57 @@ fn summaries(directory: PathBuf, builtin: bool) -> Vec<Value> {
 }
 
 #[tauri::command]
-pub fn list_routes() -> Result<Value, String> {
-    let exe_dir = get_exe_directory()?;
-    let mut builtin = summaries(exe_dir.join("resource/routes/aoe"), true);
-    builtin.extend(summaries(exe_dir.join("resource/routes/gingerbread"), true));
-    builtin.extend(summaries(exe_dir.join("resource/routes/daily"), true));
-    Ok(json!({ "user": summaries(routes_dir()?, false), "builtin": builtin }))
+pub async fn list_routes() -> Result<Value, String> {
+    tokio::task::spawn_blocking(|| -> Result<Value, String> {
+        let exe_dir = get_exe_directory()?;
+        let mut builtin = summaries(exe_dir.join("resource/routes/aoe"), true);
+        builtin.extend(summaries(exe_dir.join("resource/routes/gingerbread"), true));
+        builtin.extend(summaries(exe_dir.join("resource/routes/daily"), true));
+        Ok(json!({ "user": summaries(routes_dir()?, false), "builtin": builtin }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn save_user_route(id: String, route: Value) -> Result<String, String> {
-    let path = route_path(&id)?;
-    let raw = serde_json::to_vec_pretty(&route).map_err(|_| "路线编码失败。")?;
-    if raw.len() > MAX_ROUTE_BYTES {
-        return Err("路线超过 1 MB，请减少点位。".into());
-    }
-    write_atomic(&path, &raw).map_err(|_| "无法保存路线。")?;
-    Ok(path.to_string_lossy().into_owned())
+pub async fn save_user_route(id: String, route: Value) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let path = route_path(&id)?;
+        let raw = serde_json::to_vec_pretty(&route).map_err(|_| "路线编码失败。")?;
+        if raw.len() > MAX_ROUTE_BYTES {
+            return Err("路线超过 1 MB，请减少点位。".into());
+        }
+        write_atomic(&path, &raw).map_err(|_| "无法保存路线。")?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Reads from the same directory `save_user_route` writes to, which on macOS is
 /// the app data directory rather than the executable's directory.
 #[tauri::command]
-pub fn read_user_route(id: String) -> Result<String, String> {
-    let path = route_path(&id)?;
-    std::fs::read_to_string(&path)
-        .map_err(|e| format!("读取文件失败 [{}]: {}", path.display(), e))
+pub async fn read_user_route(id: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let path = route_path(&id)?;
+        std::fs::read_to_string(&path)
+            .map_err(|e| format!("读取文件失败 [{}]: {}", path.display(), e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn delete_user_route(id: String) -> Result<(), String> {
-    let path = route_path(&id)?;
-    if path.is_file() {
-        std::fs::remove_file(path).map_err(|_| "无法删除路线文件。")?;
-    }
-    Ok(())
+pub async fn delete_user_route(id: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let path = route_path(&id)?;
+        if path.is_file() {
+            std::fs::remove_file(path).map_err(|_| "无法删除路线文件。")?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

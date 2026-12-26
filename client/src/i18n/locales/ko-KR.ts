@@ -404,6 +404,10 @@ export default {
     importProjectMismatch: '가져오기 실패: 프로젝트 불일치',
     importVersionUnsupported:
       '가져오기 실패: 이 설정은 더 새로운 버전의 {{projectName}}에서 내보낸 것입니다. {{projectName}}를 업데이트한 후 다시 시도해 주세요',
+    importPayloadTooLarge:
+      '가져오기 실패: 설정 데이터가 너무 크거나 비정상적으로 압축되어 있습니다',
+    importDangerousStrippedWarning:
+      '보안을 위해 공유 코드에 포함된 {{count}}개의 고위험 시스템 작업(사전 실행, 사용자 지정 실행, 전원/프로세스 제어 또는 Webhook)이 자동으로 제외되었습니다',
     exportSuccess: '설정이 클립보드에 복사되었습니다',
     exportFailed: '내보내기 실패: 클립보드에 쓸 수 없습니다',
     exportFileSuccess: '설정을 txt 파일로 내보냈습니다',

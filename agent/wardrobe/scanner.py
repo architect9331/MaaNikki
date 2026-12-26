@@ -11,11 +11,22 @@ import cv2
 import numpy as np
 
 from account_state import AccountState
-from collection.scanner import InventoryScanner, RescanSlot
 from daily.settings import ROOT
 from file_io import write_json
-from tall_window import clamp_capture_park_point, safe_capture_y_range, tall_window
+from tall_window import safe_capture_y_range, tall_window
 from task_control import TaskStopped, task_time as time
+from ui_grid.band_ocr import banded_ocr, dedupe_ocr_items
+from ui_grid.card_grid import (
+    CardGridSession,
+    RescanSlot,
+    features as grid_features,
+    measure_card_grid_scroll,
+    region as grid_region,
+    same_pixels as grid_same_pixels,
+    same_structure as grid_same_structure,
+)
+from ui_grid.pearpal_nav import PEAR_PAL_NEXT_PAGE, PEAR_PAL_PREV_PAGE, open_pear_pal_entry
+from ui_grid.scroller import ScrollProfile, capture_park_point, scroll_and_park, scroll_to_top
 from .model import WardrobeCatalog
 from .progress import MODEL_ONLY_PARTS, ordered_prefix
 
@@ -36,8 +47,18 @@ TAB_X = 203
 # moves this rail ~1.7-2 px per unit, so 360 would sweep the whole rail; 40 moves
 # about one tab.
 TAB_NUDGE_DY = 40 if sys.platform == "darwin" else 360
-PEAR_PAL_PREV_PAGE = [55, 345]
-PEAR_PAL_NEXT_PAGE = [711, 345]
+
+WARDROBE_SCROLL_PROFILE = ScrollProfile(
+    target=(320, 190),
+    park_point=(640, 36),
+    clamp_park=True,
+    pre_pause=0.15,
+    post_pause=0.12,
+    park_pause=0.22,
+    top_dy_regular=12000,
+    top_dy_tall=12000,
+    top_max_steps=25,
+)
 
 MAJOR_SEQUENCE = [
     ("210", 1),
@@ -62,10 +83,29 @@ def clean(text):
     return re.sub(r"[^\w\u4e00-\u9fff]", "", str(text or "")).replace("・", "·")
 
 
-class WardrobeScanner(InventoryScanner):
+def _write_json_optional_durable(path, data, *, durable: bool = True):
+    if durable:
+        write_json(path, data)
+        return
+    try:
+        write_json(path, data, durable=False)
+    except TypeError:
+        write_json(path, data)
+
+
+def _shallow_part_copy(part_state: dict) -> dict:
+    copied = dict(part_state)
+    items = part_state.get("items")
+    if isinstance(items, list):
+        copied["items"] = list(items)
+    return copied
+
+
+class WardrobeScanner:
     def __init__(self, runtime, folder):
         from data_paths import data_path
         self.rt, self.folder = runtime, folder
+        self._grid_session = CardGridSession(runtime, folder)
         self.model = WardrobeCatalog(data_path("resource/model/wardrobe"), data_path("resource/data/wardrobe_scoring.json"))
         self.account = AccountState.for_runtime(ROOT, runtime)
         self.layout = {
@@ -107,6 +147,9 @@ class WardrobeScanner(InventoryScanner):
             "skipped_categories": [],
             "scan": {"pages": [], "scrolls": []},
         }
+        self._dirty = False
+        self._unsaved_account_parts = 0
+        self._last_saved_complete = False
         wardrobe = self.account.load().get("wardrobe", {})
         previous = wardrobe.get("last_scan") or wardrobe.get("inventory")
         self._previous = {}
@@ -115,9 +158,48 @@ class WardrobeScanner(InventoryScanner):
                 and previous.get("label_fingerprint") == self.model.fingerprint
                 and previous.get("identity_policy") == "compendium_ocr"
                 and isinstance(previous.get("parts"), dict)):
-            self._previous = deepcopy(previous["parts"])
-            self.snapshot["parts"] = deepcopy(self._previous)
+            # account.load() returns a fresh JSON tree; shallow-copying per part avoids
+            # two full multi-MB deepcopies at startup.
+            self._previous = {k: _shallow_part_copy(v) if isinstance(v, dict) else v for k, v in previous["parts"].items()}
+            self.snapshot["parts"] = {k: _shallow_part_copy(v) if isinstance(v, dict) else v for k, v in self._previous.items()}
             self.snapshot["resumed_from"] = previous.get("updated_at")
+
+    def image(self, filename, frame):
+        return self._grid_session.save_image(filename, frame)
+
+    def ocr(self, roi, frame, expected=".+"):
+        return banded_ocr(self.rt, roi, frame, expected=expected, threshold=0.65)
+
+    def crop(self, frame):
+        x, y, w, h = self.grid
+        return frame[y:y + h, x:x + w]
+
+    def current_generation(self, *, focus_sensitive=False):
+        return self._grid_session.current_generation(focus_sensitive=focus_sensitive)
+
+    def check_generation(self, generation, *, focus_sensitive=False):
+        self._grid_session.check_generation(generation, focus_sensitive=focus_sensitive)
+
+    def record_scroll(self, before, after, amount, delta, phase):
+        self._grid_session.record_scroll(
+            self.snapshot, self._scroll_diagnostics, before, after, amount, delta, phase
+        )
+
+    @staticmethod
+    def region(frame, roi):
+        return grid_region(frame, roi)
+
+    @staticmethod
+    def features(frame):
+        return grid_features(frame)
+
+    @classmethod
+    def same_pixels(cls, first, second, roi):
+        return grid_same_pixels(first, second, roi)
+
+    @classmethod
+    def same_structure(cls, first, second, roi, threshold=.985):
+        return grid_same_structure(first, second, roi, threshold=threshold)
 
     def category_info(self, frame):
         header = self.rt.text(HEADER, image=frame)
@@ -192,28 +274,12 @@ class WardrobeScanner(InventoryScanner):
         return self.rt.click_template("MaaNikki_Compendium_SearchEntrance")
 
     def _open_compendium_from_pear_pal(self):
-        frame = self.rt.capture()
-        if not self.rt.hit("MaaNikki_MenuReady", image=frame):
-            return False
-        for arrow in (
-            PEAR_PAL_PREV_PAGE,
-            PEAR_PAL_PREV_PAGE,
-            PEAR_PAL_NEXT_PAGE,
-            PEAR_PAL_NEXT_PAGE,
-        ):
-            if self.rt.hit("MaaNikki_Compendium_Entrance", image=frame):
-                break
-            if not self.rt.action("Click", target=arrow) or not self.rt.pause(.45):
-                return False
-            frame = self.rt.capture()
-            if not self.rt.hit("MaaNikki_MenuReady", image=frame):
-                return self.rt.hit("MaaNikki_CompendiumReady", image=frame)
-        if not self.rt.hit("MaaNikki_Compendium_Entrance", image=frame):
-            return False
-        return self.rt.ui.enter_page(
-            lambda: self.rt.click_template("MaaNikki_Compendium_Entrance", verify=False),
+        return open_pear_pal_entry(
+            self.rt,
+            "MaaNikki_Compendium_Entrance",
             "MaaNikki_CompendiumReady",
-            source="MaaNikki_MenuReady",
+            ensure_menu=False,
+            use_find_menu_entry=False,
         )
 
     def clear_search_box(self, frame=None):
@@ -295,9 +361,7 @@ class WardrobeScanner(InventoryScanner):
         frame = self.clear_search_box(frame)
         frame = self.ensure_default_sort(frame)
         frame = self.apply_owned_filter()
-        hwnd, cap_size = self.rt._pointer_guard_context()
-        park_pt = clamp_capture_park_point(hwnd, [640, 36], capture_size=cap_size)
-        self.rt.action("TouchMove", target=park_pt)
+        self.rt.action("TouchMove", target=self._park_point())
         self.rt.pause(.15)
         return frame
 
@@ -465,8 +529,7 @@ class WardrobeScanner(InventoryScanner):
         return boxes
 
     def _park_point(self):
-        hwnd, cap_size = self.rt._pointer_guard_context()
-        return clamp_capture_park_point(hwnd, [640, 36], capture_size=cap_size)
+        return capture_park_point(self.rt, (640, 36))
 
     def scroll_list(self, amount, frame):
         boxes = self.cards(frame)
@@ -478,14 +541,7 @@ class WardrobeScanner(InventoryScanner):
         safe_min_y, safe_max_y = safe_capture_y_range(hwnd, cap_size[1], capture_width=cap_size[0], margin_px=8)
         target_y = max(safe_min_y + 8, min(safe_max_y - 8, round(y + h / 2)))
         target = [round(x + w / 2), target_y]
-        return (
-            self.rt.action("TouchMove", target=target)
-            and self.rt.pause(.15)
-            and self.rt.action("Scroll", target=target, dx=0, dy=amount)
-            and self.rt.pause(.12)
-            and self.rt.action("TouchMove", target=self._park_point())
-            and self.rt.pause(.22)
-        )
+        return bool(scroll_and_park(self.rt, amount, WARDROBE_SCROLL_PROFILE, target=target, capture=False))
 
     def unchanged(self, before, after):
         if self.same_structure(before, after, self.grid, threshold=.997):
@@ -561,7 +617,15 @@ class WardrobeScanner(InventoryScanner):
         return None
 
     def scroll_position(self, before, after):
-        delta = super().scroll_position(before, after)
+        delta, diagnostic = measure_card_grid_scroll(
+            before,
+            after,
+            layout=self.layout,
+            cards_fn=self.cards,
+            color_threshold=self.matcher.color_threshold,
+            color_margin=self.matcher.color_margin,
+        )
+        self._scroll_diagnostics = diagnostic
         if delta is not None:
             return delta
         boxes = self.cards(before)
@@ -572,19 +636,33 @@ class WardrobeScanner(InventoryScanner):
     def top(self):
         before = self.rt.capture()
         generation = self.current_generation()
-        if self.at_top(before):
-            return before
-        for _ in range(25):
-            if not self.scroll_list(12000, before):
+
+        def _scroll_up(dy, cur):
+            if not self.scroll_list(dy, cur):
                 raise TaskStopped()
-            after = self.rt.capture()
+            return self.rt.capture()
+
+        def _verify(after):
             self.check_generation(generation)
             if not self.ready(after):
                 raise RuntimeError("博物图鉴检索页面发生变化")
-            if self.at_top(after) or self.unchanged(before, after):
-                return after
-            before = after
-        raise RuntimeError("未能确认博物图鉴列表顶部")
+
+        result = scroll_to_top(
+            self.rt,
+            WARDROBE_SCROLL_PROFILE,
+            same_fn=self.unchanged,
+            initial_frame=before,
+            dy_override=12000,
+            check_at_top=self.at_top,
+            scroll_fn=_scroll_up,
+            on_after_capture=_verify,
+            return_none_on_exhaust=True,
+        )
+        if result is None:
+            if self.rt.stopped:
+                raise TaskStopped()
+            raise RuntimeError("未能确认博物图鉴列表顶部")
+        return result
 
     def advance(self, before, generation):
         if self._tall_mode:
@@ -627,7 +705,7 @@ class WardrobeScanner(InventoryScanner):
                 raise RuntimeError("博物图鉴翻页位置未确认，已保存本次记录")
         raise RuntimeError("博物图鉴翻页位移未确认")
 
-    def save(self, reason=None):
+    def save(self, reason=None, *, sync_account: bool = True, durable: bool = True):
         self.snapshot["updated_at"] = datetime.now(timezone.utc).isoformat()
         self.snapshot["reason"] = reason
         self.snapshot["scanned_count"] = sum(
@@ -642,6 +720,9 @@ class WardrobeScanner(InventoryScanner):
         self.snapshot["completed_parts"] = sum(
             bool(p.get("complete")) for p in self.snapshot["parts"].values()
         )
+        _write_json_optional_durable(self.folder / "scan.json", self.snapshot, durable=durable)
+        if not sync_account:
+            return
         record = {k: v for k, v in self.snapshot.items() if k != "scan"}
 
         def change(data):
@@ -653,8 +734,21 @@ class WardrobeScanner(InventoryScanner):
                 if cn is not None:
                     wardrobe["pearpal_cloth_num"] = cn
 
-        write_json(self.folder / "scan.json", self.snapshot)
         self.account.update(change)
+        self._dirty = False
+        self._unsaved_account_parts = 0
+        self._last_saved_complete = bool(record["complete"])
+
+    def _checkpoint_part_save(self, *, changed: bool) -> None:
+        """Persist intermediate progress without redundant fsyncs on unchanged/empty parts."""
+        if not changed:
+            return
+        self._dirty = True
+        self._unsaved_account_parts += 1
+        # Lightweight non-fsynced scan.json checkpoint on every changed part;
+        # batch full account.json fsyncs every 5 changed parts (final save flushes all).
+        sync_now = self._unsaved_account_parts >= 5
+        self.save(sync_account=sync_now, durable=sync_now)
 
     def extract_card_titles(self, frame, boxes, check_unowned=False):
         if not boxes:
@@ -671,14 +765,7 @@ class WardrobeScanner(InventoryScanner):
                 b_min = max(gy, min(b[1] for b in band_boxes) - 6)
                 b_max = min(gy + gh, max(b[1] for b in band_boxes) + 104)
                 items = self.ocr([gx, b_min, gw, max(108, b_max - b_min)], frame=frame)
-                for item in items:
-                    ibx, iby, ibw, ibh = list(item.box)
-                    icx, icy = ibx + ibw / 2, iby + ibh / 2
-                    if not any(
-                        abs(icx - (obx + obw / 2)) < 12 and abs(icy - (oby + obh / 2)) < 10
-                        for obx, oby, obw, obh in (list(old.box) for old in ocr_items)
-                    ):
-                        ocr_items.append(item)
+                ocr_items = dedupe_ocr_items(items, ocr_items, center_dx=12.0, center_dy=10.0)
                 band_start = max(b[1] for b in band_boxes) + 80
             else:
                 band_start += 500
@@ -773,16 +860,18 @@ class WardrobeScanner(InventoryScanner):
                 and old_state.get("complete")
                 and old_state.get("unconfirmed_count", 0) == 0
                 and len(old_scanned) == owned_count):
-            reused_state = deepcopy(old_state)
-            reused_state["items"] = deepcopy(old_scanned)
+            reused_state = _shallow_part_copy(old_state)
+            reused_state["items"] = list(old_scanned)
             reused_state["scanned_count"] = len(old_scanned)
             reused_state["reused_count"] = len(old_scanned)
+            prev_len = len(old_state.get("items") or ())
             self.snapshot["parts"][part] = reused_state
             if part == "278":
                 self.apply_inferred_handhelds()
             if part not in self.snapshot["verified_parts"]:
                 self.snapshot["verified_parts"].append(part)
-            self.save()
+            changed = len(self.snapshot["parts"][part].get("items") or ()) != prev_len
+            self._checkpoint_part_save(changed=changed)
             self.rt.log(
                 f"衣柜读取：{self.model.parts[part]['name']} {self.snapshot['parts'][part]['scanned_count']} 件（数量未变，直接沿用）。",
                 live=True,
@@ -790,6 +879,11 @@ class WardrobeScanner(InventoryScanner):
             return
 
         if owned_count == 0:
+            was_empty_complete = (
+                bool(old_state.get("complete"))
+                and int(old_state.get("scanned_count") or 0) == 0
+                and not old_state.get("items")
+            )
             state = {
                 "name": self.model.parts[part]["name"],
                 "items": [],
@@ -804,7 +898,8 @@ class WardrobeScanner(InventoryScanner):
                 self.apply_inferred_handhelds()
             if part not in self.snapshot["verified_parts"]:
                 self.snapshot["verified_parts"].append(part)
-            self.save()
+            changed = (not was_empty_complete) or bool(self.snapshot["parts"][part].get("items"))
+            self._checkpoint_part_save(changed=changed)
             self.rt.log(f"衣柜读取：{state['name']} 0 件。", live=True)
             return
 
@@ -847,10 +942,15 @@ class WardrobeScanner(InventoryScanner):
                 boxes = self.cards(frame)
                 if not boxes:
                     if not known and owned_count in (0, None):
+                        was_empty_complete = (
+                            bool(old_state.get("complete"))
+                            and int(old_state.get("scanned_count") or 0) == 0
+                            and not old_state.get("items")
+                        )
                         state["complete"] = True
                         if part not in self.snapshot["verified_parts"]:
                             self.snapshot["verified_parts"].append(part)
-                        self.save()
+                        self._checkpoint_part_save(changed=not was_empty_complete)
                         self.rt.log(f"衣柜读取：{state['name']} 0 件。", live=True)
                         return
                     raise RuntimeError(f"{state['name']}未发现完整卡片，请确认图鉴筛选正常")
@@ -954,19 +1054,15 @@ class WardrobeScanner(InventoryScanner):
             self.apply_inferred_handhelds()
         if part not in self.snapshot["verified_parts"]:
             self.snapshot["verified_parts"].append(part)
-        self.save()
+        self._checkpoint_part_save(changed=True)
         self.rt.log(f"衣柜读取：{state['name']} {state['scanned_count']} 件。", live=True)
 
     def scroll_tabs(self, dy, target=None):
         point = target or [TAB_X, 340]
-        if (not self.rt.action("TouchMove", target=point)
-                or not self.rt.pause(.15)
-                or not self.rt.action("Scroll", target=point, dx=0, dy=dy)
-                or not self.rt.pause(.12)
-                or not self.rt.action("TouchMove", target=self._park_point())
-                or not self.rt.pause(.22)):
+        frame = scroll_and_park(self.rt, dy, WARDROBE_SCROLL_PROFILE, target=point, capture=True)
+        if frame is None:
             raise TaskStopped()
-        return self.rt.capture()
+        return frame
 
     def click_tab_y(self, y):
         hwnd, cap_size = self.rt._pointer_guard_context()
@@ -1151,6 +1247,8 @@ class WardrobeScanner(InventoryScanner):
         self.prepare_search_view()
         visited = set()
 
+        reason = None
+        completed_run = False
         with tall_window(self.rt) as is_tall:
             if is_tall:
                 self._tall_mode = True
@@ -1162,11 +1260,15 @@ class WardrobeScanner(InventoryScanner):
                     self.select_major_tab(part, major_idx)
                     self.read_current_part_with_retry(part)
                     visited.add(part)
+                if self._unsaved_account_parts > 0:
+                    self.save(sync_account=True, durable=True)
 
                 self.expand_subtab_group(8, ACCESSORY_PARTS)
                 self.scroll_tabs(-12000, target=[TAB_X, 110])
                 self.traverse_subtabs(ACCESSORY_PARTS, ACCESSORY_PARTS, (248, 535), group_index=8)
                 visited.update(ACCESSORY_PARTS)
+                if self._unsaved_account_parts > 0:
+                    self.save(sync_account=True, durable=True)
 
                 self.expand_subtab_group(9, MAKEUP_ALL)
                 self.scroll_tabs(-12000, target=[TAB_X, 110])
@@ -1182,11 +1284,16 @@ class WardrobeScanner(InventoryScanner):
                 ]
                 self.snapshot["complete"] = not missing
                 reason = "待核对部位：" + "、".join(missing) if missing else None
-                self.save(reason)
+                completed_run = True
             finally:
                 self._tall_mode = False
                 self.layout["grid"] = [265, 130, 950, 505]
                 self.grid = self.layout["grid"]
+                if not completed_run and (self._dirty or self._unsaved_account_parts > 0):
+                    try:
+                        self.save("读取中断", sync_account=True, durable=True)
+                    except Exception:
+                        pass
 
-        self.save(reason)
+        self.save(reason, sync_account=True, durable=True)
         return self.snapshot["complete"]
