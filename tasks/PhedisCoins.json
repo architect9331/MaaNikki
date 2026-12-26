@@ -1,0 +1,206 @@
+{
+  "task": [
+    {
+      "name": "phedis_coins",
+      "label": "菲狄斯金币",
+      "entry": "MaaNikki_PhedisCoins",
+      "group": [
+        "daily"
+      ],
+      "default_check": false,
+      "description": "路线已内置固定，无需选择或录制。各阶段可独立运行：①金灯——演乐花庭按 F 交互一次后等 16 秒，沿录制的两个直径标记跑同心圆拾币；②钓鱼——传送到晨曦集市，沿水池六个角各试钓一竿（不识别鱼名重量）；③商店——到托佩按录制时序交互，只买第一格商品。④家园出售——测试模式，仅加入清单，不出售。默认仅运行前三段。金灯每天只能触发一次，可单独跑另一段测试。",
+      "option": [
+        "PhedisPhase",
+        "PhedisLampDelay",
+        "PhedisLampLaps"
+      ]
+    }
+  ],
+  "option": {
+    "PhedisPhase": {
+      "type": "select",
+      "label": "运行阶段",
+      "default_case": "All",
+      "description": "可单独运行各阶段。家园阶段仅测试选品，不点击出售。超过 7 种后根据预期收益验证是否加入。",
+      "cases": [
+        {
+          "name": "Lamp",
+          "label": "① 金灯：交互后等 16 秒并绕圈拾币",
+          "pipeline_override": {
+            "MaaNikki_Phedis_Phase": {
+              "custom_action_param": {
+                "value": "lamp"
+              }
+            }
+          }
+        },
+        {
+          "name": "Fishing",
+          "label": "② 钓鱼：晨曦集市水池六个角各试钓一次",
+          "pipeline_override": {
+            "MaaNikki_Phedis_Phase": {
+              "custom_action_param": {
+                "value": "fishing"
+              }
+            }
+          }
+        },
+        {
+          "name": "Spend",
+          "label": "③ 商店：托佩只买第一格商品",
+          "pipeline_override": {
+            "MaaNikki_Phedis_Phase": {
+              "custom_action_param": {
+                "value": "spend"
+              }
+            }
+          },
+          "option": [
+            "PhedisBuyMode"
+          ]
+        },
+        {
+          "name": "All",
+          "label": "前三段：金灯 → 钓鱼 → 商店（不出售）",
+          "pipeline_override": {
+            "MaaNikki_Phedis_Phase": {
+              "custom_action_param": {
+                "value": "all"
+              }
+            }
+          },
+          "option": [
+            "PhedisBuyMode"
+          ]
+        },
+        {
+          "name": "Sell",
+          "label": "④ 家园选品测试（不出售）",
+          "pipeline_override": {
+            "MaaNikki_Phedis_Phase": {
+              "custom_action_param": {
+                "value": "sell"
+              }
+            }
+          }
+        },
+        {
+          "name": "AllSell",
+          "label": "全部含选品：金灯 → 钓鱼 → 商店 → 家园选品（不出售）",
+          "pipeline_override": {
+            "MaaNikki_Phedis_Phase": {
+              "custom_action_param": {
+                "value": "all_sell"
+              }
+            }
+          },
+          "option": [
+            "PhedisBuyMode"
+          ]
+        }
+      ]
+    },
+    "PhedisLampDelay": {
+      "type": "input",
+      "label": "金灯交互后等待秒数",
+      "description": "按 F 与金灯交互后，金币掉落动画持续约 16 秒。脚本会在交互后原地等待这段时间再开始绕圈，设 0 表示不等待。",
+      "inputs": [
+        {
+          "name": "lamp_delay",
+          "label": "秒",
+          "default": "16",
+          "verify": "^\\d+$",
+          "pattern_msg": "请输入 0 至 30 之间的整数。",
+          "pipeline_type": "int",
+          "input_type": "text"
+        }
+      ],
+      "pipeline_override": {
+        "MaaNikki_Phedis_LampDelay": {
+          "custom_action_param": {
+            "value": "{lamp_delay}"
+          }
+        }
+      }
+    },
+    "PhedisLampLaps": {
+      "type": "input",
+      "label": "金灯绕圈数",
+      "description": "内置路线录了两组直径标记，脚本按其圆心和半径生成同心圆。默认跑满 2 圈；1 只跑第一圈，0 表示不绕圈。",
+      "inputs": [
+        {
+          "name": "lamp_laps",
+          "label": "圈数",
+          "default": "2",
+          "verify": "^(?:[0-2])$",
+          "pattern_msg": "请输入 0 至 2 之间的整数。",
+          "pipeline_type": "int",
+          "input_type": "text"
+        }
+      ],
+      "pipeline_override": {
+        "MaaNikki_Phedis_LampLaps": {
+          "custom_action_param": {
+            "value": "{lamp_laps}"
+          }
+        }
+      }
+    },
+    "PhedisBuyCount": {
+      "type": "input",
+      "label": "最多购买件数",
+      "description": "每次购买第一格商品，默认 5 件。设为 0 时只进店。余额不足或售罄时提前结束。",
+      "inputs": [
+        {
+          "name": "buy_count",
+          "label": "件数",
+          "default": "5",
+          "verify": "^(?:[0-9]|1[0-9]|20)$",
+          "pattern_msg": "请输入 0 至 20 之间的整数。",
+          "pipeline_type": "int",
+          "input_type": "text"
+        }
+      ],
+      "pipeline_override": {
+        "MaaNikki_Phedis_BuyCount": {
+          "custom_action_param": {
+            "value": "{buy_count}"
+          }
+        }
+      }
+    },
+    "PhedisBuyMode": {
+      "type": "select",
+      "label": "商店购买策略",
+      "default_case": "Count",
+      "description": "商品售出后会自动补位。仅看第一排第一格是否售罄，每次购买后核对扣款。",
+      "cases": [
+        {
+          "name": "Count",
+          "label": "买 N 件",
+          "pipeline_override": {
+            "MaaNikki_Phedis_BuyMode": {
+              "custom_action_param": {
+                "value": "count"
+              }
+            }
+          },
+          "option": [
+            "PhedisBuyCount"
+          ]
+        },
+        {
+          "name": "UntilEmpty",
+          "label": "买到金币不足或商品售罄",
+          "pipeline_override": {
+            "MaaNikki_Phedis_BuyMode": {
+              "custom_action_param": {
+                "value": "until_empty"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

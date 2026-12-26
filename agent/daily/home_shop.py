@@ -191,9 +191,7 @@ class WeeklyHomeShop:
             return False
         return bool(self.rt.main())
 
-    def open_shop(self) -> bool:
-        if self.ui.page_matches("MaaNikki_HomeShop_ShopReady"):
-            return self._ensure_strict_tab()
+    def open_management(self) -> bool:
         if not self.ui.page_matches("MaaNikki_HomeShop_ManageReady"):
             if not self.rt.main():
                 return False
@@ -204,6 +202,13 @@ class WeeklyHomeShop:
                     return False
                 if not self._try_open_manage_from_main():
                     return False
+        return True
+
+    def open_shop(self) -> bool:
+        if self.ui.page_matches("MaaNikki_HomeShop_ShopReady"):
+            return self._ensure_strict_tab()
+        if not self.open_management():
+            return False
         if self.ui.page_matches("MaaNikki_HomeShop_ShopReady"):
             return self._ensure_strict_tab()
         # Click 园宝小铺 on 家园经营 page.
