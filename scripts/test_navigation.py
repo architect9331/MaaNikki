@@ -1,4 +1,5 @@
 """Mini-map global matching regressions: python/python.exe -B scripts/test_navigation.py."""
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -44,8 +45,8 @@ class GlobalMatchTests(unittest.TestCase):
 
 class SteeringTests(unittest.TestCase):
     def navigator(self, heading, effects=None):
-        inputs = Mock()
-        navigator = Navigator(Mock(), inputs, Mock(), lambda: False, Mock(return_value=True))
+        inputs = Mock(window_only=False)
+        navigator = Navigator(Mock(), inputs, Mock(), lambda: False, Mock(return_value=True), wasd_mode=False)
         navigator.turn_ratio = 12
         navigator.motion = Mock()
         state = SimpleNamespace(heading=heading)
@@ -63,7 +64,10 @@ class SteeringTests(unittest.TestCase):
         navigator, pose, move = self.navigator(340)
         with patch("navigation.controller.relative_camera", side_effect=move) as camera:
             result = navigator.turn(100, pose())
-        camera.assert_called_once_with(navigator.inputs.controller, 1440, 0)
+        # Stationary turns clamp each camera pulse to 90 degrees (1080 px at 12 px/deg).
+        self.assertEqual([call.args for call in camera.call_args_list],
+                         [(navigator.inputs.controller, 1080, 0),
+                          (navigator.inputs.controller, 360, 0)])
         self.assertAlmostEqual(result.heading, 100)
         navigator.motion.stop.assert_called_once()
 
@@ -141,8 +145,9 @@ class CollectionTests(unittest.TestCase):
 
     def test_insect_reuses_route_calibration_and_never_walks_after_failed_turn(self):
         for fail in (False, True):
-            actions = Mock(count=0, navigator=SimpleNamespace(turn_ratio=12))
+            actions = Mock(count=0, navigator=SimpleNamespace(turn_ratio=12, current_index=0))
             actions.rt.stopped = False
+            actions.rt.foreground_task.return_value = nullcontext()
             actions.rt.game_keys.get.return_value = SimpleNamespace(kind="mouse", code=1)
             actions.rt.game_keys.movement.return_value = {}
             insect = Insect(actions)
@@ -158,7 +163,7 @@ class CollectionTests(unittest.TestCase):
                     raise NavigationError("没有对准")
                 navigator.turn_ratio = 12.5
             navigator.turn.side_effect = turn
-            with patch("navigation.insect.Navigator", return_value=navigator), \
+            with patch("navigation.insect.create_navigator", return_value=navigator), \
                     patch("navigation.insect.Motion", return_value=motion):
                 if fail:
                     with self.assertRaises(NavigationError):

@@ -7,7 +7,7 @@ import sys
 from client_config import mxu_config, node_action_params
 from overlay_style import should_exclude_from_capture
 from task_control import active_session
-from .engine import Navigator
+from . import engine as _engine
 from .overlay import RouteMinimapOverlay, resolve_route_overlay_config
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -32,29 +32,23 @@ def resolve_navigation_steering_mode(context=None) -> str:
     return "wasd"
 
 
-def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: None, wasd_mode: bool | None = None):
+def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: None, wasd_mode: bool | None = None, overlay: bool = True):
     """Bind page checks, walking state and independent recovery in one place."""
     hwnd = getattr(teleporter.inputs, "hwnd", 0) or runtime.controller.info.get("hwnd", 0)
-    overlay_mode, task_override = resolve_route_overlay_config(getattr(runtime, "context", None))
     session = active_session()
-    hud = session.ensure_hud(hwnd) if (session is not None and hwnd) else None
-    allow_bg = bool(
-        (session is not None and (session._background_mode() or session._control_mode() == "background"))
-        or getattr(teleporter.inputs, "window_only", False)
-    )
-    if wasd_mode is not None:
-        resolved_wasd = bool(wasd_mode)
-    elif getattr(teleporter.inputs, "window_only", False):
-        resolved_wasd = True
-    else:
-        resolved_wasd = resolve_navigation_steering_mode(getattr(runtime, "context", None)) == "wasd"
-    exclude_capture = (
-        session._exclude_from_capture_setting(runtime.controller)
-        if session is not None
-        else should_exclude_from_capture(runtime.controller)
-    )
-    overlay = (
-        RouteMinimapOverlay(
+    if overlay and hwnd and sys.platform == "win32":
+        overlay_mode, task_override = resolve_route_overlay_config(getattr(runtime, "context", None))
+        hud = session.ensure_hud(hwnd) if session is not None else None
+        allow_bg = bool(
+            (session is not None and (session._background_mode() or session._control_mode() == "background"))
+            or getattr(teleporter.inputs, "window_only", False)
+        )
+        exclude_capture = (
+            session._exclude_from_capture_setting(runtime.controller)
+            if session is not None
+            else should_exclude_from_capture(runtime.controller)
+        )
+        route_overlay = RouteMinimapOverlay(
             hwnd,
             teleporter.locator.spec,
             exclude_from_capture=True if exclude_capture is None else bool(exclude_capture),
@@ -63,10 +57,15 @@ def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: N
             hud_sink=hud,
             allow_background=allow_bg,
         )
-        # The route minimap overlay is a Win32 layered window; macOS runs without it.
-        if hwnd and sys.platform == "win32" else None
-    )
-    return Navigator(teleporter.locator, teleporter.inputs, runtime.capture,
+    else:
+        route_overlay = None
+    if wasd_mode is not None:
+        resolved_wasd = bool(wasd_mode)
+    elif getattr(teleporter.inputs, "window_only", False):
+        resolved_wasd = True
+    else:
+        resolved_wasd = resolve_navigation_steering_mode(getattr(runtime, "context", None)) == "wasd"
+    return _engine.Navigator(teleporter.locator, teleporter.inputs, runtime.capture,
         lambda: runtime.stopped, runtime.pause, event,
         point_action=actions,
         point_prepare=actions.prepare_point if actions else None,
@@ -77,5 +76,5 @@ def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: N
         scene_recovery=lambda: runtime.ui.recover_world_scene(event),
         page_detector=lambda frame: bool(
             (result := runtime.recognize("MaaNikki_MainDetected", image=frame)) and result.hit),
-        overlay=overlay,
+        overlay=route_overlay,
         wasd_mode=resolved_wasd)

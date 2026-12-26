@@ -4,8 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
+User=qq-card-renderer
+Group=qq-card-renderer
 WorkingDirectory=/opt/qq-card-renderer
-Environment=HOME=/root
 EnvironmentFile=/etc/qq-card-renderer.env
 ExecStart=/usr/bin/python3 /opt/qq-card-renderer/server.py
 Restart=always
@@ -13,6 +14,9 @@ RestartSec=2
 MemoryMax=320M
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/qq-card-renderer
 
 [Install]
 WantedBy=multi-user.target

@@ -3,8 +3,13 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.route_test",
-    "custom_action_param": {"route": "", "file": "", "mode": "movement"},
+    "custom_action_param": {
+      "route": "",
+      "file": "",
+      "mode": "movement"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   }
 }

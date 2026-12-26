@@ -40,6 +40,8 @@ export interface BlessingSnapshot {
 }
 export interface PearpalNotebookObservation {
   schema_version?: number;
+  account_key?: string;
+  region?: string;
   uid?: string;
   updated_at?: string;
   five_star_colors?: CollectionKey[];
@@ -113,6 +115,7 @@ export interface AccountView {
     overrides?: Record<string, { state: string; level?: number }>;
   } | null;
   account_key?: string | null;
+  region?: string | null;
   uid?: string | null;
   updated_at?: string | null;
   plan_revision?: string | null;

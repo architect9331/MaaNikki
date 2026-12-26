@@ -262,6 +262,7 @@ pub fn run() {
             commands::resonance::resonance_export,
             commands::account_state::get_account_state,
             commands::account_state::get_account_state_if_changed,
+            commands::account_state::migrate_cn_account_to_region,
             commands::adventure_report::get_adventure_report,
             commands::task_stats::get_task_statistics,
             commands::user_routes::list_routes,
@@ -381,8 +382,13 @@ pub fn run() {
             commands::system::get_os,
             commands::system::get_system_info,
             commands::system::get_web_server_port,
+            commands::system::get_web_server_token,
             commands::system::get_local_lan_ip,
             commands::system::get_webview2_dir,
+            // 安全凭据存储命令（OS 原生 DPAPI / Keychain）
+            commands::secret_store::secret_protect,
+            commands::secret_store::secret_unprotect,
+            commands::secret_store::secret_delete,
             // 托盘相关命令
             commands::tray::set_minimize_to_tray,
             commands::tray::update_tray_icon,
@@ -416,10 +422,24 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app_handle, event| {
+        .run(|app_handle, event| {
             // 退出前收尾遥测（结束 Session 与悬挂 Transaction 并 flush）并卸载鼠标守护线程
             if matches!(event, tauri::RunEvent::Exit) {
                 mouse_guard::shutdown_server();
+                if let Some(state) = app_handle.try_state::<Arc<MaaState>>() {
+                    // 与控制器更新使用相同锁顺序，避免持锁等待框架回调或子进程退出。
+                    let (instances, pool) = {
+                        let mut instances =
+                            state.instances.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut pool = state
+                            .controller_pool
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        (std::mem::take(&mut *instances), std::mem::take(&mut *pool))
+                    };
+                    drop(instances);
+                    drop(pool);
+                }
                 commands::telemetry::on_app_exit();
             }
         });

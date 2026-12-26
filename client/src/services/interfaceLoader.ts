@@ -13,7 +13,7 @@ import { normalizePretaskConfigs } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { parseJsonc } from '@/utils/jsonc';
 import { isTauri } from '@/utils/paths';
-import { setBackendPort } from '@/utils/backendApi';
+import { ensureWebSession, getWebAuthHeaders, setBackendPort } from '@/utils/backendApi';
 
 const log = loggers.app;
 
@@ -465,17 +465,6 @@ export async function autoLoadInterface(): Promise<LoadResult> {
 
     const translations = await loadTranslationsFromLocal(pi, relativeBasePath);
 
-    // tauri 环境下后端 HTTP API（/api/*）走内置 axum web server（默认 12701），
-    // 但 getApiBase() 依赖 backendPort 才能返回绝对 URL（tauri://localhost 下相对 /api 不可达）。
-    // 这里显式设置端口（web server 未就绪时 get_web_server_port 返回 0，也回退默认端口），
-    // 确保后续 fetch(getApiBase()/...) 直连后端。
-    try {
-      const port = await invoke<number>('get_web_server_port');
-      setBackendPort(port > 0 ? port : 12701);
-    } catch {
-      setBackendPort(12701);
-    }
-
     return { interface: pi, translations, basePath, dataPath, backendOS, backendArch };
   }
 
@@ -498,7 +487,11 @@ export async function autoLoadInterface(): Promise<LoadResult> {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const resp = await fetch(url, { signal: controller.signal });
+        const resp = await fetch(url, {
+          signal: controller.signal,
+          headers: getWebAuthHeaders(),
+          credentials: 'same-origin',
+        });
         if (!resp.ok) return null;
         const result = (await resp.json()) as InterfaceApiResult;
         return result?.interface ? result : null;
@@ -539,6 +532,7 @@ export async function autoLoadInterface(): Promise<LoadResult> {
 
     if (apiResult) {
       log.info('从后端 HTTP API 加载 interface.json');
+      await ensureWebSession();
       // 以后端返回的 OS 为准过滤（远程浏览器 OS 可能与后端不同）
       filterControllersByPlatform(apiResult.interface, apiResult.backendOS ?? '');
       return {

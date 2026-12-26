@@ -6,6 +6,7 @@ Endpoint/coordinate conventions and raw Snappy decoding adapted from Whimbox
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 import ctypes
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
@@ -26,15 +27,32 @@ import numpy as np
 from file_io import write_json
 from message_log import write_message
 from client_config import cache_dir, config_dir
+from core.pearpal_protocol import (
+    API,
+    AuthError,
+    CICIA_STAGE,
+    DataError,
+    LIMIT,
+    NoRedirect,
+    PAGE,
+    SERVERS,
+    WORLDS,
+    _is_auth_failure,
+    decode,
+    localized_text,
+    request,
+)
 
 
-API = "https://myl-api.nuanpaper.com"
-PAGE = "https://myl.nuanpaper.com/tools/map"
 IMAGE_HOSTS = {
     "material.papegames.com",
     "webstatic.papegames.com",
     "assets.papegames.com",
     "myl.nuanpaper.com",
+    "material.infoldgames.com",
+    "webstatic.infoldgames.com",
+    "assets.infoldgames.com",
+    "pearpal.infoldgames.com",
 }
 STAR = {"11", "132", "145", "167", "244"}
 DEW = {"12", "133", "146", "168", "245"}
@@ -42,16 +60,6 @@ CHEST = {"16", "259"}
 BOX_HIGH = {"15", "17", "147"}
 BOX_MID = {"14", "151"}
 BOX_LOW = {"13", "152"}
-CICIA_STAGE = "12000043"
-WORLDS = {
-    "1": "miraland",
-    # This Cicia stage has world-space coordinates but no overworld entrance.
-    CICIA_STAGE: "miraland",
-    "4020034": "wanxiang",
-    "10000001": "firework",
-    "10000002": "serenity",
-    "10000010": "danqing",
-}
 CATALOG_NAMES = {
     "11": "奇想星", "12": "灵感露珠",
     "13": "初级宝箱", "14": "中级宝箱", "15": "高级宝箱",
@@ -68,45 +76,22 @@ KIND_NAMES = {
 }
 DIFFICULTY_NAMES = {1: "低", 2: "中", 3: "高"}
 CACHE_SCHEMA = 6
-LIMIT = 32 * 1024 * 1024
-
-
-class DataError(ValueError):
-    pass
-
-
-class AuthError(DataError):
-    """Explicit authentication/session expiry returned by PearPal or unreadable credentials."""
-    pass
-
-
-def _is_auth_failure(value: dict) -> bool:
-    code = value.get("code")
-    if code in (None, 0):
-        return False
-    if code in (401, 1801, "401", "1801"):
-        return True
-    text = str(value.get("info") or value.get("msg") or value.get("message") or "").lower()
-    if not text:
-        return False
-    has_auth = any(word in text for word in ("token", "登录", "登陆", "身份", "鉴权", "认证", "auth", "openid"))
-    has_invalid = any(
-        word in text
-        for word in ("过期", "无效", "失效", "失败", "错误", "invalid", "expired", "unauthorized", "fail")
-    )
-    return (
-        (has_auth and has_invalid)
-        or "未登录" in text
-        or "请先登录" in text
-        or "请重新登录" in text
-        or "not logged" in text
-        or "need login" in text
-        or "login required" in text
-    )
 
 
 class Blob(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
+
+
+def parse_credentials_json(value: object) -> dict:
+    if not isinstance(value, dict):
+        raise AuthError("美鸭梨登录信息无效，请重新登录。")
+    if not all(isinstance(value.get(key), str) and value[key] for key in ("token", "openid")):
+        raise AuthError("美鸭梨登录信息无效，请重新登录。")
+    raw_server = value.get("server")
+    server = "cn" if raw_server is None else raw_server
+    if not isinstance(server, str) or server not in SERVERS:
+        raise AuthError("美鸭梨服务器配置无效，请重新登录。")
+    return {"server": server, "token": value["token"], "openid": value["openid"]}
 
 
 def credentials(path):
@@ -127,97 +112,10 @@ def credentials(path):
         raise AuthError("美鸭梨登录信息无法读取，请重新登录。")
     try:
         value = json.loads(ctypes.string_at(target.data, target.size))
-        if not all(isinstance(value.get(key), str) and value[key] for key in ("token", "openid")):
-            raise AuthError("美鸭梨登录信息无效，请重新登录。")
-        return value
+        return parse_credentials_json(value)
     finally:
         ctypes.memset(target.data, 0, target.size)
         free(target.data)
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise DataError("美鸭梨接口地址发生变化，请稍后重试。")
-
-
-def request(url, payload=None, *, accept="application/json"):
-    body = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
-    headers = {"User-Agent": "MaaNikki-Map/1.0", "Accept": accept}
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=body, headers=headers)
-    try:
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as response:
-            raw = response.read(LIMIT + 1)
-    except DataError:
-        raise
-    except Exception as error:
-        # urllib exceptions can include request details; keep credentials out of diagnostics.
-        raise DataError(f"美鸭梨连接失败（{type(error).__name__}）。") from None
-    if len(raw) > LIMIT:
-        raise DataError("美鸭梨地图数据过大。")
-    return raw
-
-
-def decode(raw):
-    if raw.lstrip().startswith((b"{", b"[")):
-        value = json.loads(raw)
-    else:
-        index, length, shift = 0, 0, 0
-        while True:
-            if index >= len(raw) or shift > 28:
-                raise DataError("地图压缩数据无效。")
-            byte = raw[index]
-            index += 1
-            length |= (byte & 127) << shift
-            if byte < 128:
-                break
-            shift += 7
-        if length > LIMIT:
-            raise DataError("地图解压数据过大。")
-        output = bytearray()
-        while index < len(raw):
-            tag = raw[index]
-            index += 1
-            kind = tag & 3
-            count = tag >> 2
-            if kind == 0:
-                if count >= 60:
-                    size = count - 59
-                    if index + size > len(raw):
-                        raise DataError("地图压缩数据不完整。")
-                    count = int.from_bytes(raw[index:index+size], "little")
-                    index += size
-                count += 1
-                if index + count > len(raw) or len(output) + count > length:
-                    raise DataError("地图压缩数据不完整。")
-                output.extend(raw[index:index+count])
-                index += count
-            else:
-                size = {1: 1, 2: 2, 3: 4}[kind]
-                if index + size > len(raw):
-                    raise DataError("地图压缩数据不完整。")
-                offset = int.from_bytes(raw[index:index+size], "little")
-                index += size
-                if kind == 1:
-                    offset |= (tag & 224) << 3
-                    count = 4 + ((tag >> 2) & 7)
-                else:
-                    count += 1
-                if offset <= 0 or offset > len(output) or len(output) + count > length:
-                    raise DataError("地图压缩数据无效。")
-                block = bytes(output[-offset:])
-                output.extend((block * ((count + offset - 1) // offset))[:count])
-        if len(output) != length:
-            raise DataError("地图解压长度无效。")
-        value = json.loads(output)
-    if not isinstance(value, dict):
-        raise DataError("美鸭梨接口返回格式无效，稍后重试。")
-    if value.get("code") not in (None, 0):
-        if _is_auth_failure(value):
-            raise AuthError("美鸭梨登录已过期，请重新登录。")
-        raise DataError("美鸭梨接口暂不可用，稍后自动重试。")
-    return value
 
 
 def id_set(value):
@@ -226,24 +124,6 @@ def id_set(value):
     if not isinstance(value, list) or any(not isinstance(v, (str, int)) for v in value):
         raise DataError("美鸭梨收集进度格式发生变化。")
     return frozenset(str(v) for v in value)
-
-
-def localized_text(value):
-    for _ in range(2):
-        if isinstance(value, str) and value.strip().startswith(("\"", "[", "{")):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                break
-    if isinstance(value, list):
-        for entry in value:
-            if isinstance(entry, dict) and str(entry.get("lang", "")).lower() == "zh-cn":
-                return str(entry.get("text") or "").strip()
-        for entry in value:
-            if isinstance(entry, dict) and entry.get("text"):
-                return str(entry["text"]).strip()
-        return ""
-    return str(value).strip() if isinstance(value, str) else ""
 
 
 def format_timestamp(value):
@@ -312,15 +192,19 @@ class PearPal:
     def __init__(self, root: Path):
         self.directory = config_dir(root) / "map-mask"
         self.login = self.directory / "login.dat"
-        self.cache = cache_dir(root) / "map-mask/public.json"
-        self.tutorial_dir = cache_dir(root) / "map-mask/tutorials"
+        self.cache_root = cache_dir(root) / "map-mask"
+        self.server = "cn"
+        self.api = SERVERS["cn"]["api"]
+        self.cache = self.cache_root / SERVERS["cn"]["cache_name"]
+        self.tutorial_dir = self.cache_root / "tutorials"
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.tutorial_wake = threading.Event()
         self.points = {}
-        self.tutorials = {}
+        self.tutorials: OrderedDict[str, Tutorial] = OrderedDict()
+        self._tutorial_cache_limit = 48
         self.tutorial_queue = []
-        self.client_id = 1106
+        self.client_id = SERVERS["cn"]["default_client_id"]
         self.ready = False
         self.message = "正在读取美鸭梨收集进度…"
         self.thread = threading.Thread(target=self._run, name="pearpal-map-data", daemon=True)
@@ -329,9 +213,35 @@ class PearPal:
         self.thread.start()
         self.tutorial_thread.start()
 
+    def _select_server(self, server: str) -> bool:
+        cfg = SERVERS[server]
+        with self.lock:
+            changed = self.server != server
+            self.server = server
+            self.api = cfg["api"]
+            if changed:
+                self.client_id = cfg["default_client_id"]
+                self.cache = self.cache_root / cfg["cache_name"]
+                self.tutorials.clear()
+                self.tutorial_queue.clear()
+            return changed
+
     def close(self):
         self.stop.set()
         self.tutorial_wake.set()
+        for t in (self.thread, self.tutorial_thread):
+            if t is not None and t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=0.5)
+        with self.lock:
+            self.tutorials.clear()
+            self.points.clear()
+            self.tutorial_queue.clear()
+
+    def _put_tutorial_locked(self, point_id: str, item: Tutorial) -> None:
+        self.tutorials[point_id] = item
+        self.tutorials.move_to_end(point_id)
+        while len(self.tutorials) > self._tutorial_cache_limit:
+            self.tutorials.popitem(last=False)
 
     def has_credentials(self):
         return self.login.is_file()
@@ -355,11 +265,12 @@ class PearPal:
         with self.lock:
             cached = self.tutorials.get(point.id)
             if cached is not None and (not cached.error or cached.loading):
+                self.tutorials.move_to_end(point.id)
                 return cached
             kind_name = point.catalog_name or KIND_NAMES.get(point.kind, "收集点")
             title = point.title or point.parent_title or f"点位 #{point.id}"
             placeholder = Tutorial(point.id, point.kind, kind_name, title, loading=True)
-            self.tutorials[point.id] = placeholder
+            self._put_tutorial_locked(point.id, placeholder)
             if all(p.id != point.id for p in self.tutorial_queue):
                 self.tutorial_queue.append(point)
         self.tutorial_wake.set()
@@ -372,27 +283,35 @@ class PearPal:
             while not self.stop.is_set():
                 with self.lock:
                     point = self.tutorial_queue.pop(0) if self.tutorial_queue else None
+                    server = self.server
+                    api = self.api
+                    client_id = self.client_id
                 if point is None:
                     break
-                result = self._fetch_tutorial(point)
+                result = self._fetch_tutorial(point, api=api, client_id=client_id)
                 with self.lock:
-                    self.tutorials[point.id] = result
+                    if not self.stop.is_set() and self.server == server:
+                        self._put_tutorial_locked(point.id, result)
 
-    def _fetch_tutorial(self, point: Point) -> Tutorial:
+    def _fetch_tutorial(self, point: Point, *, api: str = "", client_id: int = 0) -> Tutorial:
         kind_name = point.catalog_name or KIND_NAMES.get(point.kind, "收集点")
         base_title = point.title or point.parent_title or f"点位 #{point.id}"
         if point.entrance and point.parent_title and point.title and point.parent_title != point.title:
             base_title = f"{point.parent_title} · {point.title}"
         try:
+            if not api or not client_id:
+                with self.lock:
+                    api = api or self.api
+                    client_id = client_id or self.client_id
             query_id = int(point.id) if point.id.isdigit() else point.id
-            raw = decode(request(API + "/v1/strategy/map/spawner/info",
-                                 {"client_id": self.client_id, "id": query_id}))
+            raw = decode(request(api + "/v1/strategy/map/spawner/info",
+                                 {"client_id": client_id, "id": query_id}))
             info = raw.get("data") if isinstance(raw.get("data"), dict) else raw
             post = info.get("creator_post") if isinstance(info.get("creator_post"), dict) else None
             if not post and point.parent_id and point.parent_id != point.id:
                 parent_q = int(point.parent_id) if point.parent_id.isdigit() else point.parent_id
-                p_raw = decode(request(API + "/v1/strategy/map/spawner/info",
-                                       {"client_id": self.client_id, "id": parent_q}))
+                p_raw = decode(request(api + "/v1/strategy/map/spawner/info",
+                                       {"client_id": client_id, "id": parent_q}))
                 p_info = p_raw.get("data") if isinstance(p_raw.get("data"), dict) else p_raw
                 if isinstance(p_info.get("creator_post"), dict) or p_info.get("icon"):
                     info = p_info
@@ -455,6 +374,12 @@ class PearPal:
         return decoded
 
     def _public(self):
+        server = getattr(self, "server", "cn")
+        cfg = SERVERS[server]
+        page_url = cfg["page"]
+        api_base = cfg["api"]
+        js_hosts = cfg["js_hosts"]
+        client_pattern = rf'{cfg["client_key"]}:\{{clientid:["\'](\d+)["\']'
         if self.cache.is_file() and time.time() - self.cache.stat().st_mtime < 86400:
             try:
                 cached = json.loads(self.cache.read_text(encoding="utf-8"))
@@ -462,29 +387,33 @@ class PearPal:
                     return [Point(**v) for v in cached["points"]]
             except (OSError, ValueError, TypeError, KeyError):
                 pass
-        html = request(PAGE).decode("utf-8")
+        html = request(page_url).decode("utf-8")
         sources = re.findall(r'<script[^>]+src=["\']([^"\']+)', html, re.I)
         client_id = None
         for source in sources:
-            url = urllib.parse.urljoin(PAGE, source)
+            url = urllib.parse.urljoin(page_url, source)
             parsed = urllib.parse.urlsplit(url)
             if "/js/custom." not in parsed.path or parsed.scheme != "https":
                 continue
-            if parsed.hostname not in {"myl.nuanpaper.com", "assets.papegames.com"}:
+            if parsed.hostname not in js_hosts:
                 continue
-            match = re.search(r'nikki5CN:\{clientid:["\'](\d+)["\']',
-                              request(url).decode("utf-8"))
+            match = re.search(client_pattern, request(url).decode("utf-8"))
             if match:
                 client_id = int(match[1])
                 break
         if client_id is None:
             raise DataError("美鸭梨地图接口配置读取失败。")
-        self.client_id = client_id
+        lock = getattr(self, "lock", None)
+        if lock is not None:
+            with lock:
+                self.client_id = client_id
+        else:
+            self.client_id = client_id
 
         def post(path, **values):
             if self.stop.is_set():
                 raise DataError("地图标记已停止。")
-            return decode(request(API + "/v1/strategy/map/" + path,
+            return decode(request(api_base + "/v1/strategy/map/" + path,
                                   {"client_id": client_id, **values}))
 
         stages = post("stage/spawner/list").get("stages")
@@ -577,8 +506,15 @@ class PearPal:
                     revision = current
                     auth_failures = 0
                 account = credentials(self.login)
-                response = decode(request(API + "/v1/strategy/map/user/info",
-                                          {"client_id": self.client_id, **account})).get("data")
+                if self._select_server(account["server"]):
+                    public = None
+                with self.lock:
+                    api_base = self.api
+                    client_id = self.client_id
+                response = decode(request(
+                    api_base + "/v1/strategy/map/user/info",
+                    {"client_id": client_id, "token": account["token"], "openid": account["openid"]},
+                )).get("data")
                 if not isinstance(response, dict):
                     raise DataError("美鸭梨收集进度格式异常，稍后自动重试。")
                 box_awarded = id_set(response.get("box") or response.get("chest") or [])
@@ -615,6 +551,11 @@ class PearPal:
             except AuthError as error:
                 if self.stop.is_set():
                     return
+                try:
+                    if revision is None or not self.has_credentials() or self.login.read_bytes() != revision:
+                        continue
+                except OSError:
+                    continue
                 failures += 1
                 auth_failures += 1
                 message = str(error)

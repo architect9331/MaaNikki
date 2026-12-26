@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "allowed_overlay_files": [
+    "resource/data/wardrobe_scoring.json",
+    "resource/data/blessing_catalog.json",
+    "resource/data/crafting_catalog.json",
+    "resource/data/xinghai_rotation.json",
+    "resource/data/infinite_heart_catalog.json",
+    "resource/data/resonance_catalog.json",
+    "resource/data/item_sources.json",
+    "resource/navigation/materials_catalog_v1.json",
+    "resource/data/redeem_codes.json",
+    "resource/model/wardrobe/labels.json",
+    "resource/model/wardrobe/parts.json",
+    "resource/model/wardrobe/coverage.json",
+    "resource/model/wardrobe/model-contract.json",
+    "resource/model/backpack/catalog.json",
+    "resource/model/backpack/icons.npz",
+    "resource/model/rejuvenate/categories.json",
+    "resource/model/rejuvenate/icons.npz",
+    "resource/model/blessing_identity.json",
+    "resource/model/blessing_identity.onnx",
+    "resource/model/blessing_badge.json",
+    "resource/model/blessing_badge.onnx",
+    "resource/model/blessing_badge.npz",
+    "resource/model/blessing_level.json",
+    "resource/model/blessing_level.onnx"
+  ],
+  "builtin_digests": {
+    "resource/data/item_sources.json": {
+      "source": "client/src/services/scoring/itemSources.json",
+      "size": 193194,
+      "sha256": "3de6798bb225d1f4e4a5d2f5e1ed5addea6d3258778553e2e3231035b3b4c2af"
+    }
+  }
+}

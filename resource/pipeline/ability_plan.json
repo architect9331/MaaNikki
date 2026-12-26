@@ -9,7 +9,9 @@
       30
     ],
     "threshold": 0.75,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Asset_areaabilityplan1button": {
     "recognition": "TemplateMatch",
@@ -21,7 +23,9 @@
       37
     ],
     "threshold": 0.75,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Asset_areaabilityplan2button": {
     "recognition": "TemplateMatch",
@@ -33,7 +37,9 @@
       37
     ],
     "threshold": 0.75,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Asset_areaabilityplan3button": {
     "recognition": "TemplateMatch",
@@ -45,6 +51,32 @@
       37
     ],
     "threshold": 0.75,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_Asset_areaabilityplan4button": {
+    "recognition": "OCR",
+    "roi": [
+      21,
+      224,
+      220,
+      37
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_Asset_areaabilityplan5button": {
+    "recognition": "OCR",
+    "roi": [
+      21,
+      261,
+      220,
+      37
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

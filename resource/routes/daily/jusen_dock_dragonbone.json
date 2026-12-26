@@ -1,0 +1,77 @@
+{
+  "id": "jusen_dock_dragonbone",
+  "map": "miraland",
+  "points": [
+    {
+      "jump": false,
+      "radius": 1,
+      "x": 3659.97,
+      "y": 9688.88
+    },
+    {
+      "jump": false,
+      "radius": 1.2,
+      "x": 3657.12,
+      "y": 9657.12
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3661.18,
+      "y": 9656.42
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3664.07,
+      "y": 9655.88
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3686.57,
+      "y": 9648.67
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3689.32,
+      "y": 9648.67
+    },
+    {
+      "jump": false,
+      "radius": 1.2,
+      "x": 3716.68,
+      "y": 9640.02
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3736.03,
+      "y": 9612.23
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3742.93,
+      "y": 9601.48
+    },
+    {
+      "jump": false,
+      "radius": 0.6,
+      "x": 3768.12,
+      "y": 9573.38
+    }
+  ],
+  "schema_version": 3,
+  "start_radius": 6,
+  "teleport": {
+    "name": "巨森码头",
+    "province": "伊赞之土",
+    "region": "巨木之森",
+    "x": 3659.669,
+    "y": 9690.566
+  },
+  "timeout": 900,
+  "title": "【龙骨刷怪】巨森码头 → 龙骨刷怪点"
+}

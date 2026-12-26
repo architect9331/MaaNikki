@@ -1,5 +1,5 @@
 import {
-  Fragment,
+  memo,
   useRef,
   useEffect,
   useCallback,
@@ -11,7 +11,9 @@ import { useTranslation } from 'react-i18next';
 import { Eraser, Copy, ChevronUp, ChevronDown, Archive, ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import clsx from 'clsx';
-import { useAppStore, type LogType } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useLogStore } from '@/stores/logStore';
+import type { LogEntry, LogType } from '@/stores/types';
 import { useShallow } from 'zustand/react/shallow';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import { isTauri } from '@/utils/paths';
@@ -20,21 +22,188 @@ import { ExportLogsModal } from './settings/ExportLogsModal';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { getAllLogsFromBackend } from '@/utils/logStdout';
 import { loadPersistedRuntimeLogs, mergeRuntimeLogs } from '@/utils/runtimeLogPersistence';
-import type { LogEntry } from '@/stores/types';
 
 const DEFAULT_VISIBLE_LOG_LIMIT = 500;
 const EXPANDED_LOG_LIMIT = 2000;
 const BOTTOM_FOLLOW_THRESHOLD_PX = 24;
+const VIRTUAL_OVERSCAN = 12;
+const INITIAL_WINDOW_SIZE = 40;
 const EMPTY_LOGS: LogEntry[] = [];
 
-function formatLogTime(date: Date, locale?: string) {
-  return date.toLocaleTimeString(locale || undefined, {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+const timeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const formattedTimeCacheByLocale = new Map<string, WeakMap<Date, string>>();
+
+function getTimeFormatter(localeKey: string): Intl.DateTimeFormat {
+  let formatter = timeFormatterCache.get(localeKey);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(localeKey || undefined, {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    timeFormatterCache.set(localeKey, formatter);
+  }
+  return formatter;
 }
+
+function formatLogTime(date: Date, locale?: string): string {
+  const localeKey = locale || '';
+  let cache = formattedTimeCacheByLocale.get(localeKey);
+  if (!cache) {
+    cache = new WeakMap<Date, string>();
+    formattedTimeCacheByLocale.set(localeKey, cache);
+  }
+  const cached = cache.get(date);
+  if (cached !== undefined) return cached;
+
+  const formatted = getTimeFormatter(localeKey).format(date);
+  cache.set(date, formatted);
+  return formatted;
+}
+
+function getLogColor(type: LogType): string {
+  switch (type) {
+    case 'success':
+      return 'text-success';
+    case 'warning':
+      return 'text-warning';
+    case 'error':
+      return 'text-error';
+    case 'agent':
+      return 'text-text-secondary';
+    case 'focus':
+      return 'text-[var(--color-log-info)]';
+    case 'info':
+      return 'text-[var(--color-log-info)]';
+    default:
+      return 'text-text-secondary';
+  }
+}
+
+function estimateRowHeight(log: LogEntry): number {
+  if (log.kind === 'summary') return 42;
+  if (log.kind === 'task_start') return 36;
+  if (log.kind === 'task_end') return 22;
+  const lineBreaks = log.message.includes('\n') ? log.message.split('\n').length : 1;
+  const approxWrappedLines = Math.max(lineBreaks, Math.ceil(log.message.length / 48));
+  return Math.max(24, approxWrappedLines * 20 + 4);
+}
+
+function findIndexAtOffset(offsets: Float64Array, targetOffset: number): number {
+  const count = offsets.length - 1;
+  if (count <= 0) return 0;
+  let low = 0;
+  let high = count - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    if (offsets[mid + 1] <= targetOffset) {
+      low = mid + 1;
+    } else if (offsets[mid] > targetOffset) {
+      high = mid - 1;
+    } else {
+      return mid;
+    }
+  }
+  return Math.min(low, count - 1);
+}
+
+interface LogRowProps {
+  log: LogEntry;
+  index: number;
+  timeText: string;
+  onMeasure: (id: string, height: number) => void;
+}
+
+const LogRow = memo(function LogRow({ log, index, timeText, onMeasure }: LogRowProps) {
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    const height = el.getBoundingClientRect().height;
+    if (height > 0) {
+      onMeasure(log.id, height);
+    }
+  }, [log.id, log.message, log.html, log.kind, index, onMeasure]);
+
+  if (log.kind === 'summary') {
+    return (
+      <div ref={rowRef} className="pt-2 pb-1">
+        <div
+          className={clsx(
+            'flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-sans font-medium',
+            log.type === 'warning'
+              ? 'border-warning/35 bg-warning/10 text-warning'
+              : 'border-success/30 bg-success/10 text-success',
+          )}
+        >
+          <span className="tabular-nums opacity-75">{timeText}</span>
+          <span className="min-w-0 flex-1 break-words">{log.message}</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (log.kind === 'task_start') {
+    return (
+      <div
+        ref={rowRef}
+        className={clsx(
+          'flex items-center gap-2 px-1.5 py-1 text-[12px] font-sans font-semibold text-text-primary',
+          index > 0 && 'pt-3.5 border-t border-border/50',
+        )}
+      >
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{log.message}</span>
+        <span className="shrink-0 font-mono text-[10px] font-normal tabular-nums text-text-muted">
+          {timeText}
+        </span>
+      </div>
+    );
+  }
+
+  if (log.kind === 'task_end') {
+    return (
+      <div
+        ref={rowRef}
+        className={clsx(
+          'flex items-start gap-2.5 pl-4 pr-1.5 py-0.5 text-[11px]',
+          log.type === 'error' ? 'text-error font-medium' : 'text-success/90',
+        )}
+      >
+        <span className="w-[56px] shrink-0 tabular-nums text-[10px] text-text-muted">
+          {timeText}
+        </span>
+        <span className="min-w-0 flex-1 break-words">{log.message}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={rowRef}
+      className={clsx(
+        'flex items-start gap-2.5 rounded-md pl-4 pr-1.5 py-0.5',
+        log.kind === 'detail' ? 'text-text-muted text-[11px]' : getLogColor(log.type),
+      )}
+    >
+      <span className="text-text-muted w-[56px] flex-shrink-0 tabular-nums text-[10px] leading-5">
+        {timeText}
+      </span>
+      {log.html ? (
+        <span
+          className="min-w-0 flex-1 break-words leading-5 focus-content"
+          dangerouslySetInnerHTML={{ __html: log.html }}
+        />
+      ) : (
+        <span className="min-w-0 flex-1 break-words whitespace-pre-wrap leading-5">
+          {log.message}
+        </span>
+      )}
+    </div>
+  );
+});
 
 export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
   const { t, i18n } = useTranslation();
@@ -42,37 +211,44 @@ export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
   const logsContainerRef = useRef<HTMLDivElement>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const isFollowingTailRef = useRef(true);
+  const measuredHeightsRef = useRef<Map<string, number>>(new Map());
+  const scrollRafRef = useRef<number | null>(null);
+  const measureRafRef = useRef<number | null>(null);
   const [visibleLogLimit, setVisibleLogLimit] = useState(DEFAULT_VISIBLE_LOG_LIMIT);
   const [isAtTop, setIsAtTop] = useState(false);
   // 用户向上翻看旧日志时停止自动跟随，并给出回到最新的入口
   const [isFollowingTail, setIsFollowingTail] = useState(true);
   const [isExpandingLogs, setIsExpandingLogs] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [layoutVersion, setLayoutVersion] = useState(0);
 
   const {
     sidePanelExpanded,
     toggleSidePanelExpanded,
     selectedInstanceId,
-    clearLogs,
     setMaxLogsPerInstance,
-    logViewMode,
-    setLogViewMode,
-  } = useAppStore(
+  } = useConfigStore(
     useShallow((state) => ({
       sidePanelExpanded: state.sidePanelExpanded,
       toggleSidePanelExpanded: state.toggleSidePanelExpanded,
       selectedInstanceId: state.activeInstanceId,
-      clearLogs: state.clearLogs,
       setMaxLogsPerInstance: state.setMaxLogsPerInstance,
+    })),
+  );
+  const { clearLogs, logViewMode, setLogViewMode } = useLogStore(
+    useShallow((state) => ({
+      clearLogs: state.clearLogs,
       logViewMode: state.logViewMode,
       setLogViewMode: state.setLogViewMode,
     })),
   );
   const activeInstanceId = instanceId ?? selectedInstanceId;
-  // 只订阅当前实例的日志与实时状态，其他实例写日志时不触发本面板重渲染
-  const logs = useAppStore((state) =>
+  // 直接订阅独立的 useLogStore，只订阅当前实例的日志与实时状态
+  const logs = useLogStore((state) =>
     activeInstanceId ? state.instanceLogs[activeInstanceId] || EMPTY_LOGS : EMPTY_LOGS,
   );
-  const liveStatus = useAppStore((state) =>
+  const liveStatus = useLogStore((state) =>
     activeInstanceId ? state.instanceLiveStatus[activeInstanceId] ?? null : null,
   );
   const { state: menuState, show: showMenu, hide: hideMenu } = useContextMenu();
@@ -92,39 +268,157 @@ export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
     visibleLogs.length === DEFAULT_VISIBLE_LOG_LIMIT;
 
   useEffect(() => {
+    measuredHeightsRef.current.clear();
     setVisibleLogLimit(DEFAULT_VISIBLE_LOG_LIMIT);
     setIsAtTop(false);
+    setScrollTop(0);
     isFollowingTailRef.current = true;
     setIsFollowingTail(true);
   }, [activeInstanceId]);
+
+  useEffect(() => {
+    if (logs.length === 0) {
+      measuredHeightsRef.current.clear();
+    } else if (measuredHeightsRef.current.size > EXPANDED_LOG_LIMIT + 500) {
+      const activeIds = new Set(visibleLogs.map((item) => item.id));
+      for (const id of measuredHeightsRef.current.keys()) {
+        if (!activeIds.has(id)) measuredHeightsRef.current.delete(id);
+      }
+    }
+  }, [logs.length, visibleLogs]);
+
+  // 监听滚动容器高度变化（窗口缩放、折叠侧边栏等）
+  useEffect(() => {
+    const el = logsContainerRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const nextHeight = el.clientHeight;
+      setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      if (measureRafRef.current !== null) cancelAnimationFrame(measureRafRef.current);
+    };
+  }, []);
+
+  const handleMeasureRow = useCallback((id: string, height: number) => {
+    const prev = measuredHeightsRef.current.get(id);
+    if (prev !== undefined && Math.abs(prev - height) <= 0.5) return;
+    measuredHeightsRef.current.set(id, height);
+    if (measureRafRef.current === null) {
+      measureRafRef.current = requestAnimationFrame(() => {
+        measureRafRef.current = null;
+        setLayoutVersion((v) => v + 1);
+      });
+    }
+  }, []);
+
+  // 前缀和布局数组：O(N) 极轻计算（N <= 2000 约 < 0.05ms），支持变高行与二分可见窗口定位
+  const { offsets, totalHeight } = useMemo(() => {
+    const count = visibleLogs.length;
+    const arr = new Float64Array(count + 1);
+    const heights = measuredHeightsRef.current;
+    for (let i = 0; i < count; i += 1) {
+      const entry = visibleLogs[i];
+      arr[i + 1] = arr[i] + (heights.get(entry.id) ?? estimateRowHeight(entry));
+    }
+    return { offsets: arr, totalHeight: arr[count] };
+    // layoutVersion 用于行高测量更新后重建偏移表
+  }, [visibleLogs, layoutVersion]);
+
+  const { startIndex, endIndex, topSpacerHeight, bottomSpacerHeight } = useMemo(() => {
+    const count = visibleLogs.length;
+    if (count === 0) {
+      return { startIndex: 0, endIndex: 0, topSpacerHeight: 0, bottomSpacerHeight: 0 };
+    }
+    if (viewportHeight <= 0) {
+      const start = isFollowingTailRef.current ? Math.max(0, count - INITIAL_WINDOW_SIZE) : 0;
+      const end = isFollowingTailRef.current ? count : Math.min(count, INITIAL_WINDOW_SIZE);
+      return {
+        startIndex: start,
+        endIndex: end,
+        topSpacerHeight: offsets[start],
+        bottomSpacerHeight: Math.max(0, totalHeight - offsets[end]),
+      };
+    }
+
+    const effectiveScrollTop = isFollowingTailRef.current
+      ? Math.max(0, totalHeight - viewportHeight)
+      : Math.min(scrollTop, Math.max(0, totalHeight - viewportHeight));
+    const firstVisible = findIndexAtOffset(offsets, effectiveScrollTop);
+    const lastVisible = findIndexAtOffset(offsets, effectiveScrollTop + viewportHeight);
+    const start = Math.max(0, firstVisible - VIRTUAL_OVERSCAN);
+    const end = Math.min(count, lastVisible + VIRTUAL_OVERSCAN + 1);
+    return {
+      startIndex: start,
+      endIndex: end,
+      topSpacerHeight: offsets[start],
+      bottomSpacerHeight: Math.max(0, totalHeight - offsets[end]),
+    };
+  }, [visibleLogs.length, viewportHeight, scrollTop, offsets, totalHeight]);
+
+  const windowedLogs = useMemo(
+    () => visibleLogs.slice(startIndex, endIndex),
+    [visibleLogs, startIndex, endIndex],
+  );
 
   useLayoutEffect(() => {
     if (!isFollowingTailRef.current) return;
 
     // scrollIntoView would also scroll the page holding this panel.
     const el = logsContainerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [logs.length, visibleLogLimit]);
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    setScrollTop((prev) => (Math.abs(prev - maxScroll) > 1 ? maxScroll : prev));
+  }, [visibleLogs.length, totalHeight, visibleLogLimit, activeInstanceId, logViewMode]);
 
   const handleLogsScroll = useCallback(() => {
     const el = logsContainerRef.current;
     if (!el) return;
 
-    const top = el.scrollTop <= 4;
+    const currentScrollTop = el.scrollTop;
+    const top = currentScrollTop <= 4;
     const bottom =
-      el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_FOLLOW_THRESHOLD_PX * 2;
-
-    setIsAtTop(top);
+      el.scrollHeight - currentScrollTop - el.clientHeight <= BOTTOM_FOLLOW_THRESHOLD_PX * 2;
     isFollowingTailRef.current = bottom;
-    setIsFollowingTail(bottom);
-  }, []);
+
+    if (scrollRafRef.current === null) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const container = logsContainerRef.current;
+        if (!container) return;
+        const nextTop = container.scrollTop;
+        const nextIsAtTop = nextTop <= 4;
+        const nextBottom =
+          container.scrollHeight - nextTop - container.clientHeight <= BOTTOM_FOLLOW_THRESHOLD_PX * 2;
+        isFollowingTailRef.current = nextBottom;
+        setScrollTop(nextTop);
+        setIsAtTop(nextIsAtTop);
+        setIsFollowingTail(nextBottom);
+      });
+    } else if (top !== isAtTop || bottom !== isFollowingTail) {
+      // 仅在状态位翻转时提前更新，其余滚动偏移合并到 rAF
+      setIsAtTop(top);
+      setIsFollowingTail(bottom);
+    }
+  }, [isAtTop, isFollowingTail]);
 
   const handleJumpToLatest = useCallback(() => {
     const el = logsContainerRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
     isFollowingTailRef.current = true;
     setIsFollowingTail(true);
+    el.scrollTop = el.scrollHeight;
+    setScrollTop(Math.max(0, el.scrollHeight - el.clientHeight));
   }, []);
 
   const handleClear = useCallback(() => {
@@ -137,13 +431,13 @@ export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
 
   const handleCopyAll = useCallback(() => {
     const text = visibleLogs
-      .map((log) => `[${log.timestamp.toLocaleTimeString()}] ${log.message}`)
+      .map((log) => `[${formatLogTime(log.timestamp, i18n.language)}] ${log.message}`)
       .join('\n');
     navigator.clipboard.writeText(text).then(
       () => toast.success(t('logs.copied')),
       () => toast.error(t('logs.copyFailed')),
     );
-  }, [visibleLogs, t]);
+  }, [visibleLogs, i18n.language, t]);
 
   const handleShowMoreLogs = useCallback(() => {
     if (isExpandingLogs) return;
@@ -165,16 +459,16 @@ export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
           }));
         }
 
-        const store = useAppStore.getState();
+        const logState = useLogStore.getState();
         const restoredPersistentLogs = loadPersistedRuntimeLogs(targetLimit);
         const mergedLogs = mergeRuntimeLogs(
           targetLimit,
-          store.instanceLogs,
+          logState.instanceLogs,
           restoredBackendLogs,
           restoredPersistentLogs,
         );
 
-        useAppStore.setState({ instanceLogs: mergedLogs });
+        useLogStore.setState({ instanceLogs: mergedLogs });
         setMaxLogsPerInstance(targetLimit);
         setVisibleLogLimit(targetLimit);
       } catch {
@@ -184,25 +478,6 @@ export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
       }
     })();
   }, [isExpandingLogs, setMaxLogsPerInstance]);
-
-  const getLogColor = (type: LogType) => {
-    switch (type) {
-      case 'success':
-        return 'text-success';
-      case 'warning':
-        return 'text-warning';
-      case 'error':
-        return 'text-error';
-      case 'agent':
-        return 'text-text-secondary';
-      case 'focus':
-        return 'text-[var(--color-log-info)]';
-      case 'info':
-        return 'text-[var(--color-log-info)]';
-      default:
-        return 'text-text-secondary';
-    }
-  };
 
   // 右键菜单处理
   const handleContextMenu = useCallback(
@@ -414,81 +689,21 @@ export function LogsPanel({ instanceId }: { instanceId?: string } = {}) {
                 </button>
               </div>
             )}
-            {visibleLogs.map((log, index) => {
-              if (log.kind === 'summary') {
-                return (
-                  <div
-                    key={log.id}
-                    className={clsx(
-                      'mt-2 mb-1 flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-sans font-medium',
-                      log.type === 'warning'
-                        ? 'border-warning/35 bg-warning/10 text-warning'
-                        : 'border-success/30 bg-success/10 text-success',
-                    )}
-                  >
-                    <span className="tabular-nums opacity-75">{formatLogTime(log.timestamp, i18n.language)}</span>
-                    <span className="min-w-0 flex-1 break-words">{log.message}</span>
-                  </div>
-                );
-              }
-              if (log.kind === 'task_start') {
-                return (
-                  <div
-                    key={log.id}
-                    className={clsx(
-                      'flex items-center gap-2 px-1.5 py-1 text-[12px] font-sans font-semibold text-text-primary',
-                      index > 0 && 'mt-1.5 border-t border-border/50 pt-2',
-                    )}
-                  >
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-                    <span className="min-w-0 flex-1 truncate">{log.message}</span>
-                    <span className="shrink-0 font-mono text-[10px] font-normal tabular-nums text-text-muted">
-                      {formatLogTime(log.timestamp, i18n.language)}
-                    </span>
-                  </div>
-                );
-              }
-              if (log.kind === 'task_end') {
-                return (
-                  <div
-                    key={log.id}
-                    className={clsx(
-                      'flex items-start gap-2.5 pl-4 pr-1.5 py-0.5 text-[11px]',
-                      log.type === 'error' ? 'text-error font-medium' : 'text-success/90',
-                    )}
-                  >
-                    <span className="w-[56px] shrink-0 tabular-nums text-[10px] text-text-muted">
-                      {formatLogTime(log.timestamp, i18n.language)}
-                    </span>
-                    <span className="min-w-0 flex-1 break-words">{log.message}</span>
-                  </div>
-                );
-              }
-              return (
-                <Fragment key={log.id}>
-                  <div
-                    className={clsx(
-                      'flex items-start gap-2.5 rounded-md pl-4 pr-1.5 py-0.5',
-                      log.kind === 'detail' ? 'text-text-muted text-[11px]' : getLogColor(log.type),
-                    )}
-                  >
-                    <span className="text-text-muted w-[56px] flex-shrink-0 tabular-nums text-[10px] leading-5">
-                      {formatLogTime(log.timestamp, i18n.language)}
-                    </span>
-                    {log.html ? (
-                      <span
-                        className="min-w-0 flex-1 break-words leading-5 focus-content"
-                        dangerouslySetInnerHTML={{ __html: log.html }}
-                      />
-                    ) : (
-                      <span className="min-w-0 flex-1 break-words whitespace-pre-wrap leading-5">
-                        {log.message}
-                      </span>
-                    )}
-                  </div>
-                </Fragment>
-              );
-            })}
+            {topSpacerHeight > 0 && (
+              <div style={{ height: topSpacerHeight }} aria-hidden="true" />
+            )}
+            {windowedLogs.map((log, offset) => (
+              <LogRow
+                key={log.id}
+                log={log}
+                index={startIndex + offset}
+                timeText={formatLogTime(log.timestamp, i18n.language)}
+                onMeasure={handleMeasureRow}
+              />
+            ))}
+            {bottomSpacerHeight > 0 && (
+              <div style={{ height: bottomSpacerHeight }} aria-hidden="true" />
+            )}
             <div ref={logsEndRef} aria-hidden="true" />
           </>
         )}

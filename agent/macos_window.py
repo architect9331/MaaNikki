@@ -10,8 +10,10 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 from functools import lru_cache
+import re
 import subprocess
 import sys
+import threading
 
 
 class _CGPoint(ctypes.Structure):
@@ -285,13 +287,35 @@ def key_pressed(vk: int) -> bool:
     return bool(cg.CGEventSourceKeyState(_K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, code))
 
 
+_SOUND_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
 def beep(sound: str = "Tink") -> None:
     """Short confirmation sound that does not block the caller."""
+    if not isinstance(sound, str) or not _SOUND_NAME_RE.fullmatch(sound):
+        return
     try:
-        subprocess.Popen(["afplay", f"/System/Library/Sounds/{sound}.aiff"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            ["afplay", f"/System/Library/Sounds/{sound}.aiff"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     except OSError:
-        pass
+        return
+
+    def _reap(p: subprocess.Popen) -> None:
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            try:
+                p.kill()
+                p.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        except OSError:
+            pass
+
+    threading.Thread(target=_reap, args=(proc,), daemon=True).start()
 
 
 class MacGameWindow:

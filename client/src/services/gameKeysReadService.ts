@@ -195,7 +195,7 @@ async function run(signal: AbortSignal) {
     const ids = await maaService.startTasks(INSTANCE_ID, [{ entry: ENTRY, task_name: 'game_keys_read', selected_task_id: INSTANCE_ID,
       pipeline_override: generateTaskPipelineOverride(task, definition, controller.name, resource.name, state.globalOptionValues) }],
     normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-    ids.forEach((value) => state.registerTaskIdName(value, LABEL));
+    ids.forEach((value) => state.registerTaskIdName(value, LABEL, INSTANCE_ID));
     if (ids.length !== 1) throw new Error('键位读取任务提交失败。');
     useGameKeysReadStore.setState({ status: 'reading' });
     const outcome = await waitForTaskResult(ids[0], { signal });

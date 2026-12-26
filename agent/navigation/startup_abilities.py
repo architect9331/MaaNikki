@@ -40,12 +40,12 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 from task_control import task_time as time
-from vision import read_image
 
 from .ability import (
     Ability,
     HUD_WHITE,
     SLOTS,
+    VALID_ABILITY_PLANS,
     WHITE,
     deselect_wheel_slot,
     find_ability_in_list,
@@ -61,9 +61,11 @@ from .gingerbread_companion import (
     POSITION_TOLERANCE,
     badge_centres,
     clear_gingerbread_active,
+    color_mask as _color_mask,
     companion_state,
     main_centre,
     mark_gingerbread_active,
+    match_hud_ability_icon,
     observe as observe_gingerbread,
 )
 from .models import NavigationError
@@ -114,39 +116,15 @@ TOGGLE_ORDER: tuple[PersistentToggleSpec, ...] = (
 )
 
 
-def _color_mask(bgr: np.ndarray, bounds: tuple[list[int], list[int]]) -> np.ndarray:
-    return cv2.inRange(
-        cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV),
-        np.array(bounds[0], dtype=np.uint8),
-        np.array(bounds[1], dtype=np.uint8),
-    )
-
-
 def hud_ability_matches(runtime, group: WheelGroupSpec, frame=None) -> bool:
     """Recognize whether ``group`` is currently equipped on the main HUD button."""
-    data = runtime.ui.asset_definition(group.icon)
-    from daily.ui import catalog
-    template_rel = data.get("template") or catalog(runtime.ui.resource)["assets"][group.icon]["template"]
-    if isinstance(template_rel, list):
-        template_rel = template_rel[0] if template_rel else ""
-    if not template_rel:
-        return False
-    path = runtime.ui.asset_path(template_rel)
-    image = read_image(path)
-    target_frame = runtime.capture() if frame is None else frame
-    if image is None or target_frame is None:
-        return False
-    x, y, w, h = runtime.ui.roi("AreaAbilityButton")
-    scale = 0.73 * 2 / 3
-    tmpl = cv2.resize(_color_mask(image, group.wheel_color), None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-    patch = _color_mask(target_frame[y:y + h, x:x + w], group.hud_color)
-    if patch.shape[0] < tmpl.shape[0] or patch.shape[1] < tmpl.shape[1]:
-        return False
-    bx, by, bw, bh = cv2.boundingRect(tmpl)
-    if not bw or not bh:
-        return False
-    score = float(cv2.matchTemplate(patch, tmpl[by:by + bh, bx:bx + bw], cv2.TM_CCORR_NORMED).max())
-    return score > 0.78
+    return match_hud_ability_icon(
+        runtime,
+        group.icon,
+        group.wheel_color,
+        group.hud_color,
+        frame=frame,
+    )
 
 
 def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: float) -> tuple[bool, dict]:
@@ -281,8 +259,8 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
     """
     if not groups:
         return {}
-    if type(plan) is not int or plan not in (1, 2, 3):
-        raise NavigationError("常驻能力方案设置无效，请选择方案一、二或三。")
+    if type(plan) is not int or plan not in VALID_ABILITY_PLANS:
+        raise NavigationError("常驻能力方案设置无效，请选择方案一至五。")
     if not runtime.main():
         raise NavigationError("未能回到游戏主界面，尚未开启常驻能力。")
     if len(groups) == 1 and hud_ability_matches(runtime, groups[0], runtime.capture()):
@@ -608,11 +586,13 @@ def _activate_forest_light(runtime, group: WheelGroupSpec, event) -> None:
 
 
 def _parse_plan(value, fallback: int = 3) -> int:
+    if isinstance(value, bool):
+        return 0
     try:
         parsed = int(value)
     except (TypeError, ValueError):
         return fallback
-    return parsed if parsed in (1, 2, 3) else 0
+    return parsed if parsed in VALID_ABILITY_PLANS else 0
 
 
 def ensure_persistent_abilities(runtime, options: dict, *, events: list[dict] | None = None) -> bool:
@@ -632,14 +612,14 @@ def ensure_persistent_abilities(runtime, options: dict, *, events: list[dict] | 
     def plan_for_group(group_key: str) -> int:
         if per_ability_plan and group_key in group_plan_map:
             return _parse_plan(group_plan_map.get(group_key), fallback=0)
-        return default_plan if default_plan in (1, 2, 3) else 3
+        return default_plan
 
     batches_by_plan: dict[int, list[PersistentToggleSpec]] = {}
     plan_order: list[int] = []
     for spec in selected:
         target_plan = plan_for_group(spec.group_key)
-        if target_plan not in (1, 2, 3):
-            raise NavigationError(f"「{GROUPS[spec.group_key].label}」的能力方案设置无效，请选择方案一、二或三。")
+        if target_plan not in VALID_ABILITY_PLANS:
+            raise NavigationError(f"「{GROUPS[spec.group_key].label}」的能力方案设置无效，请选择方案一至五。")
         if target_plan not in batches_by_plan:
             batches_by_plan[target_plan] = []
             plan_order.append(target_plan)

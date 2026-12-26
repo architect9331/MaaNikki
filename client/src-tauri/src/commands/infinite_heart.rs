@@ -1,10 +1,8 @@
 //! Infinite Heart (无限之心) catalog and per-UID scan/override persistence.
 use super::{
-    account_state::{
-        bump_account_state_revision, read_json, read_role, update_role, valid_account_key,
-    },
+    account_state::{bump_account_state_revision, read_role, update_role, valid_account_key},
     data_update::resolve_data_file,
-    utils::get_app_data_dir,
+    utils::{get_app_data_dir, read_json},
 };
 use serde_json::{json, Value};
 

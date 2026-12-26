@@ -124,6 +124,64 @@ export function WardrobeBrowser({ refreshToken }: { refreshToken: number }) {
     [suits, selectedSuitId],
   );
 
+  const tagEntries = useMemo(
+    () =>
+      Object.entries(payload?.catalog.tag_names ?? {}).sort((a, b) => Number(a[0]) - Number(b[0])),
+    [payload],
+  );
+
+  const filteredPieces = useMemo(() => {
+    if (view !== 'pieces') return [];
+    return pieces.filter((p) => {
+      const lv = p.inferred ? 11 : p.groupId ? (settings.levels[p.groupId] ?? null) : null;
+      return (qualityFilter === 'all' || String(p.quality) === qualityFilter)
+        && (majorFilter === 'all' || String(p.major) === majorFilter)
+        && (tagFilter === 'all' || p.tags.includes(Number(tagFilter)))
+        && (partFilter === 'all' || String(p.partCode) === partFilter)
+        && (statusFilter === 'all'
+          || statusFilter === 'owned' && p.owned
+          || statusFilter === 'unowned' && !p.owned
+          || statusFilter === 'refreshed' && p.owned && lv === 11
+          || statusFilter === 'unknown_lv' && p.owned && lv === null
+          || statusFilter === 'chest_missing' && !p.owned && (p.source ?? '').includes('宝箱'))
+        && (!q || p.name.includes(q) || (p.suitName ?? '').includes(q) || (p.source ?? '').includes(q));
+    });
+  }, [view, pieces, settings.levels, qualityFilter, majorFilter, tagFilter, partFilter, statusFilter, q]);
+
+  const {
+    completeSuitsCount,
+    unlockedEvoCount,
+    totalEvoCount,
+    ownedPiecesCount,
+    refreshedGroupsCount,
+  } = useMemo(() => {
+    let completeSuits = 0;
+    let unlockedEvo = 0;
+    let totalEvo = 0;
+    for (const s of suits) {
+      if (s.complete) completeSuits += 1;
+      unlockedEvo += s.evoUnlocked;
+      totalEvo += s.evoTotal;
+    }
+    let ownedPieces = 0;
+    for (const p of pieces) {
+      if (p.owned) ownedPieces += 1;
+    }
+    let refreshedGroups = 0;
+    if (profile) {
+      for (const g of profile.groups) {
+        if (g.level === 11) refreshedGroups += 1;
+      }
+    }
+    return {
+      completeSuitsCount: completeSuits,
+      unlockedEvoCount: unlockedEvo,
+      totalEvoCount: totalEvo,
+      ownedPiecesCount: ownedPieces,
+      refreshedGroupsCount: refreshedGroups,
+    };
+  }, [suits, pieces, profile]);
+
   if (loading && !payload) {
     return (
       <div className="flex items-center justify-center gap-2 py-16 text-sm text-text-secondary">
@@ -135,27 +193,6 @@ export function WardrobeBrowser({ refreshToken }: { refreshToken: number }) {
     return <p className={clsx(card, 'text-sm text-text-secondary')}>暂时无法加载衣柜记录，读取衣柜后点右上角刷新。</p>;
   }
 
-  const tagEntries = Object.entries(payload.catalog.tag_names ?? {}).sort((a, b) => Number(a[0]) - Number(b[0]));
-  const filteredPieces = pieces.filter((p) => {
-    const lv = p.inferred ? 11 : p.groupId ? (settings.levels[p.groupId] ?? null) : null;
-    return (qualityFilter === 'all' || String(p.quality) === qualityFilter)
-      && (majorFilter === 'all' || String(p.major) === majorFilter)
-      && (tagFilter === 'all' || p.tags.includes(Number(tagFilter)))
-      && (partFilter === 'all' || String(p.partCode) === partFilter)
-      && (statusFilter === 'all'
-        || statusFilter === 'owned' && p.owned
-        || statusFilter === 'unowned' && !p.owned
-        || statusFilter === 'refreshed' && p.owned && lv === 11
-        || statusFilter === 'unknown_lv' && p.owned && lv === null
-        || statusFilter === 'chest_missing' && !p.owned && (p.source ?? '').includes('宝箱'))
-      && (!q || p.name.includes(q) || (p.suitName ?? '').includes(q) || (p.source ?? '').includes(q));
-  });
-
-  const completeSuitsCount = suits.filter((s) => s.complete).length;
-  const unlockedEvoCount = suits.reduce((sum, s) => sum + s.evoUnlocked, 0);
-  const totalEvoCount = suits.reduce((sum, s) => sum + s.evoTotal, 0);
-  const ownedPiecesCount = pieces.filter((p) => p.owned).length;
-  const refreshedGroupsCount = profile.groups.filter((g) => g.level === 11).length;
   const pageStep = view === 'suits' ? SUIT_PAGE_SIZE : PIECE_PAGE_SIZE;
   const totalCount = view === 'suits' ? filteredSuits.length : filteredPieces.length;
 

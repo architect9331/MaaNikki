@@ -8,6 +8,22 @@ from copy import deepcopy
 MODEL_ONLY_PARTS = {"413"}
 
 
+def wardrobe_snapshot(role: dict) -> dict:
+    """Return the active wardrobe scan snapshot (complete inventory preferred over last_scan)."""
+    wardrobe = role.get("wardrobe") or {}
+    snapshot = wardrobe.get("inventory") if (wardrobe.get("inventory") or {}).get("complete") else (
+        wardrobe.get("last_scan") or wardrobe.get("inventory") or {})
+    return snapshot if isinstance(snapshot, dict) else {}
+
+
+def wardrobe_snapshot_key(role: dict) -> str:
+    """Return a compact baseline version key for the active wardrobe snapshot."""
+    snapshot = wardrobe_snapshot(role)
+    if not snapshot:
+        return ""
+    return f"{snapshot.get('updated_at') or ''}:{snapshot.get('scanned_count') or 0}"
+
+
 def ordered_prefix(state, layout):
     """Reuse only the contiguous prefix actually read from the list's top.
 

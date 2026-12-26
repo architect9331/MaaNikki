@@ -9,14 +9,8 @@ use std::sync::{
 };
 use std::time::Duration;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 
-const HOST: &str = "myl.nuanpaper.com";
-const MAP_URL: &str = "https://myl.nuanpaper.com/tools/map";
-// The map page waits on its spawner list, which can take ~19 s from outside mainland China and
-// trips the page's own 15 s timeout, leaving it stuck at 99 %. The home page sets the same
-// momoToken/momoNid and loads quickly everywhere, so login uses it and keep-alive falls back to it.
-const HOME_URL: &str = "https://myl.nuanpaper.com/home";
 const KEEPALIVE_INTERVAL_SECS: i64 = 3 * 3600;
 const KEEPALIVE_FAILURE_COOLDOWN_SECS: i64 = 10 * 60;
 const KEEPALIVE_PERIODIC_RETRY_SECS: i64 = 30 * 60;
@@ -24,7 +18,169 @@ const KEEPALIVE_RECENT_SUCCESS_SECS: i64 = 20;
 const KEEPALIVE_TIMEOUT_SECS: u64 = 25;
 const KEEPALIVE_PAGE_DWELL_MS: u64 = 6000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PearpalServer {
+    Cn,
+    Global,
+}
+
+impl PearpalServer {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Cn => "cn",
+            Self::Global => "global",
+        }
+    }
+
+    pub(super) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "cn" => Some(Self::Cn),
+            "global" => Some(Self::Global),
+            _ => None,
+        }
+    }
+
+    pub(super) fn from_host(host: &str) -> Option<Self> {
+        match host {
+            "myl.nuanpaper.com" => Some(Self::Cn),
+            "pearpal.infoldgames.com" => Some(Self::Global),
+            _ => None,
+        }
+    }
+
+    pub(super) fn other(self) -> Self {
+        match self {
+            Self::Cn => Self::Global,
+            Self::Global => Self::Cn,
+        }
+    }
+
+    pub(super) fn web_host(self) -> &'static str {
+        match self {
+            Self::Cn => "myl.nuanpaper.com",
+            Self::Global => "pearpal.infoldgames.com",
+        }
+    }
+
+    fn cookie_domain(self) -> &'static str {
+        match self {
+            Self::Cn => ".nuanpaper.com",
+            Self::Global => ".infoldgames.com",
+        }
+    }
+
+    // The map page waits on its spawner list, which can take ~19 s from outside mainland China and
+    // trips the page's own 15 s timeout, leaving it stuck at 99 %. The home page sets the same
+    // momoToken/momoNid and loads quickly everywhere, so login uses it and keep-alive falls back to it.
+    pub(super) fn home_url(self) -> &'static str {
+        match self {
+            Self::Cn => "https://myl.nuanpaper.com/home",
+            Self::Global => "https://pearpal.infoldgames.com/home",
+        }
+    }
+
+    pub(super) fn map_url(self) -> &'static str {
+        match self {
+            Self::Cn => "https://myl.nuanpaper.com/tools/map",
+            Self::Global => "https://pearpal.infoldgames.com/tools/map",
+        }
+    }
+
+    pub(super) fn api_base(self) -> &'static str {
+        match self {
+            Self::Cn => "https://myl-api.nuanpaper.com",
+            Self::Global => "https://pearpal-api.infoldgames.com",
+        }
+    }
+
+    pub(super) fn client_id(self) -> u64 {
+        match self {
+            Self::Cn => 1106,
+            Self::Global => 1116,
+        }
+    }
+
+    fn window_title(self) -> &'static str {
+        match self {
+            Self::Cn => "美鸭梨登录",
+            Self::Global => "美鸭梨登录（国际服）",
+        }
+    }
+
+    fn webview_dir_rel(self) -> &'static str {
+        // Keep CN on the legacy path so existing users retain their browser keep-alive session.
+        match self {
+            Self::Cn => "cache/pearpal-webview",
+            Self::Global => "cache/pearpal-webview-global",
+        }
+    }
+
+    fn clear_flag_name(self) -> &'static str {
+        match self {
+            Self::Cn => "clear_cn.flag",
+            Self::Global => "clear_global.flag",
+        }
+    }
+
+    pub(super) fn allows_zone_id(self, zone_id: u64) -> bool {
+        match self {
+            Self::Cn => zone_id == 1,
+            Self::Global => matches!(zone_id, 2 | 4 | 6 | 8),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GameRegion {
+    Cn,
+    Eu,
+    Asia,
+    Na,
+    Tw,
+}
+
+impl GameRegion {
+    pub(super) fn from_zone_id(zone_id: u64) -> Option<Self> {
+        match zone_id {
+            1 => Some(Self::Cn),
+            2 => Some(Self::Eu),
+            4 => Some(Self::Asia),
+            6 => Some(Self::Na),
+            8 => Some(Self::Tw),
+            _ => None,
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Cn => "CN",
+            Self::Eu => "EU",
+            Self::Asia => "ASIA",
+            Self::Na => "NA",
+            Self::Tw => "TW",
+        }
+    }
+}
+
+/// Decrypted credentials shared internally with read-only workers.
+/// Intentionally does not implement `Debug` so tokens are never logged.
+#[derive(Clone)]
+pub(super) struct PearpalCredentials {
+    pub(super) server: PearpalServer,
+    pub(super) token: String,
+    pub(super) openid: String,
+    pub(super) generation: u64,
+}
+
+struct RoleInfo {
+    uid: String,
+    zone_id: Option<u64>,
+    region: Option<GameRegion>,
+}
+
 static LOGIN_GENERATION: AtomicU64 = AtomicU64::new(0);
+static LOGIN_WINDOW_SERVER: Mutex<Option<PearpalServer>> = Mutex::new(None);
+static LOGIN_EVENTS: OnceLock<watch::Sender<u64>> = OnceLock::new();
 static LOGIN_WRITE: Mutex<()> = Mutex::new(());
 static KEEPALIVE_RUN: OnceLock<AsyncMutex<()>> = OnceLock::new();
 static KEEPALIVE_WAIT: Mutex<Option<(u64, oneshot::Sender<Result<KeepAliveCapture, String>>)>> =
@@ -66,12 +222,222 @@ fn keepalive_mutex() -> &'static AsyncMutex<()> {
     KEEPALIVE_RUN.get_or_init(|| AsyncMutex::new(()))
 }
 
+fn login_events_tx() -> &'static watch::Sender<u64> {
+    LOGIN_EVENTS.get_or_init(|| watch::channel(0).0)
+}
+
+fn notify_login_changed() {
+    login_events_tx().send_modify(|v| *v = v.wrapping_add(1));
+}
+
+pub(super) fn subscribe_login_changes() -> watch::Receiver<u64> {
+    login_events_tx().subscribe()
+}
+
 fn directory() -> Result<PathBuf, String> {
     Ok(super::utils::get_app_data_dir()?.join("config/map-mask"))
 }
 
-fn webview_data_dir() -> Result<PathBuf, String> {
-    Ok(super::utils::get_app_data_dir()?.join("cache/pearpal-webview"))
+fn webview_data_dir(server: PearpalServer) -> Result<PathBuf, String> {
+    Ok(super::utils::get_app_data_dir()?.join(server.webview_dir_rel()))
+}
+
+fn clear_flag_path(server: PearpalServer) -> Result<PathBuf, String> {
+    Ok(directory()?.join(server.clear_flag_name()))
+}
+
+fn is_safe_credential_byte(byte: u8) -> bool {
+    byte.is_ascii_graphic()
+        && !matches!(byte, b';' | b'&' | b'?' | b'#' | b'\\' | b'"' | b'\'')
+}
+
+fn parse_handover_token(raw: &str) -> Result<String, String> {
+    if raw.len() > 8192 || raw.bytes().any(|b| b.is_ascii_control()) {
+        return Err("登录信息格式无效。".into());
+    }
+    let trimmed = raw.trim();
+    let candidate = if trimmed.starts_with('{') {
+        let parsed: Value = serde_json::from_str(trimmed).map_err(|_| "登录信息格式无效。")?;
+        parsed["token"]
+            .as_str()
+            .ok_or("登录信息格式无效。")?
+            .to_owned()
+    } else if trimmed.starts_with('"') {
+        serde_json::from_str::<String>(trimmed).map_err(|_| "登录信息格式无效。")?
+    } else {
+        raw.to_owned()
+    };
+    if candidate.is_empty()
+        || candidate.len() > 4096
+        || !candidate.bytes().all(is_safe_credential_byte)
+    {
+        return Err("登录信息格式无效。".into());
+    }
+    Ok(candidate)
+}
+
+fn parse_handover_openid(raw: &str) -> Result<String, String> {
+    if raw.len() > 1024 || raw.bytes().any(|b| b.is_ascii_control()) {
+        return Err("登录信息格式无效。".into());
+    }
+    let trimmed = raw.trim();
+    let nid: Value = if trimmed.starts_with('{') || trimmed.starts_with('"') {
+        serde_json::from_str(trimmed).map_err(|_| "登录账号格式无效。")?
+    } else {
+        Value::String(raw.to_owned())
+    };
+    let nid = if nid.is_object() {
+        nid.get("nid")
+            .or_else(|| nid.get("openid"))
+            .or_else(|| nid.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null)
+    } else {
+        nid
+    };
+    let openid = match nid {
+        Value::String(value) => value,
+        Value::Number(value) => value.to_string(),
+        _ => return Err("登录账号格式无效。".into()),
+    };
+    if openid.is_empty() || openid.len() > 128 || !openid.bytes().all(is_safe_credential_byte) {
+        return Err("登录账号格式无效。".into());
+    }
+    Ok(openid)
+}
+
+fn parse_credentials_payload(value: &Value, generation: u64) -> Result<PearpalCredentials, String> {
+    let server = match value.get("server").and_then(Value::as_str) {
+        Some(raw) => PearpalServer::parse(raw).ok_or("美鸭梨服务器配置无效，请重新登录。")?,
+        // Legacy login.dat predating multi-server support always belongs to CN.
+        None => PearpalServer::Cn,
+    };
+    let token = value
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(is_safe_credential_byte))
+        .ok_or("请重新登录美鸭梨。")?
+        .to_owned();
+    let openid = value
+        .get("openid")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && s.bytes().all(is_safe_credential_byte))
+        .ok_or("请重新登录美鸭梨。")?
+        .to_owned();
+    Ok(PearpalCredentials {
+        server,
+        token,
+        openid,
+        generation,
+    })
+}
+
+fn build_credential_script(
+    server: PearpalServer,
+    clear_session: bool,
+    keepalive_require_fresh: Option<bool>,
+) -> String {
+    let host = server.web_host();
+    let cookie_domain = server.cookie_domain();
+    let is_keepalive = keepalive_require_fresh.is_some();
+    let require_fresh = keepalive_require_fresh.unwrap_or(false);
+    let poll_ms = if is_keepalive { 800 } else { 1000 };
+    format!(
+        r#"
+(() => {{
+  if (location.hostname !== '{host}' || window.top !== window) return;
+  const clearCookies = () => {{
+    const expired = 'expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+    for (const key of ['momoToken', 'momoNid']) {{
+      document.cookie = key + '=; ' + expired;
+      document.cookie = key + '=; ' + expired + '; domain={cookie_domain}';
+    }}
+  }};
+  if ({clear_session} && !sessionStorage.getItem('__maanikki_switch_cleared')) {{
+    sessionStorage.setItem('__maanikki_switch_cleared', '1');
+    localStorage.removeItem('momoToken');
+    localStorage.removeItem('momoNid');
+    clearCookies();
+  }}
+  const readCookieMap = () => {{
+    const map = Object.create(null);
+    const raw = document.cookie || '';
+    for (const part of raw.split(';')) {{
+      const eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      const name = part.slice(0, eq).trim();
+      if (name !== 'momoToken' && name !== 'momoNid') continue;
+      const val = part.slice(eq + 1).trim();
+      if (!val) continue;
+      try {{
+        map[name] = decodeURIComponent(val);
+      }} catch {{
+        map[name] = val;
+      }}
+    }}
+    return map;
+  }};
+  const collectCandidates = () => {{
+    const out = [];
+    const seen = new Set();
+    const push = (t, n) => {{
+      if (!t || !n) return;
+      const key = t + '\0' + n;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push([t, n, key]);
+    }};
+    const lsToken = localStorage.getItem('momoToken');
+    const lsNid = localStorage.getItem('momoNid');
+    push(lsToken, lsNid);
+    const ck = readCookieMap();
+    push(ck.momoToken, ck.momoNid);
+    return out;
+  }};
+  const isKeepalive = {is_keepalive};
+  const requireFresh = {require_fresh};
+  const dwellMs = {KEEPALIVE_PAGE_DWELL_MS};
+  const initialKeys = new Set(collectCandidates().map((entry) => entry[2]));
+  let loadCompleteAt = document.readyState === 'complete' ? Date.now() : 0;
+  if (!loadCompleteAt) {{
+    window.addEventListener('load', () => {{
+      if (!loadCompleteAt) loadCompleteAt = Date.now();
+    }}, {{ once: true }});
+  }}
+  let busy = false;
+  const failedPairs = new Set();
+  const timer = setInterval(async () => {{
+    if (busy || !window.__TAURI_INTERNALS__) return;
+    if (!loadCompleteAt && document.readyState === 'complete') {{
+      loadCompleteAt = Date.now();
+    }}
+    const candidates = collectCandidates();
+    if (!candidates.length) return;
+    let chosen = null;
+    for (const entry of candidates) {{
+      if (failedPairs.has(entry[2])) continue;
+      if (isKeepalive && !requireFresh && initialKeys.has(entry[2])) {{
+        if (!loadCompleteAt || Date.now() - loadCompleteAt < dwellMs) continue;
+      }}
+      chosen = entry;
+      break;
+    }}
+    if (!chosen) return;
+    busy = true;
+    try {{
+      await window.__TAURI_INTERNALS__.invoke('pearpal_complete_login', {{
+        momoToken: chosen[0],
+        momoNid: chosen[1],
+      }});
+      clearInterval(timer);
+    }} catch {{
+      failedPairs.add(chosen[2]);
+      busy = false;
+    }}
+  }}, {poll_ms});
+}})();
+"#
+    )
 }
 
 fn desktop(window: &WebviewWindow) -> Result<(), String> {
@@ -90,7 +456,7 @@ pub(super) fn is_auth_failure(response: &Value) -> bool {
     if code == 0 {
         return false;
     }
-    if code == 401 {
+    if matches!(code, 401 | 1801) {
         return true;
     }
     let text = response["info"]
@@ -125,6 +491,7 @@ pub(super) fn is_auth_failure(response: &Value) -> bool {
         || text.contains("请先登录")
         || text.contains("请重新登录")
         || text.contains("not logged")
+        || text.contains("need login")
         || text.contains("login required")
 }
 
@@ -151,9 +518,11 @@ pub(super) fn known_uid() -> Option<String> {
 }
 
 // Shared internally with the read-only resonance/map workers; never exposed through IPC.
-pub(super) fn credentials() -> Result<Value, String> {
+pub(super) fn credentials_v2() -> Result<PearpalCredentials, String> {
     let _guard = LOGIN_WRITE.lock().map_err(|_| "无法读取美鸭梨登录信息。")?;
-    credentials_unlocked()
+    let generation = LOGIN_GENERATION.load(Ordering::SeqCst);
+    let raw = credentials_unlocked()?;
+    parse_credentials_payload(&raw, generation)
 }
 
 fn credentials_unlocked() -> Result<Value, String> {
@@ -165,10 +534,32 @@ fn credentials_unlocked() -> Result<Value, String> {
     result
 }
 
-pub(super) fn merge_status(patch: Value) -> bool {
+fn current_logged_server_unlocked(folder: &std::path::Path) -> Option<PearpalServer> {
+    if folder.join("login.dat").is_file() {
+        if let Ok(raw) = credentials_unlocked() {
+            if let Ok(creds) = parse_credentials_payload(&raw, 0) {
+                return Some(creds.server);
+            }
+        }
+        let status = read_status_unlocked(folder);
+        return status
+            .get("server")
+            .and_then(Value::as_str)
+            .and_then(PearpalServer::parse)
+            .or(Some(PearpalServer::Cn));
+    }
+    None
+}
+
+fn merge_status_inner(expected_generation: Option<u64>, patch: Value) -> bool {
     let Ok(_guard) = LOGIN_WRITE.lock() else {
         return false;
     };
+    if let Some(expected) = expected_generation {
+        if LOGIN_GENERATION.load(Ordering::SeqCst) != expected {
+            return false;
+        }
+    }
     let Ok(folder) = directory() else {
         return false;
     };
@@ -198,11 +589,28 @@ pub(super) fn merge_status(patch: Value) -> bool {
     super::utils::write_atomic(&status_path, Value::Object(map).to_string()).is_ok()
 }
 
-async fn fetch_role_uid(client: &reqwest::Client, token: &str, openid: &str) -> Option<String> {
+pub(super) fn merge_status(patch: Value) -> bool {
+    merge_status_inner(None, patch)
+}
+
+pub(super) fn merge_status_if_current(expected_generation: u64, patch: Value) -> bool {
+    merge_status_inner(Some(expected_generation), patch)
+}
+
+async fn fetch_role_info(
+    client: &reqwest::Client,
+    server: PearpalServer,
+    token: &str,
+    openid: &str,
+) -> Option<RoleInfo> {
     let info: Value = client
-        .post("https://myl-api.nuanpaper.com/v1/strategy/user/info/get")
+        .post(format!("{}/v1/strategy/user/info/get", server.api_base()))
         .timeout(Duration::from_secs(8))
-        .json(&json!({ "client_id": 1106, "token": token, "openid": openid }))
+        .json(&json!({
+            "client_id": server.client_id(),
+            "token": token,
+            "openid": openid
+        }))
         .send()
         .await
         .ok()?
@@ -214,16 +622,24 @@ async fn fetch_role_uid(client: &reqwest::Client, token: &str, openid: &str) -> 
     if info["code"].as_i64() != Some(0) {
         return None;
     }
-    let uid = match &info["data"]["role"]["uid"] {
-        Value::String(uid) => uid.clone(),
+    let role = &info["data"]["role"];
+    let uid = match &role["uid"] {
+        Value::String(uid) => uid.trim().to_owned(),
         Value::Number(uid) => uid.to_string(),
         _ => return None,
     };
-    if !uid.is_empty() && uid.bytes().all(|c| c.is_ascii_digit()) {
-        Some(uid)
-    } else {
-        None
+    if uid.is_empty() || uid == "0" || !uid.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
     }
+    let zone_id = role["zone_id"]
+        .as_u64()
+        .or_else(|| role["zone_id"].as_str().and_then(|s| s.parse().ok()));
+    let region = zone_id.and_then(GameRegion::from_zone_id);
+    Some(RoleInfo {
+        uid,
+        zone_id,
+        region,
+    })
 }
 
 fn cancel_keepalive_window(app: &tauri::AppHandle) -> bool {
@@ -388,12 +804,16 @@ fn protect(_bytes: &[u8]) -> Result<Vec<u8>, String> {
 pub fn pearpal_status(window: WebviewWindow) -> Result<Value, String> {
     desktop(&window)?;
     let folder = directory()?;
+    let has_login = folder.join("login.dat").is_file();
     let mut status: Value = std::fs::read(folder.join("status.json"))
         .ok()
         .and_then(|raw| serde_json::from_slice(&raw).ok())
         .filter(|value: &Value| value.is_object())
         .unwrap_or_else(|| json!({}));
-    status["has_login"] = json!(folder.join("login.dat").is_file());
+    status["has_login"] = json!(has_login);
+    if has_login && status.get("server").and_then(Value::as_str).is_none() {
+        status["server"] = json!(PearpalServer::Cn.as_str());
+    }
     let keepalive_active = KEEPALIVE_TRACKER
         .lock()
         .map(|tracker| tracker.active)
@@ -407,13 +827,28 @@ pub async fn pearpal_open_login(
     app: tauri::AppHandle,
     window: WebviewWindow,
     switch_account: Option<bool>,
+    server: Option<String>,
 ) -> Result<(), String> {
     desktop(&window)?;
     if !cfg!(any(windows, target_os = "macos")) {
         return Err("美鸭梨登录支持 Windows 和 macOS。".into());
     }
-    let clear_session = switch_account.unwrap_or(false);
-    let login_url: tauri::Url = HOME_URL.parse().unwrap();
+    let target_server = match server.as_deref() {
+        Some(raw) => PearpalServer::parse(raw).ok_or("不支持的美鸭梨服务器。")?,
+        None => {
+            let folder = directory()?;
+            let _guard = LOGIN_WRITE.lock().map_err(|_| "无法读取美鸭梨登录状态。")?;
+            current_logged_server_unlocked(&folder).unwrap_or(PearpalServer::Cn)
+        }
+    };
+    if target_server == PearpalServer::Global && !cfg!(windows) {
+        return Err("国际服美鸭梨暂仅支持 Windows。".into());
+    }
+
+    let flag_path = clear_flag_path(target_server)?;
+    let pending_clear = flag_path.is_file();
+    let clear_session = switch_account.unwrap_or(false) || pending_clear;
+    let login_url: tauri::Url = target_server.home_url().parse().unwrap();
 
     // Never compete with an active background keep-alive window.
     LOGIN_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -422,54 +857,32 @@ pub async fn pearpal_open_login(
     }
 
     if let Some(login) = app.get_webview_window("pearpal-login") {
-        if clear_session {
-            let _ = login.clear_all_browsing_data();
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let _ = login.navigate(login_url);
+        let existing_server = LOGIN_WINDOW_SERVER.lock().ok().and_then(|guard| *guard);
+        if existing_server == Some(target_server) {
+            if clear_session {
+                let _ = login.clear_all_browsing_data();
+                let _ = std::fs::remove_file(&flag_path);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let _ = login.navigate(login_url);
+            }
+            let _ = login.show();
+            let _ = login.set_focus();
+            return Ok(());
         }
-        let _ = login.show();
-        let _ = login.set_focus();
-        return Ok(());
+        let _ = login.close();
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let data = webview_data_dir()?;
+
+    let data = webview_data_dir(target_server)?;
     std::fs::create_dir_all(&data).map_err(|_| "无法创建美鸭梨登录目录。")?;
-    let script = format!(
-        r#"
-(() => {{
-  if (location.hostname !== 'myl.nuanpaper.com' || window.top !== window) return;
-  if ({clear_session} && !sessionStorage.getItem('__maanikki_switch_cleared')) {{
-    sessionStorage.setItem('__maanikki_switch_cleared', '1');
-    localStorage.removeItem('momoToken');
-    localStorage.removeItem('momoNid');
-  }}
-  let busy = false;
-  let lastFailed = '';
-  const timer = setInterval(async () => {{
-    if (busy || !window.__TAURI_INTERNALS__) return;
-    const momoToken = localStorage.getItem('momoToken');
-    const momoNid = localStorage.getItem('momoNid');
-    if (!momoToken || !momoNid) return;
-    const pair = momoToken + '\0' + momoNid;
-    if (pair === lastFailed) return;
-    busy = true;
-    try {{
-      await window.__TAURI_INTERNALS__.invoke('pearpal_complete_login', {{ momoToken, momoNid }});
-      clearInterval(timer);
-    }} catch {{
-      lastFailed = pair;
-      busy = false;
-    }}
-  }}, 1000);
-}})();
-"#
-    );
+    let script = build_credential_script(target_server, clear_session, None);
     if clear_session {
         let login = WebviewWindowBuilder::new(
             &app,
             "pearpal-login",
             WebviewUrl::External("about:blank".parse().unwrap()),
         )
-        .title("美鸭梨登录")
+        .title(target_server.window_title())
         .inner_size(1100.0, 760.0)
         .min_inner_size(800.0, 600.0)
         .visible(false)
@@ -478,7 +891,11 @@ pub async fn pearpal_open_login(
         .on_navigation(|url| url.scheme() == "https" || url.as_str() == "about:blank")
         .build()
         .map_err(|_| "美鸭梨登录窗口创建失败。")?;
+        if let Ok(mut guard) = LOGIN_WINDOW_SERVER.lock() {
+            *guard = Some(target_server);
+        }
         let _ = login.clear_all_browsing_data();
+        let _ = std::fs::remove_file(&flag_path);
         tokio::time::sleep(Duration::from_millis(200)).await;
         login
             .navigate(login_url)
@@ -487,7 +904,7 @@ pub async fn pearpal_open_login(
         let _ = login.set_focus();
     } else {
         WebviewWindowBuilder::new(&app, "pearpal-login", WebviewUrl::External(login_url))
-            .title("美鸭梨登录")
+            .title(target_server.window_title())
             .inner_size(1100.0, 760.0)
             .min_inner_size(800.0, 600.0)
             .data_directory(data)
@@ -495,6 +912,9 @@ pub async fn pearpal_open_login(
             .on_navigation(|url| url.scheme() == "https")
             .build()
             .map_err(|_| "美鸭梨登录窗口创建失败。")?;
+        if let Ok(mut guard) = LOGIN_WINDOW_SERVER.lock() {
+            *guard = Some(target_server);
+        }
     }
     Ok(())
 }
@@ -527,51 +947,38 @@ async fn complete_login(
     let label = window.label().to_string();
     let is_keepalive = label == "pearpal-keepalive";
     let generation = LOGIN_GENERATION.load(Ordering::SeqCst);
-    if !matches!(label.as_str(), "pearpal-login" | "pearpal-keepalive")
-        || window
-            .url()
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .as_deref()
-            != Some(HOST)
-    {
+    if !matches!(label.as_str(), "pearpal-login" | "pearpal-keepalive") {
         return Err("登录来源无效。".into());
     }
-    if momo_token.len() > 8192 || momo_nid.len() > 1024 {
-        return Err("登录信息格式无效。".into());
-    }
-    let token: Value = serde_json::from_str(&momo_token).map_err(|_| "登录信息格式无效。")?;
-    let token = token["token"]
-        .as_str()
-        .filter(|value| !value.is_empty() && value.len() <= 4096 && value.is_ascii())
-        .ok_or("登录信息格式无效。")?;
-    let nid: Value = serde_json::from_str(&momo_nid).unwrap_or(Value::String(momo_nid));
-    let nid = if nid.is_object() {
-        nid.get("nid")
-            .or_else(|| nid.get("openid"))
-            .or_else(|| nid.get("value"))
-            .cloned()
-            .unwrap_or(Value::Null)
-    } else {
-        nid
+    let Some(server) = window
+        .url()
+        .ok()
+        .and_then(|url| url.host_str().and_then(PearpalServer::from_host))
+    else {
+        return Err("登录来源无效。".into());
     };
-    let openid = match nid {
-        Value::String(value) => value,
-        Value::Number(value) => value.to_string(),
-        _ => return Err("登录账号格式无效。".into()),
-    };
-    if openid.is_empty() || openid.len() > 128 || !openid.is_ascii() {
-        return Err("登录账号格式无效。".into());
+    if server == PearpalServer::Global && !cfg!(windows) {
+        return Err("国际服美鸭梨暂仅支持 Windows。".into());
     }
-    let account = json!({ "token": token, "openid": openid });
+    let token = parse_handover_token(&momo_token)?;
+    let openid = parse_handover_openid(&momo_nid)?;
+    let account = json!({
+        "server": server.as_str(),
+        "token": token,
+        "openid": openid
+    });
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|_| "无法连接美鸭梨。")?;
     let response: Value = client
-        .post("https://myl-api.nuanpaper.com/v1/strategy/map/user/info")
-        .json(&json!({ "client_id": 1106, "token": token, "openid": openid }))
+        .post(format!("{}/v1/strategy/map/user/info", server.api_base()))
+        .json(&json!({
+            "client_id": server.client_id(),
+            "token": token,
+            "openid": openid
+        }))
         .send()
         .await
         .map_err(|_| "美鸭梨连接失败，请稍后重试。")?
@@ -593,7 +1000,12 @@ async fn complete_login(
         }
         return Err("登录已过期，请在美鸭梨页面重新登录。".into());
     }
-    let role_uid = fetch_role_uid(&client, token, &openid).await;
+    let role_info = fetch_role_info(&client, server, &token, &openid).await;
+    if let Some(zone_id) = role_info.as_ref().and_then(|role| role.zone_id) {
+        if !server.allows_zone_id(zone_id) {
+            return Err("美鸭梨绑定角色与所选服务器不匹配。".into());
+        }
+    }
     let encrypted = protect(&serde_json::to_vec(&account).map_err(|_| "无法保存登录信息。")?)?;
 
     let (credentials_changed, recovered_from_expired) = {
@@ -612,21 +1024,28 @@ async fn complete_login(
             .get("authenticated")
             .and_then(Value::as_bool)
             == Some(false);
-        let prev_creds = credentials_unlocked().ok();
+        let prev_creds = credentials_unlocked()
+            .ok()
+            .and_then(|raw| parse_credentials_payload(&raw, generation).ok());
+        let server_changed = prev_creds
+            .as_ref()
+            .is_some_and(|prev| prev.server != server);
         let changed = prev_creds.as_ref().is_none_or(|prev| {
-            prev["token"].as_str() != Some(token)
-                || prev["openid"].as_str() != Some(openid.as_str())
+            prev.server != server || prev.token != token || prev.openid != openid
         });
 
         super::utils::write_atomic(&folder.join("login.dat"), &encrypted)
             .map_err(|_| "无法保存登录信息。")?;
+        let _ = std::fs::remove_file(folder.join(server.clear_flag_name()));
+        LOGIN_GENERATION.fetch_add(1, Ordering::SeqCst);
 
         let now = chrono::Utc::now().timestamp();
-        let mut status = if is_keepalive {
+        let mut status = if is_keepalive && !server_changed {
             existing_status
         } else {
             serde_json::Map::new()
         };
+        status.insert("server".into(), json!(server.as_str()));
         status.insert("authenticated".into(), json!(true));
         status.insert("error".into(), json!(""));
         status.remove("needs_keepalive");
@@ -641,8 +1060,16 @@ async fn complete_login(
         }
         status.insert("updated_at".into(), json!(now));
         status.insert("last_keepalive_at".into(), json!(now));
-        if let Some(uid) = role_uid {
-            status.insert("uid".into(), json!(uid));
+        if let Some(role) = role_info {
+            status.insert("uid".into(), json!(role.uid));
+            if let Some(zone_id) = role.zone_id {
+                status.insert("zone_id".into(), json!(zone_id));
+            }
+            if let Some(region) = role.region {
+                status.insert("region".into(), json!(region.as_str()));
+            }
+        } else if server == PearpalServer::Cn && !status.contains_key("region") {
+            status.insert("region".into(), json!(GameRegion::Cn.as_str()));
         }
         let _ = super::utils::write_atomic(
             &folder.join("status.json"),
@@ -656,6 +1083,11 @@ async fn complete_login(
         tracker.last_failure_ts = 0;
     }
 
+    if !is_keepalive {
+        if let Ok(mut guard) = LOGIN_WINDOW_SERVER.lock() {
+            *guard = None;
+        }
+    }
     let _ = window.close();
 
     if is_keepalive {
@@ -669,11 +1101,11 @@ async fn complete_login(
             }
         }
         if recovered_from_expired || credentials_changed {
-            super::resonance::login_changed(&app);
+            notify_login_changed();
         }
         let _ = app.emit_to("main", "pearpal-status-updated", true);
     } else {
-        super::resonance::login_changed(&app);
+        notify_login_changed();
         let _ = app.emit_to("main", "pearpal-login-changed", true);
     }
     Ok(())
@@ -739,7 +1171,15 @@ async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepA
         KeepAliveReason::Manual => {}
     }
 
-    let Ok(data) = webview_data_dir() else {
+    let Ok(creds) = credentials_v2() else {
+        return KeepAliveOutcome::Skipped;
+    };
+    let server = creds.server;
+    if server == PearpalServer::Global && !cfg!(windows) {
+        return KeepAliveOutcome::Skipped;
+    }
+
+    let Ok(data) = webview_data_dir(server) else {
         return KeepAliveOutcome::Failed;
     };
     if std::fs::create_dir_all(&data).is_err() {
@@ -763,48 +1203,10 @@ async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepA
             .and_then(Value::as_bool)
             == Some(false);
 
-    let script = format!(
-        r#"
-(() => {{
-  if (location.hostname !== 'myl.nuanpaper.com' || window.top !== window) return;
-  const requireFresh = {require_fresh};
-  const dwellMs = {KEEPALIVE_PAGE_DWELL_MS};
-  const initialPair = (localStorage.getItem('momoToken') || '') + '\0' + (localStorage.getItem('momoNid') || '');
-  let loadCompleteAt = document.readyState === 'complete' ? Date.now() : 0;
-  if (!loadCompleteAt) {{
-    window.addEventListener('load', () => {{
-      if (!loadCompleteAt) loadCompleteAt = Date.now();
-    }}, {{ once: true }});
-  }}
-  let busy = false;
-  let lastFailed = '';
-  const timer = setInterval(async () => {{
-    if (busy || !window.__TAURI_INTERNALS__) return;
-    if (!loadCompleteAt && document.readyState === 'complete') {{
-      loadCompleteAt = Date.now();
-    }}
-    const momoToken = localStorage.getItem('momoToken');
-    const momoNid = localStorage.getItem('momoNid');
-    if (!momoToken || !momoNid) return;
-    const pair = momoToken + '\0' + momoNid;
-    if (pair === lastFailed) return;
-    if (!requireFresh && pair === initialPair) {{
-      if (!loadCompleteAt || Date.now() - loadCompleteAt < dwellMs) return;
-    }}
-    busy = true;
-    try {{
-      await window.__TAURI_INTERNALS__.invoke('pearpal_complete_login', {{ momoToken, momoNid }});
-      clearInterval(timer);
-    }} catch {{
-      lastFailed = pair;
-      busy = false;
-    }}
-  }}, 800);
-}})();
-"#
-    );
+    let script = build_credential_script(server, false, Some(require_fresh));
 
-    let map_url: tauri::Url = MAP_URL.parse().unwrap();
+    let map_url: tauri::Url = server.map_url().parse().unwrap();
+    let home_url: tauri::Url = server.home_url().parse().unwrap();
     let built = WebviewWindowBuilder::new(app, "pearpal-keepalive", WebviewUrl::External(map_url))
         .title("美鸭梨会话保活")
         .on_page_load(|_, payload| {
@@ -829,10 +1231,10 @@ async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepA
             let mut result =
                 tokio::time::timeout(Duration::from_secs(KEEPALIVE_TIMEOUT_SECS), &mut rx).await;
             if result.is_err() && LOGIN_GENERATION.load(Ordering::SeqCst) == generation {
-                // The map page did not hand over credentials in time (see HOME_URL); give the
+                // The map page did not hand over credentials in time (see home_url); give the
                 // home page one more full window before giving up.
                 log::info!("PearPal keep-alive: map page timed out, retrying on the home page");
-                if window.navigate(HOME_URL.parse().unwrap()).is_ok() {
+                if window.navigate(home_url).is_ok() {
                     result =
                         tokio::time::timeout(Duration::from_secs(KEEPALIVE_TIMEOUT_SECS), &mut rx)
                             .await;
@@ -950,17 +1352,21 @@ pub fn start_keepalive_worker(app: tauri::AppHandle) {
                     let authenticated = status.get("authenticated").and_then(Value::as_bool);
 
                     if needs_keepalive {
+                        let gen_before = LOGIN_GENERATION.load(Ordering::SeqCst);
                         match run_keepalive(&app, KeepAliveReason::OnAuthFailure).await {
                             KeepAliveOutcome::Refreshed { .. } => {
                                 log::info!("PearPal keep-alive recovered session on agent request");
                             }
                             KeepAliveOutcome::Failed | KeepAliveOutcome::Cooldown => {
-                                if merge_status(json!({
-                                    "authenticated": false,
-                                    "needs_keepalive": Value::Null,
-                                    "error": "美鸭梨登录已过期，请重新登录。",
-                                    "updated_at": chrono::Utc::now().timestamp(),
-                                })) {
+                                if merge_status_if_current(
+                                    gen_before,
+                                    json!({
+                                        "authenticated": false,
+                                        "needs_keepalive": Value::Null,
+                                        "error": "美鸭梨登录已过期，请重新登录。",
+                                        "updated_at": chrono::Utc::now().timestamp(),
+                                    }),
+                                ) {
                                     let _ = app.emit_to("main", "pearpal-login-changed", false);
                                 }
                             }
@@ -1009,18 +1415,33 @@ pub async fn pearpal_logout(app: tauri::AppHandle, window: WebviewWindow) -> Res
         tracker.last_success_ts = 0;
         tracker.last_failure_ts = 0;
     }
-    {
+    let active_server = {
         let _guard = LOGIN_WRITE.lock().map_err(|_| "无法清理登录信息。")?;
+        let folder = directory()?;
+        let server = current_logged_server_unlocked(&folder).unwrap_or(PearpalServer::Cn);
         for name in ["login.dat", "status.json"] {
-            let path = directory()?.join(name);
+            let path = folder.join(name);
             if path.exists() {
                 std::fs::remove_file(path).map_err(|_| "清理美鸭梨登录信息失败。")?;
             }
         }
         forget_protected();
-    }
+        server
+    };
     let _ = app.emit_to("main", "pearpal-login-changed", false);
-    super::resonance::login_changed(&app);
+    notify_login_changed();
+
+    // Clear the other server's WebView cache on disk if present; if Windows WebView2 still holds a
+    // file lock, leave a clear flag so the next login to that server wipes browsing data first.
+    let other_server = active_server.other();
+    if let Ok(other_dir) = webview_data_dir(other_server) {
+        if other_dir.exists() && std::fs::remove_dir_all(&other_dir).is_err() {
+            if let Ok(flag) = clear_flag_path(other_server) {
+                let _ = super::utils::write_atomic(&flag, b"1");
+            }
+        }
+    }
+
     let login = if let Some(login) = app.get_webview_window("pearpal-login") {
         login
     } else {
@@ -1030,14 +1451,130 @@ pub async fn pearpal_logout(app: tauri::AppHandle, window: WebviewWindow) -> Res
             WebviewUrl::External("about:blank".parse().unwrap()),
         )
         .visible(false)
-        .data_directory(webview_data_dir()?)
+        .data_directory(webview_data_dir(active_server)?)
         .build()
         .map_err(|_| "网页登录信息清理失败，应用登录信息已清除。")?
     };
     let result = login
         .clear_all_browsing_data()
         .map_err(|_| "网页登录信息清理失败，应用登录信息已清除。".to_string());
+    if result.is_err() {
+        if let Ok(flag) = clear_flag_path(active_server) {
+            let _ = super::utils::write_atomic(&flag, b"1");
+        }
+    } else if let Ok(flag) = clear_flag_path(active_server) {
+        let _ = std::fs::remove_file(flag);
+    }
+    if let Ok(mut guard) = LOGIN_WINDOW_SERVER.lock() {
+        *guard = None;
+    }
     let _ = login.close();
     result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_and_region_mappings_cover_cn_and_global() {
+        assert_eq!(PearpalServer::parse("cn"), Some(PearpalServer::Cn));
+        assert_eq!(PearpalServer::parse("global"), Some(PearpalServer::Global));
+        assert_eq!(PearpalServer::parse("oversea"), None);
+        assert_eq!(
+            PearpalServer::from_host("myl.nuanpaper.com"),
+            Some(PearpalServer::Cn)
+        );
+        assert_eq!(
+            PearpalServer::from_host("pearpal.infoldgames.com"),
+            Some(PearpalServer::Global)
+        );
+        assert_eq!(PearpalServer::from_host("evil.infoldgames.com"), None);
+
+        assert_eq!(PearpalServer::Cn.client_id(), 1106);
+        assert_eq!(PearpalServer::Global.client_id(), 1116);
+        assert_eq!(PearpalServer::Cn.webview_dir_rel(), "cache/pearpal-webview");
+        assert_eq!(
+            PearpalServer::Global.webview_dir_rel(),
+            "cache/pearpal-webview-global"
+        );
+
+        assert!(PearpalServer::Cn.allows_zone_id(1));
+        assert!(!PearpalServer::Cn.allows_zone_id(4));
+        for zid in [2, 4, 6, 8] {
+            assert!(PearpalServer::Global.allows_zone_id(zid));
+        }
+        assert!(!PearpalServer::Global.allows_zone_id(1));
+
+        assert_eq!(GameRegion::from_zone_id(1), Some(GameRegion::Cn));
+        assert_eq!(GameRegion::from_zone_id(2), Some(GameRegion::Eu));
+        assert_eq!(GameRegion::from_zone_id(4), Some(GameRegion::Asia));
+        assert_eq!(GameRegion::from_zone_id(6), Some(GameRegion::Na));
+        assert_eq!(GameRegion::from_zone_id(8), Some(GameRegion::Tw));
+        assert_eq!(GameRegion::from_zone_id(99), None);
+    }
+
+    #[test]
+    fn handover_parsers_handle_json_and_cookie_strings_and_reject_unsafe_chars() {
+        assert_eq!(
+            parse_handover_token(r#"{"token":"abc.123-_=+","time":1}"#).unwrap(),
+            "abc.123-_=+"
+        );
+        assert_eq!(parse_handover_token("plain_token.v2").unwrap(), "plain_token.v2");
+        for bad in [
+            "",
+            r#"{"token":""}"#,
+            "tok with space",
+            "tok&roleid=1",
+            "tok?foo=1",
+            "tok;evil=1",
+            "tok#frag",
+            "tok\r\n",
+            "中文token",
+        ] {
+            assert!(parse_handover_token(bad).is_err(), "expected err for {bad:?}");
+        }
+
+        assert_eq!(parse_handover_openid(r#"{"nid":123456}"#).unwrap(), "123456");
+        assert_eq!(parse_handover_openid(r#"{"openid":"op_99"}"#).unwrap(), "op_99");
+        assert_eq!(parse_handover_openid("987654").unwrap(), "987654");
+        for bad in ["", "123&x=1", "123;y=2", "123 456"] {
+            assert!(parse_handover_openid(bad).is_err(), "expected err for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_credentials_payload_defaults_legacy_cn_and_supports_global() {
+        let legacy = json!({"token": "tok_cn", "openid": "1001"});
+        let parsed_cn = parse_credentials_payload(&legacy, 7).unwrap();
+        assert_eq!(parsed_cn.server, PearpalServer::Cn);
+        assert_eq!(parsed_cn.generation, 7);
+
+        let global = json!({"server": "global", "token": "tok_gl", "openid": "4002"});
+        let parsed_gl = parse_credentials_payload(&global, 9).unwrap();
+        assert_eq!(parsed_gl.server, PearpalServer::Global);
+        assert_eq!(parsed_gl.token, "tok_gl");
+        assert_eq!(parsed_gl.openid, "4002");
+
+        let unknown = json!({"server": "jp", "token": "tok", "openid": "1"});
+        assert!(parse_credentials_payload(&unknown, 1).is_err());
+    }
+
+    #[test]
+    fn auth_failure_recognizes_global_1801_and_need_login() {
+        assert!(is_auth_failure(&json!({"code": 1801, "info": "need login."})));
+        assert!(is_auth_failure(&json!({"code": 403, "info": "Need login."})));
+        assert!(!is_auth_failure(&json!({"code": 503, "info": "busy"})));
+        assert!(!is_auth_failure(&json!({"code": 0, "info": "OK"})));
+    }
+
+    #[test]
+    fn credential_script_targets_exact_host_and_uses_dual_source_candidates() {
+        let script = build_credential_script(PearpalServer::Global, true, Some(true));
+        assert!(script.contains("location.hostname !== 'pearpal.infoldgames.com'"));
+        assert!(script.contains("domain=.infoldgames.com"));
+        assert!(script.contains("decodeURIComponent"));
+        assert!(script.contains("failedPairs"));
+    }
 }

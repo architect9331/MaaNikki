@@ -1,20 +1,20 @@
 //! UID-scoped journals shared with Python AccountState.
 use super::data_update::{active_overlay_version, resolve_data_file};
-use super::utils::{get_app_data_dir, write_atomic};
+use super::utils::{file_stamp, get_app_data_dir, read_json, write_atomic, FileStamp};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-
-pub(super) type FileStamp = (bool, u64, u128);
+use tauri::{Emitter, WebviewWindow};
 
 static ACCOUNT_STATE_REV: AtomicU64 = AtomicU64::new(1);
 static ACCOUNT_STATE_CACHE: OnceLock<Mutex<Option<CachedAccountState>>> = OnceLock::new();
 
 struct CachedAccountState {
     rev: u64,
+    overlay_version: String,
     index_stamp: FileStamp,
     role_path: PathBuf,
     role_stamp: FileStamp,
@@ -32,21 +32,6 @@ pub(super) fn account_state_revision() -> u64 {
 
 pub(super) fn bump_account_state_revision() {
     ACCOUNT_STATE_REV.fetch_add(1, Ordering::AcqRel);
-}
-
-pub(super) fn file_stamp(path: &Path) -> FileStamp {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_file() => {
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            (true, meta.len(), mtime)
-        }
-        _ => (false, 0, 0),
-    }
 }
 
 fn plan_revision(key: Option<&str>, source: Option<&Value>) -> String {
@@ -81,45 +66,47 @@ fn plan_revision(key: Option<&str>, source: Option<&Value>) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+pub(super) const VALID_REGIONS: [&str; 5] = ["CN", "EU", "ASIA", "NA", "TW"];
+
+pub(super) fn parse_account_key(key: &str) -> Option<(&str, &str)> {
+    let (region, uid) = key.split_once(':')?;
+    if !VALID_REGIONS.contains(&region) {
+        return None;
+    }
+    if uid.is_empty() || uid.len() > 32 || !uid.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((region, uid))
+}
+
 pub(super) fn valid_account_key(key: &str) -> bool {
-    key.strip_prefix("CN:").is_some_and(|uid| {
-        !uid.is_empty() && uid.len() <= 32 && uid.bytes().all(|c| c.is_ascii_digit())
-    })
+    parse_account_key(key).is_some()
 }
 
-fn account_path(key: &str) -> Result<PathBuf, String> {
-    if !valid_account_key(key) {
-        return Err("账号 UID 无效。".into());
-    }
-    Ok(get_app_data_dir()?
-        .join("config/accounts/CN")
-        .join(format!("{}.json", &key[3..])))
+pub(super) fn account_path_in(app_data_dir: &Path, key: &str) -> Result<PathBuf, String> {
+    let (region, uid) = parse_account_key(key).ok_or_else(|| "账号 UID 无效。".to_string())?;
+    Ok(app_data_dir
+        .join("config/accounts")
+        .join(region)
+        .join(format!("{uid}.json")))
 }
 
-pub(super) fn read_json(path: &Path) -> Result<Option<Value>, String> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
-        return Err("账号状态文件超过 64 MiB。".into());
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map(Some)
-        .map_err(|_| format!("账号 JSON 格式无效：{}", path.display()))
+pub(super) fn account_path(key: &str) -> Result<PathBuf, String> {
+    account_path_in(&get_app_data_dir()?, key)
 }
 
-pub(super) fn read_role(key: &str) -> Result<Value, String> {
-    let path = account_path(key)?;
+fn read_role_in(app_data_dir: &Path, key: &str) -> Result<Value, String> {
+    let (region, uid) = parse_account_key(key).ok_or_else(|| "账号 UID 无效。".to_string())?;
+    let path = account_path_in(app_data_dir, key)?;
     let value = read_json(&path)?.unwrap_or_else(|| {
         json!({
-            "schema_version": 3, "scope": "game_account", "region": "CN", "uid": &key[3..],
+            "schema_version": 3, "scope": "game_account", "region": region, "uid": uid,
             "tasks": {}, "blessing": {}, "observations": {},
         })
     });
     if value["schema_version"] != 3
-        || value["uid"] != key[3..]
-        || value["region"] != "CN"
+        || value["uid"] != uid
+        || value["region"] != region
         || !value["tasks"].is_object()
         || !value["blessing"].is_object()
         || !value["observations"].is_object()
@@ -130,11 +117,19 @@ pub(super) fn read_role(key: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-pub(super) fn update_role(
+pub(super) fn read_role(key: &str) -> Result<Value, String> {
+    read_role_in(&get_app_data_dir()?, key)
+}
+
+fn update_role_in(
+    app_data_dir: &Path,
     key: &str,
     change: impl FnOnce(&mut Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    let directory = get_app_data_dir()?.join("config/accounts");
+    if !valid_account_key(key) {
+        return Err("账号 UID 无效。".into());
+    }
+    let directory = app_data_dir.join("config/accounts");
     std::fs::create_dir_all(&directory).map_err(|_| "无法创建账号数据目录。")?;
     // Same OS lock file as Python; it covers Python's first-byte lock too.
     let lock = std::fs::OpenOptions::new()
@@ -145,14 +140,14 @@ pub(super) fn update_role(
         .open(directory.join("store.lock"))
         .map_err(|_| "无法打开账号数据锁。")?;
     lock.lock().map_err(|_| "无法锁定账号数据。")?;
-    let mut journal = read_role(key)?;
+    let mut journal = read_role_in(app_data_dir, key)?;
     change(&mut journal)?;
     journal["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
     let raw = serde_json::to_vec_pretty(&journal).map_err(|_| "账号数据编码失败。")?;
     if raw.len() > 64 * 1024 * 1024 {
         return Err("账号状态 JSON 超过 64 MiB。".into());
     }
-    let path = account_path(key)?;
+    let path = account_path_in(app_data_dir, key)?;
     write_atomic(&path, &raw).map_err(|_| "无法保存账号数据。")?;
     let index_path = directory.join("index.json");
     let mut index = read_json(&index_path)?.unwrap_or_else(|| json!({"schema_version": 1}));
@@ -171,21 +166,31 @@ pub(super) fn update_role(
     Ok(())
 }
 
-pub(super) fn account_keys() -> Result<Vec<String>, String> {
-    let directory = get_app_data_dir()?.join("config/accounts/CN");
+pub(super) fn update_role(
+    key: &str,
+    change: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> Result<(), String> {
+    update_role_in(&get_app_data_dir()?, key, change)
+}
+
+fn account_keys_in(app_data_dir: &Path) -> Result<Vec<String>, String> {
+    let accounts_root = app_data_dir.join("config/accounts");
     let mut keys = Vec::new();
-    if !directory.exists() {
-        return Ok(keys);
-    }
-    for entry in std::fs::read_dir(directory).map_err(|_| "无法读取账号目录。")? {
-        let path = entry.map_err(|_| "无法读取账号文件。")?.path();
-        if path.extension().and_then(|v| v.to_str()) != Some("json") {
+    for region in VALID_REGIONS {
+        let directory = accounts_root.join(region);
+        if !directory.exists() {
             continue;
         }
-        if let Some(uid) = path.file_stem().and_then(|v| v.to_str()) {
-            let key = format!("CN:{uid}");
-            if valid_account_key(&key) {
-                keys.push(key);
+        for entry in std::fs::read_dir(directory).map_err(|_| "无法读取账号目录。")? {
+            let path = entry.map_err(|_| "无法读取账号文件。")?.path();
+            if path.extension().and_then(|v| v.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(uid) = path.file_stem().and_then(|v| v.to_str()) {
+                let key = format!("{region}:{uid}");
+                if valid_account_key(&key) {
+                    keys.push(key);
+                }
             }
         }
     }
@@ -193,8 +198,13 @@ pub(super) fn account_keys() -> Result<Vec<String>, String> {
     Ok(keys)
 }
 
+pub(super) fn account_keys() -> Result<Vec<String>, String> {
+    account_keys_in(&get_app_data_dir()?)
+}
+
 fn build_signature(
     rev: u64,
+    overlay_version: &str,
     index_stamp: &FileStamp,
     role_path: &Path,
     role_stamp: &FileStamp,
@@ -205,6 +215,7 @@ fn build_signature(
 ) -> String {
     let mut hasher = DefaultHasher::new();
     rev.hash(&mut hasher);
+    overlay_version.hash(&mut hasher);
     index_stamp.hash(&mut hasher);
     role_path.hash(&mut hasher);
     role_stamp.hash(&mut hasher);
@@ -226,6 +237,7 @@ fn read_account_state_cached(
     let rotation_path = resolve_data_file("resource/data/xinghai_rotation.json")?;
 
     let rev = account_state_revision();
+    let overlay_version = active_overlay_version();
     let index_stamp = file_stamp(&index_path);
     let legacy_inv_stamp = file_stamp(&legacy_inv_path);
     let legacy_scan_stamp = file_stamp(&legacy_scan_path);
@@ -236,6 +248,7 @@ fn read_account_state_cached(
     if let Ok(guard) = cache.lock() {
         if let Some(entry) = guard.as_ref() {
             if entry.rev == rev
+                && entry.overlay_version == overlay_version
                 && entry.index_stamp == index_stamp
                 && entry.legacy_inv_stamp == legacy_inv_stamp
                 && entry.legacy_scan_stamp == legacy_scan_stamp
@@ -377,7 +390,9 @@ fn read_account_state_cached(
         .cloned()
         .unwrap_or(Value::Null);
     let value = json!({
-        "account_key": key, "uid": account.as_ref().and_then(|v| v["uid"].as_str()),
+        "account_key": key,
+        "region": account.as_ref().and_then(|v| v["region"].as_str()),
+        "uid": account.as_ref().and_then(|v| v["uid"].as_str()),
         "updated_at": updated_at,
         "plan_revision": plan_rev,
         "tasks": tasks, "observations": observations, "blessing": summary, "wardrobe": wardrobe,
@@ -387,6 +402,7 @@ fn read_account_state_cached(
     });
     let signature = build_signature(
         rev,
+        &overlay_version,
         &index_stamp,
         &role_path,
         &role_stamp,
@@ -398,6 +414,7 @@ fn read_account_state_cached(
     if let Ok(mut guard) = cache.lock() {
         *guard = Some(CachedAccountState {
             rev,
+            overlay_version,
             index_stamp,
             role_path,
             role_stamp,
@@ -440,4 +457,354 @@ pub async fn get_account_state_if_changed(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+fn merge_object_missing(target: &mut Value, source: &Value, skip_keys: &[&str]) {
+    let Some(src_obj) = source.as_object() else {
+        return;
+    };
+    if !target.is_object() {
+        *target = json!({});
+    }
+    let Some(dst_obj) = target.as_object_mut() else {
+        return;
+    };
+    for (key, value) in src_obj {
+        if skip_keys.contains(&key.as_str()) || value.is_null() {
+            continue;
+        }
+        if dst_obj.get(key).is_none_or(Value::is_null) {
+            dst_obj.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn migrate_cn_account_to_region_in(
+    app_data_dir: &Path,
+    uid: &str,
+    target_region: &str,
+) -> Result<Value, String> {
+    if !matches!(target_region, "EU" | "ASIA" | "NA" | "TW") {
+        return Err("仅支持迁移至国际服大区（EU / ASIA / NA / TW）。".into());
+    }
+    let target_key = format!("{target_region}:{uid}");
+    if !valid_account_key(&target_key) {
+        return Err("账号 UID 无效。".into());
+    }
+    let cn_key = format!("CN:{uid}");
+    let cn_path = account_path_in(app_data_dir, &cn_key)?;
+    let target_path = account_path_in(app_data_dir, &target_key)?;
+
+    let directory = app_data_dir.join("config/accounts");
+    std::fs::create_dir_all(&directory).map_err(|_| "无法创建账号数据目录。")?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("store.lock"))
+        .map_err(|_| "无法打开账号数据锁。")?;
+    lock.lock().map_err(|_| "无法锁定账号数据。")?;
+
+    if !cn_path.is_file() {
+        return Err("未找到可迁移的本地 CN 历史存档。".into());
+    }
+    let cn_role = read_role_in(app_data_dir, &cn_key)?;
+    let mut target_role = read_role_in(app_data_dir, &target_key)?;
+
+    merge_object_missing(&mut target_role["tasks"], &cn_role["tasks"], &[]);
+    merge_object_missing(&mut target_role["blessing"], &cn_role["blessing"], &[]);
+    // Never copy CN Pear-Pal notebook data into a Global role archive.
+    merge_object_missing(
+        &mut target_role["observations"],
+        &cn_role["observations"],
+        &["pearpal_notebook"],
+    );
+    for section in ["wardrobe", "infinite_heart", "materials"] {
+        if let Some(src_val) = cn_role.get(section) {
+            if !src_val.is_null() && target_role.get(section).is_none_or(Value::is_null) {
+                target_role[section] = src_val.clone();
+            }
+        }
+    }
+
+    let now = chrono::Utc::now().to_rfc3339();
+    if !target_role["migration"].is_object() {
+        target_role["migration"] = json!({});
+    }
+    target_role["migration"]["claimed_from_cn"] = json!({
+        "from": cn_key,
+        "at": now,
+    });
+    target_role["updated_at"] = json!(now);
+
+    let raw = serde_json::to_vec_pretty(&target_role).map_err(|_| "账号数据编码失败。")?;
+    if raw.len() > 64 * 1024 * 1024 {
+        return Err("账号状态 JSON 超过 64 MiB。".into());
+    }
+    write_atomic(&target_path, &raw).map_err(|_| "无法保存目标大区账号数据。")?;
+
+    // Archive the legacy CN file as a backup only when it has no CN resonance history;
+    // otherwise keep it intact so CN resonance records remain readable.
+    let kept_cn_file = cn_role.get("resonance").is_some_and(Value::is_object);
+    if !kept_cn_file {
+        let backup_path = cn_path.with_extension(format!("migrated-to-{target_region}.bak"));
+        if backup_path.exists() {
+            let _ = std::fs::remove_file(&backup_path);
+        }
+        let _ = std::fs::rename(&cn_path, &backup_path);
+    }
+
+    let index_path = directory.join("index.json");
+    let mut index = read_json(&index_path)?.unwrap_or_else(|| json!({"schema_version": 1}));
+    index["active_game_account"] = json!(target_key);
+    if index["legacy_game_account"].as_str() == Some(cn_key.as_str()) {
+        index["legacy_game_account"] = json!(target_key);
+    }
+    index["updated_at"] = json!(now);
+    let index_raw = serde_json::to_vec_pretty(&index).map_err(|_| "账号索引编码失败。")?;
+    write_atomic(&index_path, &index_raw).map_err(|_| "无法更新账号索引。")?;
+
+    bump_account_state_revision();
+    Ok(json!({
+        "account_key": target_key,
+        "region": target_region,
+        "uid": uid,
+        "kept_cn_file": kept_cn_file,
+    }))
+}
+
+#[tauri::command]
+pub async fn migrate_cn_account_to_region(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    uid: String,
+    target_region: String,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("请在主窗口执行账号迁移。".into());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        migrate_cn_account_to_region_in(&get_app_data_dir()?, uid.trim(), target_region.trim())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let _ = app.emit("account-state-changed", ());
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "maanikki-account-state-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn parse_account_key_accepts_known_regions_and_rejects_invalid() {
+        for region in VALID_REGIONS {
+            let key = format!("{region}:400123456");
+            assert_eq!(parse_account_key(&key), Some((region, "400123456")));
+            assert!(valid_account_key(&key));
+        }
+        for bad in [
+            "",
+            "CN:",
+            "cn:123456",
+            "GLOBAL:123456",
+            "JP:123456",
+            "CN:123abc",
+            "CN:../123",
+            "CN:123:456",
+            "ASIA:123456789012345678901234567890123",
+        ] {
+            assert_eq!(parse_account_key(bad), None, "expected None for {bad:?}");
+            assert!(!valid_account_key(bad));
+        }
+    }
+
+    #[test]
+    fn account_path_and_role_support_multiple_regions_and_reject_region_mismatch() {
+        let root = TestDir::new("regions");
+        let cn_path = account_path_in(root.path(), "CN:100001").unwrap();
+        let asia_path = account_path_in(root.path(), "ASIA:400002").unwrap();
+        assert_eq!(cn_path, root.path().join("config/accounts/CN/100001.json"));
+        assert_eq!(
+            asia_path,
+            root.path().join("config/accounts/ASIA/400002.json")
+        );
+
+        let blank_asia = read_role_in(root.path(), "ASIA:400002").unwrap();
+        assert_eq!(blank_asia["region"], "ASIA");
+        assert_eq!(blank_asia["uid"], "400002");
+
+        std::fs::create_dir_all(asia_path.parent().unwrap()).unwrap();
+        std::fs::write(&asia_path, serde_json::to_vec(&blank_asia).unwrap()).unwrap();
+        let loaded = read_role_in(root.path(), "ASIA:400002").unwrap();
+        assert_eq!(loaded["region"], "ASIA");
+
+        // Mismatched region inside file must be rejected.
+        let mut wrong = blank_asia.clone();
+        wrong["region"] = json!("CN");
+        std::fs::write(&asia_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(read_role_in(root.path(), "ASIA:400002").is_err());
+    }
+
+    #[test]
+    fn account_keys_in_enumerates_all_regions_sorted() {
+        let root = TestDir::new("keys");
+        for (rel, content) in [
+            ("config/accounts/CN/100001.json", "{}"),
+            ("config/accounts/ASIA/400002.json", "{}"),
+            ("config/accounts/EU/200003.json", "{}"),
+            ("config/accounts/NA/600004.json", "{}"),
+            ("config/accounts/TW/800005.json", "{}"),
+            ("config/accounts/ASIA/not_a_uid.json", "{}"),
+            ("config/accounts/CN/100001.txt", "{}"),
+            ("config/accounts/UNKNOWN/999999.json", "{}"),
+        ] {
+            let path = root.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+        }
+        let keys = account_keys_in(root.path()).unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                "ASIA:400002",
+                "CN:100001",
+                "EU:200003",
+                "NA:600004",
+                "TW:800005"
+            ]
+        );
+    }
+
+    #[test]
+    fn update_role_in_creates_region_dir_and_preserves_existing_active_account() {
+        let root = TestDir::new("update");
+        assert!(update_role_in(root.path(), "BAD:123", |_| Ok(())).is_err());
+        assert!(!root.path().join("config/accounts/store.lock").exists());
+
+        update_role_in(root.path(), "ASIA:400002", |role| {
+            role["observations"]["marker"] = json!("ok");
+            Ok(())
+        })
+        .unwrap();
+        let saved = read_role_in(root.path(), "ASIA:400002").unwrap();
+        assert_eq!(saved["region"], "ASIA");
+        assert_eq!(saved["observations"]["marker"], "ok");
+
+        let index = read_json(&root.path().join("config/accounts/index.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(index["active_game_account"], "ASIA:400002");
+
+        // Updating another region must not overwrite an already-valid active_game_account.
+        update_role_in(root.path(), "NA:600004", |role| {
+            role["observations"]["marker"] = json!("na");
+            Ok(())
+        })
+        .unwrap();
+        let index_after = read_json(&root.path().join("config/accounts/index.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(index_after["active_game_account"], "ASIA:400002");
+    }
+
+    #[test]
+    fn migrate_cn_account_merges_local_sections_and_protects_pearpal_and_resonance() {
+        let root = TestDir::new("migrate-cn");
+        update_role_in(root.path(), "CN:400555", |role| {
+            role["tasks"]["crown"] = json!({"period": "2026-12-16", "stars": 24});
+            role["blessing"]["inventory"] = json!({"catalog_version": 5});
+            role["wardrobe"] = json!({"inventory": {"scanned_count": 42}});
+            role["observations"]["eureka_rolls"] = json!({"total": 10});
+            role["observations"]["pearpal_notebook"] = json!({"uid": "400555", "region": "CN"});
+            Ok(())
+        })
+        .unwrap();
+        update_role_in(root.path(), "ASIA:400555", |role| {
+            role["observations"]["pearpal_notebook"] = json!({
+                "uid": "400555",
+                "region": "ASIA",
+                "five_star_colors": [{"name": "A", "slot": "头部", "color": "红"}]
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        let res = migrate_cn_account_to_region_in(root.path(), "400555", "ASIA").unwrap();
+        assert_eq!(res["account_key"], "ASIA:400555");
+        assert_eq!(res["kept_cn_file"], false);
+
+        // Old pure-local CN archive was archived to .bak so it no longer duplicates.
+        assert!(!account_path_in(root.path(), "CN:400555").unwrap().exists());
+        assert!(account_path_in(root.path(), "CN:400555")
+            .unwrap()
+            .with_extension("migrated-to-ASIA.bak")
+            .is_file());
+
+        let asia = read_role_in(root.path(), "ASIA:400555").unwrap();
+        assert_eq!(asia["tasks"]["crown"]["stars"], 24);
+        assert_eq!(asia["blessing"]["inventory"]["catalog_version"], 5);
+        assert_eq!(asia["wardrobe"]["inventory"]["scanned_count"], 42);
+        assert_eq!(asia["observations"]["eureka_rolls"]["total"], 10);
+        // Existing ASIA pearpal_notebook must be preserved, never overwritten by CN.
+        assert_eq!(asia["observations"]["pearpal_notebook"]["region"], "ASIA");
+        assert_eq!(asia["migration"]["claimed_from_cn"]["from"], "CN:400555");
+
+        let index = read_json(&root.path().join("config/accounts/index.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(index["active_game_account"], "ASIA:400555");
+
+        // Reject invalid target regions (including CN).
+        assert!(migrate_cn_account_to_region_in(root.path(), "400555", "CN").is_err());
+        assert!(migrate_cn_account_to_region_in(root.path(), "400555", "JP").is_err());
+    }
+
+    #[test]
+    fn migrate_cn_account_keeps_cn_file_when_cn_resonance_exists() {
+        let root = TestDir::new("migrate-cn-keep");
+        update_role_in(root.path(), "CN:400777", |role| {
+            role["tasks"]["crown"] = json!({"period": "2026-12-16", "stars": 18});
+            role["resonance"] = json!({"schema_version": 2, "account_key": "CN:400777", "uid": "400777", "region": "CN", "banners": {}});
+            Ok(())
+        })
+        .unwrap();
+
+        let res = migrate_cn_account_to_region_in(root.path(), "400777", "NA").unwrap();
+        assert_eq!(res["kept_cn_file"], true);
+        assert!(account_path_in(root.path(), "CN:400777").unwrap().is_file());
+
+        let na = read_role_in(root.path(), "NA:400777").unwrap();
+        assert_eq!(na["tasks"]["crown"]["stars"], 18);
+        // CN resonance history must never be copied into NA.
+        assert!(na.get("resonance").is_none());
+    }
 }

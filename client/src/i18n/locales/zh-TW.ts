@@ -399,6 +399,9 @@ export default {
     importProjectMismatch: '匯入失敗：專案不匹配',
     importVersionUnsupported:
       '匯入失敗：該設定由更高版本的 {{projectName}} 匯出，請更新 {{projectName}} 後重試',
+    importPayloadTooLarge: '匯入失敗：設定資料過大或存在異常壓縮',
+    importDangerousStrippedWarning:
+      '基於安全考量，已自動忽略分享碼中包含的 {{count}} 項高風險系統操作（前置程式、自訂程式、電源/行程控制或 Webhook）',
     exportSuccess: '設定已複製到剪貼簿',
     exportFailed: '匯出失敗：無法寫入剪貼簿',
     exportFileSuccess: '設定已匯出為 txt 檔案',

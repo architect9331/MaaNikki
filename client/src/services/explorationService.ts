@@ -1,17 +1,19 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useLogStore } from '@/stores/logStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
 import { EXPLORATION_INSTANCE_ID as instanceId, explorationFeatures } from '@/types/exploration';
-import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
-import { buildDesktopWindowControllerConfig, findGameWindowController, getDesktopWindowFilters } from '@/utils/controller';
-import { computeResourcePaths } from '@/utils/resourcePath';
+import type { SelectedTask } from '@/types/interface';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
-import { buildPiEnvVars } from '@/utils/piEnv';
-import { getInterfaceLangKey } from '@/i18n';
 import { isTauri } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
-import { startGlobalCallbackListener, waitForCtrlResult, waitForResResult } from '@/components/connection/callbackCache';
 import { maaService } from './maaService';
+import {
+  prepareDesktopWindowSession,
+  resolveDesktopWindowSessionContext,
+  startSessionTasks,
+} from './maaSession';
 import { stopInstanceTasks } from './taskStopService';
 
 type Status = 'off' | 'starting' | 'running' | 'waiting' | 'paused' | 'stopping' | 'error';
@@ -41,7 +43,7 @@ function serialize<T>(work: () => Promise<T>): Promise<T> {
 }
 
 function dailyBusy() {
-  return dailyReservations > 0 || useAppStore.getState().instances.some((instance) => instance.isRunning);
+  return dailyReservations > 0 || useConfigStore.getState().instances.some((instance) => instance.isRunning);
 }
 
 async function stop(destroy = false) {
@@ -49,6 +51,7 @@ async function stop(destroy = false) {
   // Await the Python action's finally blocks (input release and overlay close)
   // before allowing a daily controller to acquire the window.
   if (needsStop && !await stopInstanceTasks(instanceId)) throw new Error('辅助功能停止超时，请稍后重试。');
+  useRuntimeStore.getState().clearCallbackIds(instanceId);
   active = false;
   needsStop = false;
   appliedSettings = '';
@@ -83,7 +86,7 @@ async function reconcile() {
     useExplorationStore.setState({ status: 'paused' });
     return;
   }
-  const state = useAppStore.getState();
+  const state = useConfigStore.getState();
   const signature = JSON.stringify([state.explorationSettings, state.globalOptionValues]);
   if (active && !backend.instances[instanceId]?.isRunning) {
     const result = backend.instances[instanceId]?.taskRunState;
@@ -109,45 +112,34 @@ async function reconcile() {
   };
   check();
   if (!Object.values(state.explorationSettings).some(Boolean)) throw new Error('请先在辅助功能设置中开启一项功能。');
-  const pi = state.projectInterface;
-  const controller = findGameWindowController(pi?.controller);
-  const resource = pi?.resource[0];
-  if (!pi || !controller || !resource) throw new Error('辅助功能需要游戏窗口控制器和已加载的项目资源。');
-  if (!state.maaInitialized) await maaService.init();
-  check();
-  // This runs every second while waiting, so nothing visible or costly happens before a window exists.
-  const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
-  const windows = await maaService.findWin32Windows(classRegex, titleRegex, true);
-  const window = windows[0];
-  if (!window) {
+  const sessionCtx = resolveDesktopWindowSessionContext('辅助功能需要游戏窗口控制器和已加载的项目资源。');
+  const { projectInterface: pi, controller, resource } = sessionCtx;
+  const prepared = await prepareDesktopWindowSession({
+    instanceId,
+    context: sessionCtx,
+    silentWindowSearch: true,
+    instanceAlreadyCreated: created,
+    cachedResourceKey: resourceKey,
+    returnNullWhenWindowMissing: true,
+    checkCancelled: check,
+    onWindowFound: async () => {
+      useExplorationStore.setState({ status: 'starting', error: '' });
+      if (await maaService.isWorkstationLocked()) throw new Error('请解锁桌面后开启辅助功能。');
+    },
+    onInstanceCreated: () => {
+      created = true;
+    },
+    errors: {
+      invalidControllerConfig: '辅助功能的窗口控制器配置无效。',
+      resourceFailed: '辅助功能资源加载失败。',
+    },
+  });
+  if (!prepared) {
     await stop(true);
     useExplorationStore.setState({ status: 'waiting', error: '' });
     return;
   }
-  check();
-  useExplorationStore.setState({ status: 'starting', error: '' });
-  if (await maaService.isWorkstationLocked()) throw new Error('请解锁桌面后开启辅助功能。');
-  await startGlobalCallbackListener();
-  if (!created) {
-    await maaService.createInstance(instanceId);
-    created = true;
-  }
-  check();
-  const config = buildDesktopWindowControllerConfig(controller, window.handle);
-  if (!config) throw new Error('辅助功能的窗口控制器配置无效。');
-  const ctrlId = await maaService.connectController(instanceId, config);
-  state.registerCtrlIdName(instanceId, ctrlId, window.window_name || window.class_name, 'window');
-  if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error('连接游戏窗口失败。');
-  check();
-  const paths = computeResourcePaths(resource, controller, state.basePath);
-  const nextResourceKey = JSON.stringify(paths);
-  if (resourceKey !== nextResourceKey) {
-    const ids = await maaService.loadResource(instanceId, paths);
-    const results = await Promise.all(ids.map((id) => waitForResResult(id, 60000)));
-    if (!ids.length || results.some((result) => result !== 'succeeded')) throw new Error('辅助功能资源加载失败。');
-    resourceKey = nextResourceKey;
-  }
-  check();
+  resourceKey = prepared.resourceKey;
   const task: SelectedTask = {
     id: instanceId, taskName: 'exploration', enabled: true, expanded: false,
     optionValues: Object.fromEntries(explorationFeatures.map(({ key }) => [key, { type: 'switch', value: state.explorationSettings[key] }])),
@@ -155,18 +147,24 @@ async function reconcile() {
   const runtimeInterface = { ...pi, task: [...pi.task, {
     name: 'exploration', label: '辅助功能', entry: 'MaaNikki_Exploration', option: explorationFeatures.map(({ key }) => key),
   }] };
-  const envs = buildPiEnvVars({
-    projectInterface: pi, controllerName: controller.name, resourceName: resource.name,
-    language: state.language, maaVersion: state.maaVersion,
-    translations: state.interfaceTranslations[getInterfaceLangKey(state.language)],
+  await startSessionTasks({
+    instanceId,
+    projectInterface: pi,
+    tasks: [{
+      entry: 'MaaNikki_Exploration',
+      task_name: 'exploration',
+      selected_task_id: instanceId,
+      pipeline_override: generateTaskPipelineOverride(task, runtimeInterface, controller.name, resource.name, state.globalOptionValues),
+    }],
+    taskDisplayNames: ['辅助功能'],
+    controllerName: controller.name,
+    controllerType: controller.type,
+    resourceName: resource.name,
+    basePath: sessionCtx.basePath,
+    onBeforeSubmit: () => {
+      needsStop = true;
+    },
   });
-  state.registerEntryTaskName('MaaNikki_Exploration', '辅助功能');
-  needsStop = true;
-  const ids = await maaService.startTasks(instanceId, [{
-    entry: 'MaaNikki_Exploration', task_name: 'exploration', selected_task_id: instanceId,
-    pipeline_override: generateTaskPipelineOverride(task, runtimeInterface, controller.name, resource.name, state.globalOptionValues),
-  }], normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
-  ids.forEach((id) => state.registerTaskIdName(id, '辅助功能'));
   active = true;
   appliedSettings = signature;
   // A toggle or daily reservation can arrive while the Agent is starting.
@@ -189,7 +187,7 @@ async function reconcileSafely() {
     try { await stop(true); } catch (cleanupError) { loggers.task.error('辅助功能停止失败:', cleanupError); }
     const message = String(error instanceof Error ? error.message : error);
     useExplorationStore.setState({ status: 'error', error: message });
-    useAppStore.getState().addLog(instanceId, { type: 'error', message });
+    useLogStore.getState().addLog(instanceId, { type: 'error', message });
     loggers.task.error('辅助功能:', message);
     toast.error(message, { id: 'exploration-error' });
   }
@@ -197,7 +195,7 @@ async function reconcileSafely() {
 
 export function setExplorationEnabled(enabled: boolean) {
   revision++;
-  useAppStore.getState().setExplorationEnabledPreference(enabled);
+  useConfigStore.getState().setExplorationEnabledPreference(enabled);
   useExplorationStore.setState({ enabled, error: '', status: enabled ? 'starting' : 'stopping' });
   void serialize(reconcileSafely);
 }
@@ -295,12 +293,12 @@ export function monitorExploration(): () => void {
     }, interval);
   };
 
-  const initial = useAppStore.getState();
+  const initial = useConfigStore.getState();
   let prevSettings = initial.explorationSettings;
   let prevGlobal = initial.globalOptionValues;
   let prevRunning = initial.instances.some((i) => i.isRunning);
 
-  const unsubscribeApp = useAppStore.subscribe((state) => {
+  const unsubscribeApp = useConfigStore.subscribe((state) => {
     const running = state.instances.some((i) => i.isRunning);
     if (
       state.explorationSettings === prevSettings &&

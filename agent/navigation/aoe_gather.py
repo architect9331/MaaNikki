@@ -152,8 +152,9 @@ class AoeGatherController:
 
     def _ability_plan(self) -> int:
         raw = self.settings.get("aoe_ability_plan", self.settings.get("gingerbread_ability_plan", 3))
-        plan = _parse_plan(raw, fallback=3)
-        return plan if plan in (1, 2, 3) else 3
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return 3
+        return _parse_plan(raw, fallback=0)
 
     def prepare(self, route_doc: dict, actions=None) -> RouteAoeRequirements:
         """Configure and verify the abilities needed for ``route_doc`` before walking."""

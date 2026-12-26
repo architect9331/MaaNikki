@@ -1,31 +1,43 @@
 //! Score settings share the same UID journal and lock as wardrobe scanning.
 use super::{
     account_state::{
-        account_state_revision, file_stamp, read_json, read_role, update_role, valid_account_key,
-        FileStamp,
+        account_path, account_state_revision, read_role, update_role, valid_account_key,
     },
-    data_update::{resolve_data_file, resolve_overlay_file},
-    utils::get_app_data_dir,
+    data_update::{active_overlay_version, resolve_data_file, resolve_overlay_file},
+    utils::{file_stamp, get_app_data_dir, read_json, FileStamp},
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
-struct CachedScoring {
-    rev: u64,
-    index_stamp: FileStamp,
-    role_path: PathBuf,
-    role_stamp: FileStamp,
+struct StaticCatalogs {
+    overlay_version: String,
     scoring_path: PathBuf,
     scoring_stamp: FileStamp,
     crafting_path: PathBuf,
     crafting_stamp: FileStamp,
     sources_path: Option<PathBuf>,
     sources_stamp: FileStamp,
-    value: Value,
+    catalog: Value,
+    crafting_catalog: Value,
+    item_sources: Value,
 }
 
-static SCORING_CACHE: OnceLock<Mutex<Option<CachedScoring>>> = OnceLock::new();
+struct CachedAccountScoring {
+    rev: u64,
+    index_stamp: FileStamp,
+    role_path: PathBuf,
+    role_stamp: FileStamp,
+    account_key: String,
+    uid: Value,
+    snapshot: Value,
+    blessing: Option<Value>,
+    settings: Option<Value>,
+    materials: Option<Value>,
+}
+
+static STATIC_CATALOG_CACHE: OnceLock<RwLock<Option<Arc<StaticCatalogs>>>> = OnceLock::new();
+static ACCOUNT_SCORING_CACHE: OnceLock<RwLock<Option<Arc<CachedAccountScoring>>>> = OnceLock::new();
 
 fn active_key() -> Result<String, String> {
     let index = read_json(&get_app_data_dir()?.join("config/accounts/index.json"))?
@@ -37,14 +49,11 @@ fn active_key() -> Result<String, String> {
         .ok_or("请先读取衣柜，确认游戏账号。".into())
 }
 
-fn load() -> Result<Value, String> {
-    let app_data = get_app_data_dir()?;
-    let index_path = app_data.join("config/accounts/index.json");
+fn load_static_catalogs() -> Result<Arc<StaticCatalogs>, String> {
+    let overlay_version = active_overlay_version();
     let scoring_path = resolve_data_file("resource/data/wardrobe_scoring.json")?;
     let crafting_path = resolve_data_file("resource/data/crafting_catalog.json")?;
     let sources_path = resolve_overlay_file("resource/data/item_sources.json");
-    let rev = account_state_revision();
-    let index_stamp = file_stamp(&index_path);
     let scoring_stamp = file_stamp(&scoring_path);
     let crafting_stamp = file_stamp(&crafting_path);
     let sources_stamp = sources_path
@@ -52,28 +61,70 @@ fn load() -> Result<Value, String> {
         .map(file_stamp)
         .unwrap_or((false, 0, 0));
 
-    let cache = SCORING_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
+    let cache = STATIC_CATALOG_CACHE.get_or_init(|| RwLock::new(None));
+    if let Ok(guard) = cache.read() {
         if let Some(entry) = guard.as_ref() {
-            if entry.rev == rev
-                && entry.index_stamp == index_stamp
+            if entry.overlay_version == overlay_version
                 && entry.scoring_path == scoring_path
                 && entry.scoring_stamp == scoring_stamp
                 && entry.crafting_path == crafting_path
                 && entry.crafting_stamp == crafting_stamp
                 && entry.sources_path == sources_path
                 && entry.sources_stamp == sources_stamp
+            {
+                return Ok(Arc::clone(entry));
+            }
+        }
+    }
+
+    let catalog = read_json(&scoring_path)?.ok_or("缺少搭配计分资料，请更新资源。")?;
+    if catalog["schema_version"] != 1 {
+        return Err("搭配计分资料版本不支持。".into());
+    }
+    let crafting_catalog = read_json(&crafting_path)?.unwrap_or(Value::Null);
+    let item_sources = match &sources_path {
+        Some(path) => read_json(path)?.unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+
+    let entry = Arc::new(StaticCatalogs {
+        overlay_version,
+        scoring_path,
+        scoring_stamp,
+        crafting_path,
+        crafting_stamp,
+        sources_path,
+        sources_stamp,
+        catalog,
+        crafting_catalog,
+        item_sources,
+    });
+    if let Ok(mut guard) = cache.write() {
+        *guard = Some(Arc::clone(&entry));
+    }
+    Ok(entry)
+}
+
+fn load_account_scoring() -> Result<Arc<CachedAccountScoring>, String> {
+    let app_data = get_app_data_dir()?;
+    let index_path = app_data.join("config/accounts/index.json");
+    let rev = account_state_revision();
+    let index_stamp = file_stamp(&index_path);
+
+    let cache = ACCOUNT_SCORING_CACHE.get_or_init(|| RwLock::new(None));
+    if let Ok(guard) = cache.read() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.rev == rev
+                && entry.index_stamp == index_stamp
                 && file_stamp(&entry.role_path) == entry.role_stamp
             {
-                return Ok(entry.value.clone());
+                return Ok(Arc::clone(entry));
             }
         }
     }
 
     let key = active_key()?;
-    let role_path = app_data
-        .join("config/accounts/CN")
-        .join(format!("{}.json", &key[3..]));
+    let role_path = account_path(&key)?;
     let role_stamp = file_stamp(&role_path);
     let role = read_role(&key)?;
     let wardrobe = &role["wardrobe"];
@@ -91,38 +142,55 @@ fn load() -> Result<Value, String> {
         }
     }
     let blessing = blessing_profile(&role["blessing"]);
-    let catalog = read_json(&scoring_path)?.ok_or("缺少搭配计分资料，请更新资源。")?;
-    if catalog["schema_version"] != 1 {
-        return Err("搭配计分资料版本不支持。".into());
-    }
-    let crafting_catalog = read_json(&crafting_path)?.unwrap_or(Value::Null);
-    let item_sources = match &sources_path {
-        Some(path) => read_json(path)?.unwrap_or(Value::Null),
-        None => Value::Null,
-    };
-    let result = json!({
-        "account_key": key, "uid": role["uid"], "snapshot": snapshot,
-        "blessing": blessing,
-        "settings": wardrobe.get("scoring"), "catalog": catalog,
-        "materials": role.get("materials"), "crafting_catalog": crafting_catalog,
-        "item_sources": item_sources,
+
+    let entry = Arc::new(CachedAccountScoring {
+        rev,
+        index_stamp,
+        role_path,
+        role_stamp,
+        account_key: key,
+        uid: role["uid"].clone(),
+        snapshot,
+        blessing,
+        settings: wardrobe.get("scoring").cloned(),
+        materials: role.get("materials").cloned(),
     });
-    if let Ok(mut guard) = cache.lock() {
-        *guard = Some(CachedScoring {
-            rev,
-            index_stamp,
-            role_path,
-            role_stamp,
-            scoring_path,
-            scoring_stamp,
-            crafting_path,
-            crafting_stamp,
-            sources_path,
-            sources_stamp,
-            value: result.clone(),
-        });
+    if let Ok(mut guard) = cache.write() {
+        *guard = Some(Arc::clone(&entry));
     }
-    Ok(result)
+    Ok(entry)
+}
+
+fn load() -> Result<Value, String> {
+    let account = load_account_scoring()?;
+    let static_catalogs = load_static_catalogs()?;
+
+    let mut result = serde_json::Map::with_capacity(9);
+    result.insert(
+        "account_key".into(),
+        Value::String(account.account_key.clone()),
+    );
+    result.insert("uid".into(), account.uid.clone());
+    result.insert("snapshot".into(), account.snapshot.clone());
+    result.insert(
+        "blessing".into(),
+        account.blessing.clone().unwrap_or(Value::Null),
+    );
+    result.insert(
+        "settings".into(),
+        account.settings.clone().unwrap_or(Value::Null),
+    );
+    result.insert("catalog".into(), static_catalogs.catalog.clone());
+    result.insert(
+        "materials".into(),
+        account.materials.clone().unwrap_or(Value::Null),
+    );
+    result.insert(
+        "crafting_catalog".into(),
+        static_catalogs.crafting_catalog.clone(),
+    );
+    result.insert("item_sources".into(), static_catalogs.item_sources.clone());
+    Ok(Value::Object(result))
 }
 
 /// Pursuit snapshots do not read lock states, so their own lock list is empty even
@@ -450,8 +518,8 @@ pub async fn resolve_pending_renewal_review(
         if action != "confirm" && action != "dismiss" {
             return Err("无效的确认操作类型。".into());
         }
-        let scoring_path = resolve_data_file("resource/data/wardrobe_scoring.json")?;
-        let catalog = read_json(&scoring_path)?.ok_or("缺少搭配计分资料，请更新资源。")?;
+        let static_catalogs = load_static_catalogs()?;
+        let catalog = &static_catalogs.catalog;
         let now = chrono::Utc::now().to_rfc3339();
         let mut remaining_out = Vec::<Value>::new();
         let mut confirmed_name: Option<String> = None;
@@ -483,7 +551,7 @@ pub async fn resolve_pending_renewal_review(
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
                     .ok_or("请选择对应的服装条目。")?;
-                let rec = resolve_catalog_group(&catalog, gid)
+                let rec = resolve_catalog_group(catalog, gid)
                     .ok_or("所选服装不在当前图鉴资料中。")?;
                 let level = target
                     .get("level")

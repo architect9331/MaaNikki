@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -71,6 +73,105 @@ def find_release(tag: str):
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+_ED25519_PKCS8_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
+
+
+def _load_ed25519_key_material(key_spec: str) -> tuple[bytes | None, bytes | None]:
+    """Return `(pem_bytes, raw_seed32)` from inline PEM, file path, or 64-hex seed."""
+    spec = key_spec.strip()
+    if not spec:
+        raise ValueError("Ed25519 signing key is empty")
+    if "-----BEGIN" in spec:
+        return spec.encode("utf-8"), None
+    candidate = Path(spec)
+    if candidate.is_file():
+        data = candidate.read_bytes()
+        if b"-----BEGIN" in data:
+            return data, None
+        if len(data) == 32:
+            return None, data
+        text = data.decode("utf-8", errors="ignore").strip()
+        if re.fullmatch(r"[0-9a-fA-F]{64}", text):
+            return None, bytes.fromhex(text)
+        raise ValueError(f"Unsupported Ed25519 key file format: {candidate}")
+    if re.fullmatch(r"[0-9a-fA-F]{64}", spec):
+        return None, bytes.fromhex(spec)
+    raise ValueError("Unsupported Ed25519 signing key format (expected PEM text, file path, or 64-hex seed)")
+
+
+def _seed_to_pkcs8_pem(seed: bytes) -> bytes:
+    der = _ED25519_PKCS8_PREFIX + seed
+    b64 = base64.encodebytes(der).decode("ascii").strip()
+    return f"-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n".encode("ascii")
+
+
+def sign_ed25519_bytes(payload: bytes, key_spec: str) -> bytes:
+    """Sign `payload` with an Ed25519 private key using `cryptography` or `openssl pkeyutl`."""
+    pem_bytes, raw_seed = _load_ed25519_key_material(key_spec)
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        if raw_seed is not None:
+            private_key = Ed25519PrivateKey.from_private_bytes(raw_seed)
+        else:
+            loaded = serialization.load_pem_private_key(pem_bytes or b"", password=None)
+            if not isinstance(loaded, Ed25519PrivateKey):
+                raise ValueError("Provided PEM key is not an Ed25519 private key")
+            private_key = loaded
+        sig = private_key.sign(payload)
+        if len(sig) != 64:
+            raise ValueError(f"Unexpected Ed25519 signature length: {len(sig)}")
+        return sig
+    except ImportError:
+        pass
+
+    effective_pem = pem_bytes if pem_bytes is not None else _seed_to_pkcs8_pem(raw_seed or b"")
+    with tempfile.TemporaryDirectory(prefix="maanikki-sign-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        key_file = tmp / "key.pem"
+        in_file = tmp / "payload.bin"
+        out_file = tmp / "payload.sig"
+        key_file.write_bytes(effective_pem)
+        try:
+            os.chmod(key_file, 0o600)
+        except OSError:
+            pass
+        in_file.write_bytes(payload)
+        proc = subprocess.run(
+            [
+                "openssl",
+                "pkeyutl",
+                "-sign",
+                "-rawin",
+                "-inkey",
+                str(key_file),
+                "-in",
+                str(in_file),
+                "-out",
+                str(out_file),
+            ],
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"openssl Ed25519 signing failed: {err or proc.returncode}")
+        sig = out_file.read_bytes()
+        if len(sig) != 64:
+            raise ValueError(f"Unexpected openssl Ed25519 signature length: {len(sig)}")
+        return sig
+
+
+def sign_sha256sums(version: str, packages: dict[str, str], signing_key: str) -> Path:
+    sums = ROOT / "artifacts" / f"MaaNikki-v{version}-SHA256SUMS.txt"
+    sig_path = sums.with_name(f"{sums.name}.sig")
+    sig_bytes = sign_ed25519_bytes(sums.read_bytes(), signing_key)
+    sig_path.write_bytes(sig_bytes)
+    packages[sig_path.name] = digest(sig_path)
+    report(f"Signed {sums.name} -> {sig_path.name} (Ed25519, 64 bytes).")
+    return sig_path
 
 
 def previous_baselines(version: str) -> list[dict]:
@@ -477,8 +578,13 @@ def prepare_release():
     write_outputs(should_build="true", sha=head_sha, version=target_version)
 
 
-def publish_release():
+def publish_release(*, signing_key: str | None = None, require_signature: bool = False):
     check_actions_branch()
+    effective_key = (signing_key or os.environ.get("MAANIKKI_RELEASE_SIGNING_KEY") or "").strip()
+    if require_signature and not effective_key:
+        raise ValueError(
+            "Ed25519 signing key is required (--signing-key or MAANIKKI_RELEASE_SIGNING_KEY)"
+        )
     sha = os.environ.get("RELEASE_SHA") or os.environ["GITHUB_SHA"]
     checked_out = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
@@ -498,6 +604,8 @@ def publish_release():
 
     packages = verify_packages(version)
     add_incremental_packages(version, packages)
+    if effective_key:
+        sign_sha256sums(version, packages, effective_key)
     body = release_notes(version, tag, sha)
     ensure_tag(tag, sha)
     if release is None:
@@ -533,11 +641,23 @@ def publish_release():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", choices=("prepare", "publish"), default="publish")
+    parser.add_argument(
+        "--signing-key",
+        help="Optional Ed25519 private key (PEM text, file path, or 64-hex seed; defaults to MAANIKKI_RELEASE_SIGNING_KEY)",
+    )
+    parser.add_argument(
+        "--require-signature",
+        action="store_true",
+        help="Fail fast if no Ed25519 signing key is provided when publishing",
+    )
     args = parser.parse_args()
     if args.action == "prepare":
         prepare_release()
     else:
-        publish_release()
+        publish_release(
+            signing_key=args.signing_key,
+            require_signature=args.require_signature,
+        )
 
 
 if __name__ == "__main__":

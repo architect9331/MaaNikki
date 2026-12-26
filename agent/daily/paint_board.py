@@ -18,6 +18,15 @@ CANS = ((610, 380, 690, 475), (723, 248, 794, 330),
 WEEKLY_CAP = 30000
 BANK_ROI = (1010, 54, 140, 43)
 CONFIRM_ROI = (670, 419, 145, 80)
+QUESTION_ROI = (423, 292, 432, 73)
+# Match two short adjacent slices of "是否立即结束本次创作" so ~2% font-advance
+# drift across resolutions/DPIs cannot accumulate across the full 357 px line
+# or break when the trailing word wraps differently.
+QUESTION_SLICES = ((0, 101), (100, 201))
+QUESTION_SCALES = (1.0, 0.96, 1.04)
+_QUESTION_GAP = ((QUESTION_SLICES[1][0] + QUESTION_SLICES[1][1])
+                 - (QUESTION_SLICES[0][0] + QUESTION_SLICES[0][1])) / 2
+_question_cache = None
 
 
 @lru_cache(maxsize=32)
@@ -88,9 +97,49 @@ def npc_visible(gray):
                for w in (42, 44, 48, 54))
 
 
+def _question_pairs():
+    global _question_cache
+    ref = template("question")
+    if _question_cache is not None and _question_cache[0] is ref:
+        return _question_cache[1]
+    pieces = tuple(ref[:, start:end] for start, end in QUESTION_SLICES)
+    pairs = []
+    for scale in QUESTION_SCALES:
+        if scale == 1.0:
+            scaled = pieces
+        else:
+            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+            scaled = tuple(
+                cv2.resize(
+                    piece,
+                    (max(1, int(round(piece.shape[1] * scale))),
+                     max(1, int(round(piece.shape[0] * scale)))),
+                    interpolation=interp,
+                )
+                for piece in pieces
+            )
+        pairs.append((scale, scaled[0], scaled[1]))
+    cached = tuple(pairs)
+    _question_cache = (ref, cached)
+    return cached
+
+
 def confirm_button(gray):
-    if find(gray, "question", (423, 292, 432, 73)):
-        return find(gray, "confirm", CONFIRM_ROI, .67)
+    button = find(gray, "confirm", CONFIRM_ROI, .67)
+    if not button:
+        return None
+    x, y, w, h = QUESTION_ROI
+    patch = gray[y:y+h, x:x+w]
+    ph, pw = patch.shape[:2]
+    for scale, seg1, seg2 in _question_pairs():
+        if max(seg1.shape[0], seg2.shape[0]) > ph or max(seg1.shape[1], seg2.shape[1]) > pw:
+            continue
+        s1, x1, y1 = match(patch, seg1)
+        if s1 < .76:
+            continue
+        s2, x2, y2 = match(patch, seg2)
+        if s2 >= .76 and abs((x2 - x1) - _QUESTION_GAP * scale) <= 8 and abs(y2 - y1) <= 4:
+            return button
     return None
 
 

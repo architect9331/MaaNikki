@@ -29,7 +29,7 @@ import { BatchInspector, PointInspector, RouteSettings } from './RouteInspector'
 import { ContextMenu, type MenuEntry } from './RouteContextMenu';
 import { ACTION_HOTKEYS, EDITOR_SHORTCUTS, OUTCOME_BADGE, pointLabel, withoutVoid } from './routeEditorShared';
 import {
-  annotateSpawners, buildElevationProfile, loadMaterialCatalog, loadTerrainGrid, sampleTerrain,
+  annotateSpawners, buildElevationProfile, loadMaterialCatalog, loadTerrainGrid, releaseRouteCaches, sampleTerrain,
   type SpawnerPoint, type TerrainGrid,
 } from './routeTerrain';
 
@@ -117,33 +117,58 @@ export function RouteEditorPage({ onClose }: { onClose: () => void }) {
     }).catch(() => {});
   }, [refresh]);
 
+  useEffect(() => releaseRouteCaches, []);
+
   useEffect(() => {
+    setImage(null);
     if (!imagePath || !mapId) return;
     let cancelled = false;
-    const show = (data: string, mime: string, color: boolean) => {
-      const next = new Image();
-      next.onload = () => {
+    let canvas: HTMLCanvasElement | null = null;
+    const next = new Image();
+    const loadImage = async () => {
+      let data: string;
+      let color = true;
+      try {
+        data = await invoke<string>('read_local_file_base64', {
+          filename: `resource/navigation/terrain/${mapId}_color.webp`,
+        });
+      } catch {
         if (cancelled) return;
-        const cvs = withoutVoid(next);
-        if (color) (cvs as HTMLCanvasElement & { __isColorMap?: boolean }).__isColorMap = true;
-        setImage(cvs);
-      };
-      next.src = `data:${mime};base64,${data}`;
+        color = false;
+        data = await invoke<string>('read_local_file_base64', { filename: imagePath });
+      }
+      if (cancelled) return;
+      try {
+        next.src = `data:image/${color ? 'webp' : 'png'};base64,${data}`;
+        await next.decode();
+        if (cancelled) return;
+        canvas = withoutVoid(next);
+        if (color) (canvas as HTMLCanvasElement & { __isColorMap?: boolean }).__isColorMap = true;
+        setImage(canvas);
+      } finally {
+        next.src = '';
+      }
     };
-    setImage(null);
-    invoke<string>('read_local_file_base64', { filename: `resource/navigation/terrain/${mapId}_color.webp` })
-      .then((data) => show(data, 'image/webp', true))
-      .catch(() => invoke<string>('read_local_file_base64', { filename: imagePath })
-        .then((data) => show(data, 'image/png', false))
-        .catch((error) => toast.error(String(error))));
-    return () => { cancelled = true; };
+    void loadImage().catch((error) => { if (!cancelled) toast.error(String(error)); });
+    return () => {
+      cancelled = true;
+      next.src = '';
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
   }, [imagePath, mapId]);
 
   // Terrain heights (elevation profile, point height) and material spawners (coverage layer).
   useEffect(() => {
-    if (!mapId || !isTauri()) return;
-    let cancelled = false;
     setGrid(null);
+    setSpawners([]);
+    if (!mapId || !isTauri()) {
+      releaseRouteCaches();
+      return;
+    }
+    let cancelled = false;
     setTerrainStatus('loading');
     loadTerrainGrid(mapId)
       .then((g) => { if (!cancelled) { setGrid(g); setTerrainStatus('idle'); } })

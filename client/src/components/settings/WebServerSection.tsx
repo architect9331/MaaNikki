@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
-import { Globe, Server, EthernetPort, ExternalLink } from 'lucide-react';
+import { Globe, Server, EthernetPort, ExternalLink, Copy, Check } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { isTauri, loggers } from '@/utils';
-import { useAppStore } from '@/stores/appStore.ts';
+import { useShallow } from 'zustand/react/shallow';
+import { useConfigStore } from '@/stores/configStore';
 import { SwitchButton } from '@/components/FormControls.tsx';
 import clsx from 'clsx';
 
@@ -15,11 +16,22 @@ export function WebServerSection() {
     setWebServerEnabled,
     webServerPort: configuredPort,
     setWebServerPort: setConfiguredPort,
-  } = useAppStore();
+  } = useConfigStore(
+    useShallow((s) => ({
+      allowLanAccess: s.allowLanAccess,
+      setAllowLanAccess: s.setAllowLanAccess,
+      webServerEnabled: s.webServerEnabled,
+      setWebServerEnabled: s.setWebServerEnabled,
+      webServerPort: s.webServerPort,
+      setWebServerPort: s.setWebServerPort,
+    })),
+  );
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
   const [portInput, setPortInput] = useState(String(configuredPort));
   const [webServerPort, setWebServerPort] = useState<number>(0);
   const [lanIp, setLanIp] = useState<string | null>(null);
+  const [webServerToken, setWebServerToken] = useState<string | null>(null);
+  const [copiedPairingLink, setCopiedPairingLink] = useState(false);
 
   useEffect(() => {
     setPortInput(String(configuredPort));
@@ -30,12 +42,14 @@ export function WebServerSection() {
       if (isTauri()) {
         try {
           const { invoke } = await import('@tauri-apps/api/core');
-          const [port, localIp] = await Promise.all([
+          const [port, localIp, token] = await Promise.all([
             invoke<number>('get_web_server_port'),
             invoke<string | null>('get_local_lan_ip'),
+            invoke<string>('get_web_server_token').catch(() => null),
           ]);
           setWebServerPort(port);
           setLanIp(localIp);
+          setWebServerToken(token);
         } catch {}
       } else {
         // 浏览器环境：从当前 URL 推导端口
@@ -56,6 +70,15 @@ export function WebServerSection() {
 
     const host = allowLanAccess ? lanIp || 'localhost' : 'localhost';
     return `http://${host}:${webServerPort}`;
+  })();
+
+  // 含令牌的配对访问链接（局域网访问必须携带 #token=...，前端启动后会自动剥离并存入 sessionStorage）
+  const pairingAddress = (() => {
+    if (!webServerAddress) return null;
+    if (isTauri() && webServerToken) {
+      return `${webServerAddress}/#token=${encodeURIComponent(webServerToken)}`;
+    }
+    return webServerAddress;
   })();
 
   const handleLanAccessToggle = useCallback(
@@ -102,14 +125,26 @@ export function WebServerSection() {
   }, []);
 
   const handleOpenWebServer = useCallback(async () => {
-    if (!webServerAddress) return;
+    const targetUrl = pairingAddress || webServerAddress;
+    if (!targetUrl) return;
     if (isTauri()) {
       const { openUrl } = await import('@tauri-apps/plugin-opener');
-      await openUrl(webServerAddress);
+      await openUrl(targetUrl);
     } else {
-      window.open(webServerAddress, '_blank');
+      window.open(targetUrl, '_blank');
     }
-  }, [webServerAddress]);
+  }, [pairingAddress, webServerAddress]);
+
+  const handleCopyPairingLink = useCallback(async () => {
+    if (!pairingAddress) return;
+    try {
+      await navigator.clipboard.writeText(pairingAddress);
+      setCopiedPairingLink(true);
+      setTimeout(() => setCopiedPairingLink(false), 2000);
+    } catch (err) {
+      loggers.ui.error('复制配对链接失败:', err);
+    }
+  }, [pairingAddress]);
 
   return (
     <section id="section-webserver" className="space-y-4 scroll-mt-4">
@@ -120,8 +155,8 @@ export function WebServerSection() {
       <div className="bg-bg-secondary rounded-xl p-4 border border-border space-y-4">
         {webServerAddress && (
           <div className="text-sm text-text-secondary space-y-1">
-            <p>
-              {t('webserver.address')}:{' '}
+            <div className="flex items-center flex-wrap gap-2">
+              <span>{t('webserver.address')}:</span>
               <button
                 onClick={handleOpenWebServer}
                 className="inline-flex items-center gap-1 font-mono text-accent hover:text-accent/80 hover:underline transition-colors"
@@ -129,7 +164,26 @@ export function WebServerSection() {
                 {webServerAddress}
                 <ExternalLink className="w-3 h-3" />
               </button>
-            </p>
+              {isTauri() && webServerToken && (
+                <button
+                  onClick={handleCopyPairingLink}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-xs bg-bg-tertiary hover:bg-bg-tertiary/80 border border-border rounded-md text-text-secondary hover:text-text-primary transition-colors"
+                  title="复制带鉴权令牌的访问链接"
+                >
+                  {copiedPairingLink ? (
+                    <>
+                      <Check className="w-3 h-3 text-success" />
+                      <span>已复制访问链接</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>复制访问链接</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
         )}
 

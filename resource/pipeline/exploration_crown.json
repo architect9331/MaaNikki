@@ -14,24 +14,41 @@
       "ready": "MaaNikki_Crown_EntryReady",
       "source": "MaaNikki_MenuReady"
     },
-    "next": []
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_MatchOpen": {
     "recognition": "OCR",
-    "roi": [180, 380, 340, 100],
+    "roi": [
+      180,
+      380,
+      340,
+      100
+    ],
     "expected": "奇迹之冠搭配赛",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "ready": "MaaNikki_Crown_MatchReady",
       "source": "MaaNikki_Crown_ModeReady",
-      "target": [240, 300],
+      "target": [
+        240,
+        300
+      ],
       "ready_timeout": 10
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_SummitTab": {
     "recognition": "TemplateMatch",
-    "roi": [280, 0, 720, 70],
+    "roi": [
+      280,
+      0,
+      720,
+      70
+    ],
     "template": "game/ui/buttonmiracrownrank.png",
     "method": 5,
     "threshold": 0.8,
@@ -40,11 +57,18 @@
     "custom_action_param": {
       "source": "MaaNikki_Crown_MatchTitle",
       "ready": "MaaNikki_Crown_SummitArrivalReady"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_ReportClaim": {
     "recognition": "OCR",
-    "roi": [540, 475, 200, 60],
+    "roi": [
+      540,
+      475,
+      200,
+      60
+    ],
     "expected": "^领取奖励$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -52,110 +76,146 @@
       "source": "MaaNikki_Crown_ReportReady",
       "ready": "MaaNikki_Crown_EntryRewardReady",
       "ready_timeout": 10
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_EntryRewardContinue": {
     "recognition": "OCR",
-    "roi": [1050, 650, 230, 70],
+    "roi": [
+      1050,
+      650,
+      230,
+      70
+    ],
     "expected": "空白区域继续|点击.*继续|轻触.*继续",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
       "source": "MaaNikki_Crown_EntryRewardReady",
       "ready": "MaaNikki_Crown_SummitReady",
-      "target": [1120, 630],
+      "target": [
+        1120,
+        630
+      ],
       "ready_timeout": 10
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Exploration": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.exploration",
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Assist_Pickup": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": true
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Assist_Clear": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": true
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Assist_Dialogue": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": true
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.crown",
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Crown_TargetStars": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": 12
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_Rewards": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Crown_Targets": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": "启示水晶,共鸣水晶"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Assist_Fishing": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Assist_MapStar": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Assist_MapDewdrop": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Assist_MapChest": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Assist_MapBox": {
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
       "value": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

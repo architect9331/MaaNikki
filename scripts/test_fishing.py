@@ -14,7 +14,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
-from daily.fishing import current_fishing, fishing_opportunity, route_fishing, selected_fishing_route
+from daily.fishing import current_fishing, fishing_opportunity
 from navigation.fishing import Fishing, FishingResult, FishingState, cast_count, fish_name
 from navigation.daily_route import RouteActions, preflight
 from navigation.models import NavigationError, Point
@@ -25,10 +25,12 @@ class FishingTests(unittest.TestCase):
         actions = Mock()
         actions.rt.stopped = False
         actions.rt.observe.side_effect = lambda **kwargs: nullcontext()
+        actions.inputs.face_camera.return_value = {}
         fish = Fishing(actions, kind)
         fish.ability = Mock()
         fish.press, fish.wait = Mock(), Mock()
         fish.cast = Mock(return_value=FishingResult.SUCCESS)
+        fish.home_exhausted = Mock(return_value=False)
         return fish
 
     def test_default_cast_counts_and_home_cleanup(self):
@@ -38,9 +40,11 @@ class FishingTests(unittest.TestCase):
         fish.press.assert_not_called()
         home = self.fishing("home")
         home.prepare_home = Mock(return_value=True)
+        home.ui.leave_star_collect.return_value = True
         self.assertTrue(home.run())
         self.assertEqual(home.cast.call_count, 5)
-        home.press.assert_called_once_with("ability_use")
+        home.ui.leave_star_collect.assert_called_once_with()
+        home.press.assert_not_called()
 
     def test_count_validation_happens_before_ability_or_input(self):
         self.assertEqual(cast_count(" 7 ", 3), 7)
@@ -114,8 +118,9 @@ class FishingTests(unittest.TestCase):
 
     def test_reward_records_once_only_after_main_confirmation(self):
         fish = self.fishing()
-        fish.ui.asset.return_value = True
+        fish.ui.asset.side_effect = [True, False]
         fish.rt.hit.side_effect = [False, True]
+        fish.state = Mock(return_value=FishingState.UNKNOWN)
         fish.record_material = Mock()
         fish.skip()
         fish.record_material.assert_called_once()
@@ -132,6 +137,8 @@ class FishingTests(unittest.TestCase):
 
     def test_current_task_releases_after_error_without_treating_focus_as_halt(self):
         rt = Mock(navigation_inputs=None, navigation_halted=False, stopped=False)
+        rt.background_mode.return_value = False
+        rt.foreground_task.return_value = nullcontext()
         rt.setting.return_value = {"use_rhythms": False}
         inputs = Mock()
         inputs.foreground.return_value = False
@@ -158,6 +165,8 @@ class FishingTests(unittest.TestCase):
 
     def test_route_counts_only_requested_fish(self):
         rt = Mock()
+        rt.foreground_task.return_value = nullcontext()
+        rt.ui.revived = False
         route = SimpleNamespace(document={"material": "笔刷鱼"}, points=[Point(0, 0, action="fishing")])
         card = SimpleNamespace(rule=SimpleNamespace(executor="fishing"), remaining=3)
         actions = RouteActions(rt, ROOT / "resource", route, "zhaoxi", card, Mock(), Mock())
@@ -168,6 +177,8 @@ class FishingTests(unittest.TestCase):
 
     def route_actions(self):
         rt = Mock()
+        rt.foreground_task.return_value = nullcontext()
+        rt.ui.revived = False
         rt.setting.return_value = {"route_cast_count": "", "use_rhythms": False}
         route = SimpleNamespace(document={"material": "厨师帽鱼", "capacity": 1},
                                 points=[Point(0, 0, action="fishing")])
@@ -180,10 +191,10 @@ class FishingTests(unittest.TestCase):
         actions = self.route_actions()
         point = Point(0, 0, action="fishing", params={"cast_count": 2})
         actions(point)
-        actions.fishing.run.assert_called_with(max_cast_count=2, use_rhythms=False)
+        actions.fishing.run.assert_called_with(max_cast_count=2, use_rhythms=False, facing_heading=None)
         actions.rt.setting.return_value["route_cast_count"] = "4"
         actions(point)
-        actions.fishing.run.assert_called_with(max_cast_count="4", use_rhythms=False)
+        actions.fishing.run.assert_called_with(max_cast_count="4", use_rhythms=False, facing_heading=None)
 
     def test_route_exhaustion_does_not_require_catches_or_stop_at_capacity(self):
         actions = self.route_actions()
@@ -198,62 +209,6 @@ class FishingTests(unittest.TestCase):
         actions.fishing.run.return_value = False
         actions(Point(0, 0, action="fishing"))
         self.assertFalse(actions.complete())
-
-    def test_registered_route_preserves_coordinates_and_fishing_point(self):
-        route = selected_fishing_route(ROOT / "resource", "fishing_chef_hat_florawish")
-        positions = [(28750.74, -44928.26), (28777.74, -44347.76), (28426.74, -43015.76),
-                     (28129.74, -42381.26), (27207.24, -40945.76), (27576.24, -40621.76),
-                     (28147.74, -40284.26), (27670.74, -39627.26), (28089.24, -40212.26)]
-        self.assertEqual([(p.x, p.y) for p in route.points],
-            [(round(x*2/90+20819, 1)/2, round(y*2/90+21099, 1)/2) for x, y in positions])
-        self.assertEqual([i for i, p in enumerate(route.points) if p.action], [7])
-        self.assertEqual(route.points[7].action, "fishing")
-        self.assertEqual(route.document["teleport"]["name"], "织裙街")
-        self.assertTrue(all(not p.jump and p.radius == 1 for p in route.points))
-
-    def test_route_task_delegates_focus_to_navigation_before_main_inputs(self):
-        rt = Mock(stopped=False)
-        rt.setting.return_value = {"route_cast_count": ""}
-        with patch("daily.fishing.parameters", return_value={"value": "fishing_chef_hat_florawish"}):
-            self.assertTrue(route_fishing(rt))
-        rt.navigate.assert_called_once()
-        name, mode, card = rt.navigate.call_args.args
-        self.assertEqual((name, mode), ("fishing_chef_hat_florawish", "fishing"))
-        self.assertIsNone(card.remaining)
-        self.assertEqual(card.rule.executor, "fishing")
-        calls = [c[0] for c in rt.mock_calls]
-        self.assertLess(calls.index("navigate"), calls.index("main"))
-        rt.reset_mock()
-        rt.navigate.return_value = False
-        with patch("daily.fishing.parameters", return_value={"value": name}):
-            self.assertFalse(route_fishing(rt))
-        rt.main.assert_not_called()
-
-    def test_invalid_route_or_count_never_starts_navigation(self):
-        rt = Mock()
-        for name, count in (("../home_daily", ""), ("home_daily", ""),
-                            ("fishing_missing", ""), ("fishing_chef_hat_florawish", "0")):
-            with self.subTest(name=name, count=count):
-                rt.setting.return_value = {"route_cast_count": count}
-                with patch("daily.fishing.parameters", return_value={"value": name}), \
-                        self.assertRaises(NavigationError):
-                    route_fishing(rt)
-                rt.navigate.assert_not_called()
-                rt.main.assert_not_called()
-
-    def test_invalid_coordinates_are_rejected_before_input(self):
-        original = selected_fishing_route(ROOT / "resource", "fishing_chef_hat_florawish").document
-        for value in (float("nan"), -1, 15000):
-            with self.subTest(value=value), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                (root / "routes/daily").mkdir(parents=True)
-                (root / "navigation").mkdir()
-                (root / "navigation/maps.json").write_bytes((ROOT / "resource/navigation/maps.json").read_bytes())
-                document = deepcopy(original)
-                document["points"][3]["x"] = value
-                (root / "routes/daily/fishing_chef_hat_florawish.json").write_text(json.dumps(document), encoding="utf-8")
-                with self.assertRaises(NavigationError):
-                    selected_fishing_route(root, document["id"])
 
 
 if __name__ == "__main__":

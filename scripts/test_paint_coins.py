@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 from account_state import period_key
 from client_config import read_json
-from daily.paint_board import CANS, amount, budget_button, progress, result, template
+from daily.paint_board import CANS, amount, budget_button, confirm_button, progress, result, template
 from daily.paint_coins import ENTRY, MAX_STALLED, MAX_STEPS, STALL, WALK, PaintCoins, ScreenTimeout
 from daily.divination_board import template as dialogue_template
 from daily.paint_map import CITY, LANDMARKS, drag_map, locate_spire, project_pin, selection, visible_pin, zoom_level
@@ -262,6 +262,12 @@ class MapTests(unittest.TestCase):
 
 
 class StallTests(unittest.TestCase):
+    @staticmethod
+    def _mock_locator():
+        locator = Mock()
+        locator.spec = SimpleNamespace(position_score_floor=None)
+        return locator
+
     def test_clear_corners_and_hand_off_both_sides_of_stall(self):
         # Even the near edges of the arrival circles must clear the obstructions.
         crates, stairs = WALK.points[2], WALK.points[4]
@@ -287,7 +293,7 @@ class StallTests(unittest.TestCase):
                 images.append(im)
             rt = runtime(images)
             rt.text.return_value = ""
-            locator = Mock()
+            locator = self._mock_locator()
             locator.locate.side_effect = [Pose(x, y, .95, .1, 254, 1)
                                           for x, y in (start, partial, finish) for _ in range(2)]
             PaintCoins(rt, {}).approach(locator)
@@ -304,7 +310,7 @@ class StallTests(unittest.TestCase):
             images.append(im)
         rt = runtime(images)
         rt.text.return_value = ""
-        locator = Mock()
+        locator = self._mock_locator()
         locator.locate.return_value = Pose(101.9, 145.2, .98, .1, None, 0)
         PaintCoins(rt, {}).approach(locator)
         rt.key.assert_called_once_with("interact", .4)
@@ -316,7 +322,7 @@ class StallTests(unittest.TestCase):
                                    (103.7, 149.4, 0, "right"), (102.5, 144, 0, "backward")):
             rt = runtime([frame()]*4)
             rt.text.side_effect = ["", "", "对话", "对话"]
-            locator = Mock()
+            locator = self._mock_locator()
             locator.locate.return_value = Pose(x, y, .98, .1, heading, 1)
             PaintCoins(rt, {}).approach(locator)
             self.assertEqual(rt.hold.call_count, 1)
@@ -333,7 +339,7 @@ class StallTests(unittest.TestCase):
         rt = runtime([frame()] * (2 * len(trace)))
         rt.background_mode.return_value = rt._seamless_background.return_value = True
         rt.text.side_effect = [""] * (2 * (len(trace) - 1)) + ["对话", "对话"]
-        locator = Mock()
+        locator = self._mock_locator()
         locator.locate.side_effect = [Pose(x, y, .95, .1, 254, 1) for x, y in trace for _ in range(2)]
         PaintCoins(rt, {}).approach(locator)
         self.assertEqual(rt.hold.call_count, len(trace) - 1)
@@ -343,7 +349,7 @@ class StallTests(unittest.TestCase):
     def test_moving_without_prompt_has_a_hard_limit(self):
         rt = runtime([frame()] * 50)
         rt.text.return_value = ""
-        locator = Mock()
+        locator = self._mock_locator()
         locator.locate.side_effect = lambda *a, **kw: Pose(102.7 + .15 * rt.hold.call_count,
                                                           148.5, .97, .1, 254, 1)
         with patch("daily.paint_coins.time.monotonic", side_effect=lambda: rt.capture.call_count * .2):
@@ -355,7 +361,7 @@ class StallTests(unittest.TestCase):
     def test_stuck_changes_approach_and_limits_movement(self):
         rt = runtime([frame()]*16)
         rt.text.return_value = ""
-        locator = Mock()
+        locator = self._mock_locator()
         locator.locate.return_value = Pose(103.7, 149.4, .98, .1, 79, 1)
         with patch("daily.paint_coins.time.monotonic", side_effect=range(17)):
             with self.assertRaises(NavigationError):
@@ -373,7 +379,7 @@ class StallTests(unittest.TestCase):
                      Pose(104.7, 141.4, .97, .1, 201, 1)):
             rt = runtime([frame()]*20)
             rt.text.return_value = "对话"
-            locator = Mock()
+            locator = self._mock_locator()
             locator.locate.return_value = pose
             with patch("daily.paint_coins.time.monotonic", side_effect=range(21)):
                 with self.assertRaises(NavigationError):
@@ -519,6 +525,79 @@ class PromptRetryTests(unittest.TestCase):
         rt = self.run_prompt(True, [line]*2 + [self.choice]*2 + [self.new]*2)
         self.assertEqual(rt.action.call_count, 1)
         rt.key.assert_called_once_with("interact", .4)
+
+    def _scaled_confirm_frame(self, sx, sy=None, *, truncate=None, x0=454, second_line=True):
+        ref = template("question")
+        bg = int(np.median(ref[:3, :]))
+        sy = sx if sy is None else sy
+        interp = cv2.INTER_AREA if min(sx, sy) < 1.0 else cv2.INTER_LINEAR
+        src = ref if truncate is None else ref[:, :truncate]
+        scaled = cv2.resize(
+            src,
+            (int(round(src.shape[1] * sx)), int(round(src.shape[0] * sy))),
+            interpolation=interp,
+        )
+        im = frame(("confirm", 710, 441))
+        gray = im[:, :, 0]
+        gray[292:365, 423:855] = bg
+        gray[315:315+scaled.shape[0], x0:x0+scaled.shape[1]] = scaled
+        if second_line:
+            gray[344:360, x0:x0+38] = 115
+        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+
+    def test_confirm_button_tolerates_font_scale_and_second_line_wrap(self):
+        # Isotropic scaling across 0.95..1.05 with wrapped second line.
+        for scale in (0.95, 0.98, 1.0, 1.02, 1.05):
+            with self.subTest(kind="isotropic", scale=scale):
+                im = self._scaled_confirm_frame(scale)
+                self.assertEqual(confirm_button(im[:, :, 0]), (743, 456))
+
+        # Horizontal-only font-advance scaling (the #45 failure mode).
+        for sx in (0.96, 0.98, 1.02, 1.04):
+            with self.subTest(kind="horizontal", sx=sx):
+                im = self._scaled_confirm_frame(sx, 1.0)
+                self.assertEqual(confirm_button(im[:, :, 0]), (743, 456))
+
+        # Earlier wrap leaving only the first clause on line 1 (re-centered horizontally).
+        for scale, x0 in ((0.98, 454), (1.0, 535), (1.02, 535)):
+            with self.subTest(kind="truncated_wrap", scale=scale, x0=x0):
+                im = self._scaled_confirm_frame(scale, truncate=201, x0=x0)
+                self.assertEqual(confirm_button(im[:, :, 0]), (743, 456))
+
+    def test_cash_out_accepts_scaled_wrapped_confirm_dialog(self):
+        scaled_confirm = self._scaled_confirm_frame(0.98, 1.0, truncate=201)
+        rt = runtime([board(4)]*2 + [scaled_confirm]*2 + [self.won]*2)
+        self.assertTrue(PaintCoins(rt, {}).cash_out(4).won)
+        self.assertEqual([c.kwargs["target"] for c in rt.action.call_args_list], [[743, 456]])
+
+    def test_confirm_button_rejects_partial_or_misaligned_question(self):
+        ref = template("question")
+        bg = int(np.median(ref[:3, :]))
+
+        def make_dialog(*placements, with_confirm=True):
+            im = frame(("confirm", 710, 441)) if with_confirm else frame()
+            gray = im[:, :, 0]
+            gray[292:365, 423:855] = bg
+            for piece, x, y in placements:
+                gray[y:y+piece.shape[0], x:x+piece.shape[1]] = piece
+            return gray
+
+        seg1, seg2 = ref[:, :101], ref[:, 100:201]
+        # Missing second segment or missing first segment.
+        self.assertIsNone(confirm_button(make_dialog((seg1, 451, 315))))
+        self.assertIsNone(confirm_button(make_dialog((seg2, 551, 315))))
+        # Valid question without confirm button.
+        self.assertIsNone(confirm_button(make_dialog((ref, 451, 315), with_confirm=False)))
+        # Swapped horizontal order on the same row (dx = -100).
+        self.assertIsNone(confirm_button(make_dialog((seg2, 451, 315), (seg1, 551, 315))))
+        # Horizontal spacing out of bounds (too narrow / too wide).
+        self.assertIsNone(confirm_button(make_dialog((seg1, 451, 315), (seg2, 526, 315))))
+        self.assertIsNone(confirm_button(make_dialog((seg1, 451, 315), (seg2, 581, 315))))
+        # Vertical misalignment (dy = 35).
+        self.assertIsNone(confirm_button(make_dialog((seg1, 451, 300), (seg2, 551, 335))))
+        # Budget-limit popup shares the same confirm button but must not match confirm_button.
+        budget_prompt = frame(("budget_limit", 592, 217), ("bank", 1026, 62), ("confirm", 710, 441))
+        self.assertIsNone(confirm_button(budget_prompt[:, :, 0]))
 
 
 class BudgetLimitTests(unittest.TestCase):

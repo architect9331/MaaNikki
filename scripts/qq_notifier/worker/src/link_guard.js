@@ -37,6 +37,35 @@ export const LINK_GUARD_WHITELIST = [
   'bugu.nsun200512.cc',
 ];
 
+// QQ official media / attachment CDN allowlist for safe server-side fetching (SSRF defense)
+export const QQ_ALLOWED_CDN_HOSTS = [
+  'multimedia.nt.qq.com.cn',
+  'gchat.qpic.cn',
+  'c2cpicdw.qpic.cn',
+  'p.qpic.cn',
+  'thirdqq.qlogo.cn',
+  'qpic.cn',
+  'qlogo.cn',
+  'gtimg.cn',
+  'qq.ugcimg.cn',
+  'qq.com',
+  'qq.com.cn',
+];
+
+export function isAllowedQqCdnUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    const host = normalizeHost(parsed.hostname);
+    if (!host) return false;
+    return QQ_ALLOWED_CDN_HOSTS.some(allowed => host === allowed || host.endsWith(`.${allowed}`));
+  } catch {
+    return false;
+  }
+}
+
 // QQ internal media / sticker / emoji / avatar / file CDN hosts (never user-shared external links)
 const QQ_INTERNAL_MEDIA_HOSTS = [
   'qpic.cn',
@@ -259,14 +288,22 @@ function extractZipXmlEntries(buf) {
     if (dataStart + compSize > buf.length) continue;
 
     const compressed = buf.subarray(dataStart, dataStart + compSize);
+    const remainingBudget = MAX_UNCOMPRESSED_BYTES - totalUncompressed;
+    if (remainingBudget <= 0) break;
+    const maxEntryOut = Math.min(2 * 1024 * 1024, remainingBudget);
     let content = null;
     try {
-      if (method === 0) content = compressed;
-      else if (method === 8) content = inflateRawSync(compressed, { maxOutputLength: 2 * 1024 * 1024 });
+      if (method === 0) {
+        if (compressed.length > maxEntryOut) continue;
+        content = compressed;
+      } else if (method === 8) {
+        content = inflateRawSync(compressed, { maxOutputLength: maxEntryOut });
+      }
     } catch {
       continue;
     }
     if (!content) continue;
+    if (totalUncompressed + content.length > MAX_UNCOMPRESSED_BYTES) break;
     totalUncompressed += content.length;
     entries.push({ name: lower, isRels, text: content.toString('utf8') });
   }
@@ -487,12 +524,17 @@ export function collectMessageArtifacts(event) {
 }
 
 async function fetchAttachmentBuffer(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!isAllowedQqCdnUrl(url)) return null;
+  const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
   if (!res.ok) return null;
   const contentLen = Number(res.headers.get('content-length') || 0);
-  if (contentLen > MAX_DOC_BYTES) return null;
+  if (Number.isFinite(contentLen) && contentLen > MAX_DOC_BYTES) return null;
   const reader = res.body?.getReader();
-  if (!reader) return Buffer.from(await res.arrayBuffer());
+  if (!reader) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > MAX_DOC_BYTES) return null;
+    return buf;
+  }
   const chunks = [];
   let total = 0;
   while (true) {

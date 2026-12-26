@@ -8,21 +8,15 @@ import os
 import threading
 import time
 
+from core.layered_window import (
+    destroy_layered_window,
+    pump_win32_messages,
+    register_and_create_layered_window,
+)
+from core.win32_api import Paint, WindowClass
 from message_log import write_message
 from overlay_style import PROC, Win32WakeEvent, resolve_overlay_theme
 from .surface import LayeredSurface, bind, checked, split_exploration_hint
-
-
-class WindowClass(ctypes.Structure):
-    _fields_ = [("style", w.UINT), ("proc", PROC), ("extra", ctypes.c_int),
-                ("window_extra", w.INT), ("instance", w.HINSTANCE), ("icon", w.HICON),
-                ("cursor", w.HANDLE), ("background", w.HBRUSH), ("menu", w.LPCWSTR),
-                ("name", w.LPCWSTR)]
-
-
-class Paint(ctypes.Structure):
-    _fields_ = [("dc", w.HDC), ("erase", w.BOOL), ("rect", w.RECT),
-                ("restore", w.BOOL), ("update", w.BOOL), ("reserved", w.BYTE * 32)]
 
 
 def _in_rect(x, y, rect):
@@ -50,6 +44,10 @@ class OverlayWindow:
         self.thread.start()
         if not self.ready.wait(3) or self.error:
             self.stop.set()
+            self.wake.set()
+            self.thread.join(timeout=0.5)
+            if not self.thread.is_alive():
+                self.wake.close()
             raise RuntimeError(self.error or "地图遮罩窗口创建超时。")
 
     def set_hud_sink(self, hud_sink):
@@ -73,6 +71,8 @@ class OverlayWindow:
         self.stop.set()
         self.wake.set()
         self.thread.join(timeout=1)
+        if not self.thread.is_alive():
+            self.wake.close()
 
     def diagnostic(self):
         return {**self.status, "phase": self.phase, "alive": self.thread.is_alive(),
@@ -128,16 +128,17 @@ class OverlayWindow:
             return default(window, message, wp, lp)
 
         try:
-            register = bind(user, "RegisterClassW", w.ATOM, ctypes.POINTER(WindowClass))
-            checked(register(ctypes.byref(WindowClass(0, procedure, 0, 0, module, None, None,
-                                                      None, None, class_name))), "注册地图遮罩窗口")
-            registered = True
-            create = bind(user, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
-                          *([ctypes.c_int] * 4), w.HWND, w.HMENU, w.HINSTANCE, ctypes.c_void_p)
             base_exstyle = 0x08080088  # LAYERED | TOPMOST | TOOLWINDOW | NOACTIVATE
             passthrough_exstyle = base_exstyle | 0x00000020  # + WS_EX_TRANSPARENT
-            hwnd = checked(create(passthrough_exstyle, class_name, "MaaNikki 地图标记", 0x80000000,
-                                  0, 0, 1, 1, None, None, module, None), "创建地图遮罩窗口")
+            hwnd, registered = register_and_create_layered_window(
+                user,
+                module,
+                class_name,
+                "MaaNikki 地图标记",
+                procedure,
+                exstyle=passthrough_exstyle,
+                label="地图遮罩窗口",
+            )
             affinity = 0x11 if self.exclude_from_capture else 0
             affinity_set = bind(user, "SetWindowDisplayAffinity", w.BOOL, w.HWND, w.DWORD)(hwnd, affinity)
             excluded = bool(affinity_set and affinity)
@@ -375,25 +376,22 @@ class OverlayWindow:
                 if signature != last_signature or now >= next_diagnostic:
                     write_message(f"地图遮罩显示：{self.status}", None)
                     last_signature, next_diagnostic = signature, now + 10
-                msg = w.MSG()
                 messages = []
 
+                def set_phase(val: str) -> None:
+                    self.phase = val
+
                 def pump_messages() -> int:
-                    pump_started = time.monotonic()
-                    drained = 0
-                    for _ in range(64):
-                        if self.stop.is_set() or time.monotonic() - pump_started >= 0.01:
-                            break
-                        self.phase = "peek"
-                        if not peek(ctypes.byref(msg), None, 0, 0, 1):
-                            break
-                        drained += 1
-                        messages.append(hex(msg.message))
-                        self.phase = f"dispatch:{hex(msg.message)}"
-                        translate(ctypes.byref(msg))
-                        dispatch(ctypes.byref(msg))
-                    self.phase = "idle"
-                    return drained
+                    return pump_win32_messages(
+                        peek,
+                        translate,
+                        dispatch,
+                        self.stop,
+                        max_messages=64,
+                        max_seconds=0.01,
+                        on_phase=set_phase,
+                        record_messages=messages,
+                    )
 
                 pump_messages()
                 interactive_hover = overlay_active and (circle is None) and self.tutorial_provider is not None
@@ -401,11 +399,6 @@ class OverlayWindow:
                 self.wake.wait_or_pump(wait_sec, pump_fn=pump_messages, stop_event=self.stop)
                 previous_messages = tuple(messages[-8:])
         finally:
-            if hwnd:
-                bind(user, "DestroyWindow", w.BOOL, w.HWND)(hwnd)
-            if surface:
-                surface.close()
-            if registered:
-                bind(user, "UnregisterClassW", w.BOOL, w.LPCWSTR, w.HINSTANCE)(class_name, module)
+            destroy_layered_window(user, hwnd, surface, registered, class_name, module)
             if previous_dpi:
                 dpi(previous_dpi)

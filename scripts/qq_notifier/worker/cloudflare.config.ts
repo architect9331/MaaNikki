@@ -6,7 +6,7 @@ export default defineConfig({
     entrypoint: './src/index.js',
     compatibilityDate: '2026-10-31',
     compatibilityFlags: ['nodejs_compat'],
-    workersDev: true,
+    workersDev: false,
     domains: ['qqbot.maanikki.cn'],
     env: {
       DB: bindings.d1({ id: '15439779-61ad-4ac0-af92-997212d4590d', name: 'maanikki-qq-notifier' }),

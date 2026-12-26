@@ -9,6 +9,11 @@ on:
       runner:
         required: true
         type: string
+    secrets:
+      MACOS_SIGNING_CERT_P12:
+        required: false
+      MACOS_SIGNING_CERT_PASSWORD:
+        required: false
 
 permissions:
   contents: read
@@ -21,16 +26,17 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.sha }}
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .node-version
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10.28.0
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Install standalone CPython 3.12.10
@@ -52,6 +58,7 @@ jobs:
           fi
           keychain="$RUNNER_TEMP/maanikki-signing.keychain-db"
           keychain_password="$(openssl rand -hex 24)"
+          trap 'rm -f "$RUNNER_TEMP/signing.p12"' EXIT
           printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
@@ -84,7 +91,7 @@ jobs:
         if: always()
         run: |
           [ -z "${MACOS_SIGN_KEYCHAIN:-}" ] || security delete-keychain "$MACOS_SIGN_KEYCHAIN" || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MaaNikki-macOS-arm64
           path: |

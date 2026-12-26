@@ -13,8 +13,10 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "agent"))
-os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+from _test_env import configure_maafw_env, ensure_build_temp_dir
+configure_maafw_env(ROOT)
 from daily.meteor import Meteor, meteor_routes, select_meteor_route, MAP, CLOSE, READY
 from daily.planner import classify, select_free
 from daily.runtime import Executors, Runtime
@@ -165,9 +167,10 @@ class MeteorTests(unittest.TestCase):
 
     def test_meteor_navigation_transports_from_current_map_without_task_actions(self):
         rt = self.rt
+        rt.background_mode.return_value = False
         rt.routes.return_value = self.routes["xinghai_meteor2"].document
         rt.game_keys, rt.navigation_inputs = Mock(), None
-        with tempfile.TemporaryDirectory(dir=ROOT / ".build") as folder, \
+        with tempfile.TemporaryDirectory(dir=ensure_build_temp_dir(ROOT)) as folder, \
                 patch("daily.runtime.ROOT", Path(folder)), \
                 patch("daily.runtime.foreground_inputs", return_value=True), \
                 patch("navigation.controller.ForegroundInput") as inputs, \
@@ -177,6 +180,8 @@ class MeteorTests(unittest.TestCase):
                 patch("navigation.daily_route.RouteActions") as actions:
             inputs.return_value.hwnd = 123
             inputs.return_value.foreground.return_value = True
+            navigator.return_value.__enter__.return_value = navigator.return_value
+            navigator.return_value.__exit__.return_value = False
             self.assertTrue(Runtime.navigate(rt, "xinghai_meteor2", "xinghai", self.card, meteor_travel=True))
             teleporter.return_value.transport.assert_called_once_with(rt.routes.return_value["teleport"])
             teleporter.return_value.prepare.assert_not_called()
@@ -186,7 +191,7 @@ class MeteorTests(unittest.TestCase):
             self.assertIsNone(rt.navigation_inputs)
 
     def test_binary_close_template_positive_and_negative(self):
-        node = json.loads((ROOT / "resource/pipeline/meteor.json").read_text())[CLOSE]
+        node = json.loads((ROOT / "resource/pipeline/meteor.json").read_text(encoding="utf-8"))[CLOSE]
         param = node["custom_recognition_param"]
         template = cv2.imread(str(ROOT / "resource/image" / param["template"]))
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)

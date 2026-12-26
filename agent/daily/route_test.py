@@ -8,6 +8,7 @@ import ctypes
 from copy import deepcopy
 from datetime import datetime
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -61,6 +62,29 @@ USER_MACROS = {"starsea_fall", "zhaoxi_attack"}
 MAX_COLLECTION_ROUTES = 1024
 TRIAL_FILE = config_dir(ROOT) / "route_trial.json"
 TRIAL_PUBLISH_INTERVAL = 0.35
+EVENTS_FLUSH_BATCH = 32
+EVENTS_FLUSH_INTERVAL = 0.5
+EVENTS_IMMEDIATE_FLUSH_TYPES = frozenset({
+    "waypoint",
+    "phase",
+    "stopped",
+    "inputs_released",
+    "bottle_arrival",
+    "bottle_result",
+    "collection_recovery",
+    "collection_entry",
+    "window_ready",
+})
+
+
+def _write_json_optional_durable(path, data, *, durable: bool = True):
+    if durable:
+        write_json(path, data)
+        return
+    try:
+        write_json(path, data, durable=False)
+    except TypeError:
+        write_json(path, data)
 
 
 def build_trial_suggestions(waypoints: list[dict], start_offset: int = 0) -> list[dict]:
@@ -122,29 +146,69 @@ def build_trial_suggestions(waypoints: list[dict], start_offset: int = 0) -> lis
     return suggestions
 
 
-def read_test_document(resource: Path, settings: dict):
+_LOGGER = logging.getLogger(__name__)
+
+
+def _default_allowed_route_roots(resource: Path) -> list[Path]:
+    return [
+        (config_dir(ROOT) / "routes").resolve(),
+        (ROOT / "resource" / "routes").resolve(),
+        (resource / "routes").resolve(),
+    ]
+
+
+def _ensure_allowed_route_path(path: Path, allowed_roots: list[Path]) -> Path:
+    if path.is_symlink():
+        raise ValueError(f"路线文件路径不允许符号链接：{path}")
+    resolved = path.resolve()
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise ValueError(f"路线文件路径超出允许目录范围：{path}")
+    return resolved
+
+
+def _resolve_route_file_path(resource: Path, filename: str, *, allowed_roots=None) -> Path:
+    if not isinstance(filename, str) or not filename.strip():
+        raise NavigationError("路线文件路径无效。")
+    raw_name = filename.strip()
+    raw_path = Path(raw_name).expanduser()
+    roots = (
+        [Path(r).resolve() for r in allowed_roots]
+        if allowed_roots is not None
+        else _default_allowed_route_roots(resource)
+    )
+    path = raw_path if raw_path.is_absolute() else (ROOT / raw_path)
+    is_bare_filename = (
+        not raw_path.is_absolute()
+        and ".." not in raw_path.parts
+        and raw_path.name == raw_name
+    )
+    if is_bare_filename and not path.is_file() and path.suffix.lower() == ".json":
+        for candidate in (
+            config_dir(ROOT) / "routes" / path.name,
+            resource / "routes/collections" / path.name,
+            resource / "routes/aoe" / path.name,
+            resource / "routes/gingerbread" / path.name,
+            resource / "routes/daily" / path.name,
+        ):
+            if candidate.is_file():
+                path = candidate
+                break
+    return _ensure_allowed_route_path(path, roots)
+
+
+def read_test_document(resource: Path, settings: dict, *, allowed_roots=None):
     """Read a single file snapshot, including optional collection manifests."""
     filename, name = settings.get("file", ""), settings.get("route", "")
     if isinstance(filename, str) and not name and re.fullmatch(r"[a-zA-Z0-9_-]+", filename.strip()):
         name = filename.strip()
         filename = ""
+    roots = (
+        [Path(r).resolve() for r in allowed_roots]
+        if allowed_roots is not None
+        else _default_allowed_route_roots(resource)
+    )
     if filename:
-        if not isinstance(filename, str):
-            raise NavigationError("路线文件路径无效。")
-        path = Path(filename).expanduser()
-        if not path.is_absolute():
-            path = ROOT / path
-        if not path.is_file() and path.suffix.lower() == ".json":
-            for candidate in (
-                config_dir(ROOT) / "routes" / path.name,
-                resource / "routes/collections" / path.name,
-                resource / "routes/aoe" / path.name,
-                resource / "routes/gingerbread" / path.name,
-                resource / "routes/daily" / path.name,
-            ):
-                if candidate.is_file():
-                    path = candidate
-                    break
+        path = _resolve_route_file_path(resource, filename, allowed_roots=roots)
     else:
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
             raise NavigationError("请先选择要运行的路线。")
@@ -157,6 +221,7 @@ def read_test_document(resource: Path, settings: dict):
             path = resource / "routes" / "gingerbread" / (name+".json")
         if not path.is_file():
             path = config_dir(ROOT) / "routes" / (name+".json")
+        path = _ensure_allowed_route_path(path, roots)
     if path.suffix.lower() != ".json" or not path.is_file() or path.stat().st_size > 1024*1024:
         raise NavigationError("路线文件不存在、不是 JSON 或超过 1 MB。")
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -238,7 +303,7 @@ def from_point(document, start):
     return document
 
 
-def test_document(resource: Path, settings: dict, *, document=None):
+def test_document(resource: Path, settings: dict, *, document=None, allowed_roots=None):
     """Validate one fixed snapshot before connecting or sending input."""
     mode = settings.get("mode", "movement")
     if mode not in {"movement", "home", "bottle", "full"}:
@@ -246,7 +311,7 @@ def test_document(resource: Path, settings: dict, *, document=None):
     home = mode == "home"
     bottle = mode == "bottle"
     if document is None:
-        document = read_test_document(resource, settings)
+        document = read_test_document(resource, settings, allowed_roots=allowed_roots)
     if not isinstance(document, dict) or not isinstance(document.get("points"), list):
         raise NavigationError("路线必须包含 points 点位列表。")
     if not isinstance(document.get("id"), str) or not document["id"].strip():
@@ -391,6 +456,54 @@ class RouteTest(Runtime):
         self.current_local_index = 0
         self.trial_document = None
         self.trial_published_at = 0.0
+        self._events_stream = None
+        self._events_path = None
+        self._events_last_flush = 0.0
+        self._events_pending = 0
+
+    def _close_events_stream(self):
+        stream = self._events_stream
+        self._events_stream = None
+        self._events_path = None
+        self._events_pending = 0
+        if stream is not None:
+            try:
+                stream.flush()
+            except OSError:
+                pass
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def _append_event_jsonl(self, value: dict):
+        if not self.directory:
+            return
+        target = self.directory / "events.jsonl"
+        if self._events_stream is None or self._events_path != target:
+            self._close_events_stream()
+            self._events_stream = target.open("a", encoding="utf-8", buffering=8192)
+            self._events_path = target
+            self._events_last_flush = time.monotonic()
+            self._events_pending = 0
+        self._events_stream.write(json.dumps({"time": time.time(), **value}, ensure_ascii=False) + "\n")
+        self._events_pending += 1
+        now = time.monotonic()
+        ev_type = value.get("type")
+        if (
+            ev_type in EVENTS_IMMEDIATE_FLUSH_TYPES
+            or self._events_pending >= EVENTS_FLUSH_BATCH
+            or (now - self._events_last_flush) >= EVENTS_FLUSH_INTERVAL
+        ):
+            self._events_stream.flush()
+            self._events_last_flush = now
+            self._events_pending = 0
+
+    def __del__(self):
+        try:
+            self._close_events_stream()
+        except Exception:
+            pass
 
     def publish_trial(self, *, force=False):
         if self.trial_document is None:
@@ -399,8 +512,9 @@ class RouteTest(Runtime):
         if not force and now - self.trial_published_at < TRIAL_PUBLISH_INTERVAL:
             return
         self.trial_published_at = now
+        is_terminal = force and self.trial_document.get("state") in ("finished", "failed")
         try:
-            write_json(TRIAL_FILE, self.trial_document)
+            _write_json_optional_durable(TRIAL_FILE, self.trial_document, durable=is_terminal)
         except OSError:
             pass
 
@@ -456,8 +570,11 @@ class RouteTest(Runtime):
             status = "已拾取" if value["success"] else "未确认拾取"
             self.progress_message = f"漂流瓶点位 {label}：{status}，继续下一个点位。"
         if self.directory:
-            with (self.directory / "events.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps({"time": time.time(), **value}, ensure_ascii=False)+"\n")
+            try:
+                self._append_event_jsonl(value)
+            except OSError as exc:
+                self._close_events_stream()
+                _LOGGER.warning("写入路线事件日志失败：%s", exc)
         if value.get("type") == "waypoint" and self.collection_entry is None:
             self.progress_message = f"{self.label}：已到达第 {value['index']+1} 点，共 {value['total']+1} 点。"
         # UI log callbacks can block on a pipeline RPC. Defer them while
@@ -582,10 +699,14 @@ class RouteTest(Runtime):
             if name in names:
                 raise NavigationError("路线合集中存在重复路线："+name)
             entry_file = entry.get("file", "")
-            if not entry_file and not self.dev_only:
+            if entry_file:
+                if not isinstance(entry_file, str):
+                    raise ValueError(f"合集第 {index} 条路线文件路径无效。")
+                entry_file = str(_resolve_route_file_path(RESOURCE, entry_file))
+            elif not self.dev_only:
                 user_candidate = config_dir(ROOT) / "routes" / f"{name}.json"
                 if user_candidate.is_file():
-                    entry_file = str(user_candidate)
+                    entry_file = str(_ensure_allowed_route_path(user_candidate, _default_allowed_route_roots(RESOURCE)))
             child_settings = {"file": entry_file, "mode": mode} if entry_file else {"route": name, "mode": mode}
             model, spec = test_document(RESOURCE, child_settings)
             if self.dev_only and (model.map_id != "starsea" or not model.document.get("teleport")):
@@ -604,7 +725,7 @@ class RouteTest(Runtime):
         write_json(directory / "collection.json", source)
         summary = {"collection": source["id"], "success": False, "planned": len(prepared),
                    "started_at": datetime.now().astimezone().isoformat(), "routes": []}
-        write_json(directory / "result.json", summary)
+        _write_json_optional_durable(directory / "result.json", summary, durable=False)
         collection_title = str(source.get("title") or "路线清单").strip()
         self.log(f"{collection_title}：共 {len(prepared)} 条路线，开始逐条运行。")
         try:
@@ -661,7 +782,7 @@ class RouteTest(Runtime):
                         "error_type": "NavigationLockedError",
                         "error": skip_reason,
                     })
-                    write_json(directory / "result.json", summary)
+                    _write_json_optional_durable(directory / "result.json", summary, durable=False)
                     mem_tag = "（按账号记忆直接跳过）" if skip_from_memory else "直接跳过。"
                     self.log(f"{collection_title} {index}/{len(prepared)}：{title}，{skip_reason}{mem_tag}")
                     continue
@@ -746,18 +867,31 @@ class RouteTest(Runtime):
                             self.log(hint, ui_text=hint)
                     elif picked_now > 0:
                         consecutive_empty_routes = 0
+                compact_details = dict(details)
+                if isinstance(compact_details.get("telemetry"), dict):
+                    compact_details["telemetry"] = {
+                        k: v for k, v in compact_details["telemetry"].items() if k != "waypoints"
+                    }
+                if isinstance(compact_details.get("gingerbread"), dict):
+                    compact_details["gingerbread"] = {
+                        k: v for k, v in compact_details["gingerbread"].items() if k != "waypoints"
+                    }
                 summary["routes"].append({"index": index, "route": model.id, "title": title,
                                           "directory": child.name,
                                           "active_seconds": round(time.monotonic()-started, 3),
-                                          **details})
-                write_json(directory / "result.json", summary)
+                                          **compact_details})
+                _write_json_optional_durable(directory / "result.json", summary, durable=False)
                 if not ok and any(token in err_text for token in (
                     "未能识别幸福雪未融图标",
                     "小姜饼人能力方案设置无效",
                     "幸福雪未融能力方案设置无效",
+                    "常驻能力方案设置无效",
+                    "能力方案名称重复或无法读取",
+                    "未能读取第 5 个能力方案",
+                    "未能切换到第 5 个能力方案",
                 )):
                     summary["stopped_reason"] = err_text
-                    write_json(directory / "result.json", summary)
+                    _write_json_optional_durable(directory / "result.json", summary, durable=False)
                     self.log(f"{collection_title}已停止：{err_text}")
                     break
                 route_outcome = (
@@ -784,7 +918,8 @@ class RouteTest(Runtime):
                     ready = runner.main()
                     summary["routes"][-1]["recovered_to_main"] = bool(ready)
                     runner.event({"type": "collection_recovery", "success": bool(ready)})
-                    write_json(directory / "result.json", summary)
+                    runner._close_events_stream()
+                    _write_json_optional_durable(directory / "result.json", summary, durable=False)
                     if self.stopped:
                         summary["stopped"] = True
                         break
@@ -910,8 +1045,8 @@ class RouteTest(Runtime):
                 raise NavigationError(f"{self.label}需要当前连接使用前台鼠标和键盘（Seize）。")
             self.directory = directory or logs_dir(ROOT) / "navigation" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-route-test")
             self.directory.mkdir(parents=True)
-            write_json(self.directory / "route.json", source_document)
-            write_json(self.directory / "execution.json", model.document)
+            _write_json_optional_durable(self.directory / "route.json", source_document, durable=False)
+            _write_json_optional_durable(self.directory / "execution.json", model.document, durable=False)
             result["navigation_profile"] = {"transit_radius_scale": spec.transit_radius_scale,
                                             "transit_pass_radius_scale": spec.transit_pass_radius_scale,
                                             "heading_tolerance_far": spec.heading_tolerance_far,
@@ -974,9 +1109,9 @@ class RouteTest(Runtime):
             map_mismatch_retries = 2 if model.document.get("teleport") else 0
             mismatch_attempts = 0
             while True:
-                navigator = create_navigator(self, teleporter, actions=actions, event=self.event)
                 try:
-                    pose = navigator.follow(model)
+                    with create_navigator(self, teleporter, actions=actions, event=self.event) as navigator:
+                        pose = navigator.follow(model)
                     break
                 except NavigationMapMismatchError as error:
                     if self.stopped or not map_mismatch_retries:
@@ -1120,6 +1255,7 @@ class RouteTest(Runtime):
                     result.update(success=False, release_error=str(error))
                     self.log(f"{self.label}无法确认按键已全部释放，请检查游戏状态。")
                     self.navigation_halted = True
+            self._close_events_stream()
             self.navigation_inputs = previous_inputs
             if not self.dev_only and self.collection_entry is None and not self.stopped:
                 confirmed_regions = [tuple(item) for item in result.get("confirmed_regions", []) if len(item) == 2]

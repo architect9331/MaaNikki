@@ -1,11 +1,285 @@
-import type { MxuConfig } from '@/types/config';
+import type { MxuConfig, SavedTask } from '@/types/config';
+import type { OptionValue } from '@/types/interface';
 import { defaultConfig, isValidMxuConfig } from '@/types/config';
 import { loggers } from '@/utils/logger';
 import { parseJsonc } from '@/utils/jsonc';
 import { joinPath, isTauri, getCacheDir } from '@/utils/paths';
 import { apiGet, apiPut } from '@/utils/backendApi';
+import { decryptCdk, encryptCdk } from '@/utils/cdkCrypto';
+import {
+  buildInputSecretKey,
+  decryptSecret,
+  deleteSecretNative,
+  encryptSecret,
+  isNativeProtectedSecret,
+  protectSecretNative,
+  unprotectSecretNative,
+} from '@/utils/secretCrypto';
 
 const log = loggers.config;
+
+function secretScope(projectName?: string): string {
+  return projectName?.trim() || 'default';
+}
+
+async function protectOptionValuesMap(
+  optionValues: Record<string, OptionValue> | undefined,
+  projectName?: string,
+): Promise<Record<string, OptionValue> | undefined> {
+  if (!optionValues) return optionValues;
+  const scope = secretScope(projectName);
+  let changed = false;
+  const result: Record<string, OptionValue> = { ...optionValues };
+
+  for (const [optKey, optVal] of Object.entries(optionValues)) {
+    if (optVal?.type !== 'input' || !optVal.encryptedValues) continue;
+    const entries = Object.entries(optVal.encryptedValues);
+    if (entries.length === 0) continue;
+
+    let entryChanged = false;
+    const nextEncrypted: Record<string, string> = { ...optVal.encryptedValues };
+    for (const [inputName, stored] of entries) {
+      if (!stored || isNativeProtectedSecret(stored)) continue;
+      const plaintext = decryptSecret(stored, buildInputSecretKey(projectName, optKey, inputName));
+      if (!plaintext) continue;
+      const keyId = `input:${scope}:${optKey}:${inputName}`;
+      const protectedVal = await protectSecretNative(keyId, plaintext);
+      if (isNativeProtectedSecret(protectedVal)) {
+        nextEncrypted[inputName] = protectedVal;
+        entryChanged = true;
+      }
+    }
+    if (entryChanged) {
+      result[optKey] = {
+        ...optVal,
+        encryptedValues: nextEncrypted,
+      };
+      changed = true;
+    }
+  }
+
+  return changed ? result : optionValues;
+}
+
+async function unprotectOptionValuesMap(
+  optionValues: Record<string, OptionValue> | undefined,
+  projectName?: string,
+): Promise<Record<string, OptionValue> | undefined> {
+  if (!optionValues) return optionValues;
+  const scope = secretScope(projectName);
+  let changed = false;
+  const result: Record<string, OptionValue> = { ...optionValues };
+
+  for (const [optKey, optVal] of Object.entries(optionValues)) {
+    if (optVal?.type !== 'input' || !optVal.encryptedValues) continue;
+    const entries = Object.entries(optVal.encryptedValues);
+    if (entries.length === 0) continue;
+
+    let entryChanged = false;
+    const nextEncrypted: Record<string, string> = { ...optVal.encryptedValues };
+    for (const [inputName, stored] of entries) {
+      if (!stored || !isNativeProtectedSecret(stored)) continue;
+      const keyId = `input:${scope}:${optKey}:${inputName}`;
+      const { plaintext } = await unprotectSecretNative(keyId, stored);
+      // 还原为内存期兼容格式，使 appStore 同步 importConfig 零改动即可无缝恢复
+      nextEncrypted[inputName] = plaintext
+        ? encryptSecret(plaintext, buildInputSecretKey(projectName, optKey, inputName))
+        : '';
+      entryChanged = true;
+    }
+    if (entryChanged) {
+      result[optKey] = {
+        ...optVal,
+        encryptedValues: nextEncrypted,
+      };
+      changed = true;
+    }
+  }
+
+  return changed ? result : optionValues;
+}
+
+async function protectTasksSecrets(
+  tasks: SavedTask[],
+  projectName?: string,
+): Promise<SavedTask[]> {
+  return Promise.all(
+    tasks.map(async (task) => {
+      const protectedOptions = await protectOptionValuesMap(task.optionValues, projectName);
+      if (protectedOptions === task.optionValues) return task;
+      return { ...task, optionValues: protectedOptions ?? {} };
+    }),
+  );
+}
+
+async function unprotectTasksSecrets(
+  tasks: SavedTask[],
+  projectName?: string,
+): Promise<SavedTask[]> {
+  return Promise.all(
+    tasks.map(async (task) => {
+      const unprotectedOptions = await unprotectOptionValuesMap(task.optionValues, projectName);
+      if (unprotectedOptions === task.optionValues) return task;
+      return { ...task, optionValues: unprotectedOptions ?? {} };
+    }),
+  );
+}
+
+/**
+ * 落盘前将敏感凭据升级为 OS 原生 DPAPI / Keychain 保护（返回浅克隆对象，不修改入参）。
+ */
+async function protectConfigSecrets(config: MxuConfig, projectName?: string): Promise<MxuConfig> {
+  const scope = secretScope(projectName);
+  const nextSettings = { ...config.settings };
+
+  if (nextSettings.mirrorChyan) {
+    const mc = { ...nextSettings.mirrorChyan };
+    const cdkKeyId = `cdk:${scope}`;
+    if (mc.cdkEncrypted && isNativeProtectedSecret(mc.cdkEncrypted)) {
+      mc.cdk = '';
+    } else {
+      const plaintextCdk = mc.cdk || (mc.cdkEncrypted ? decryptCdk(mc.cdkEncrypted, projectName) : '');
+      if (plaintextCdk) {
+        const nativeCdk = await protectSecretNative(cdkKeyId, plaintextCdk);
+        if (isNativeProtectedSecret(nativeCdk)) {
+          mc.cdkEncrypted = nativeCdk;
+          mc.cdk = '';
+        }
+      } else {
+        void deleteSecretNative(cdkKeyId);
+      }
+    }
+
+    const patKeyId = `githubPat:${scope}`;
+    if (mc.githubPat) {
+      if (!isNativeProtectedSecret(mc.githubPat)) {
+        mc.githubPat = await protectSecretNative(patKeyId, mc.githubPat);
+      }
+    } else {
+      void deleteSecretNative(patKeyId);
+    }
+
+    nextSettings.mirrorChyan = mc;
+  }
+
+  const webhookKeyId = `webhook:${scope}`;
+  if (nextSettings.runResultWebhook) {
+    if (!isNativeProtectedSecret(nextSettings.runResultWebhook)) {
+      nextSettings.runResultWebhook = await protectSecretNative(
+        webhookKeyId,
+        nextSettings.runResultWebhook,
+      );
+    }
+  } else {
+    void deleteSecretNative(webhookKeyId);
+  }
+
+  if (nextSettings.proxy) {
+    const proxyKeyId = `proxy:${scope}`;
+    const proxyUrl = nextSettings.proxy.url;
+    if (proxyUrl && !isNativeProtectedSecret(proxyUrl) && proxyUrl.includes('@')) {
+      nextSettings.proxy = {
+        ...nextSettings.proxy,
+        url: await protectSecretNative(proxyKeyId, proxyUrl),
+      };
+    } else if (!proxyUrl || (!isNativeProtectedSecret(proxyUrl) && !proxyUrl.includes('@'))) {
+      void deleteSecretNative(proxyKeyId);
+    }
+  }
+
+  const [instances, globalOptionValues, recentlyClosed] = await Promise.all([
+    Promise.all(
+      config.instances.map(async (inst) => ({
+        ...inst,
+        tasks: await protectTasksSecrets(inst.tasks, projectName),
+      })),
+    ),
+    protectOptionValuesMap(config.globalOptionValues, projectName),
+    config.recentlyClosed
+      ? Promise.all(
+          config.recentlyClosed.map(async (rc) => ({
+            ...rc,
+            tasks: await protectTasksSecrets(rc.tasks, projectName),
+          })),
+        )
+      : undefined,
+  ]);
+
+  return {
+    ...config,
+    settings: nextSettings,
+    instances,
+    globalOptionValues,
+    ...(recentlyClosed !== undefined ? { recentlyClosed } : {}),
+  };
+}
+
+/**
+ * 读盘后将 OS 原生保护的凭据还原给内存状态（同时保持对旧版 XOR / 明文配置的无损兼容）。
+ */
+async function unprotectConfigSecrets(
+  config: MxuConfig,
+  projectName?: string,
+): Promise<MxuConfig> {
+  const scope = secretScope(projectName);
+  const nextSettings = { ...config.settings };
+
+  if (nextSettings.mirrorChyan) {
+    const mc = { ...nextSettings.mirrorChyan };
+    if (mc.cdkEncrypted && isNativeProtectedSecret(mc.cdkEncrypted)) {
+      const { plaintext } = await unprotectSecretNative(`cdk:${scope}`, mc.cdkEncrypted);
+      mc.cdk = '';
+      mc.cdkEncrypted = plaintext ? encryptCdk(plaintext, projectName) : '';
+    }
+    if (mc.githubPat && isNativeProtectedSecret(mc.githubPat)) {
+      const { plaintext } = await unprotectSecretNative(`githubPat:${scope}`, mc.githubPat);
+      mc.githubPat = plaintext;
+    }
+    nextSettings.mirrorChyan = mc;
+  }
+
+  if (nextSettings.runResultWebhook && isNativeProtectedSecret(nextSettings.runResultWebhook)) {
+    const { plaintext } = await unprotectSecretNative(
+      `webhook:${scope}`,
+      nextSettings.runResultWebhook,
+    );
+    nextSettings.runResultWebhook = plaintext;
+  }
+
+  if (nextSettings.proxy?.url && isNativeProtectedSecret(nextSettings.proxy.url)) {
+    const { plaintext } = await unprotectSecretNative(`proxy:${scope}`, nextSettings.proxy.url);
+    nextSettings.proxy = {
+      ...nextSettings.proxy,
+      url: plaintext,
+    };
+  }
+
+  const [instances, globalOptionValues, recentlyClosed] = await Promise.all([
+    Promise.all(
+      config.instances.map(async (inst) => ({
+        ...inst,
+        tasks: await unprotectTasksSecrets(inst.tasks, projectName),
+      })),
+    ),
+    unprotectOptionValuesMap(config.globalOptionValues, projectName),
+    config.recentlyClosed
+      ? Promise.all(
+          config.recentlyClosed.map(async (rc) => ({
+            ...rc,
+            tasks: await unprotectTasksSecrets(rc.tasks, projectName),
+          })),
+        )
+      : undefined,
+  ]);
+
+  return {
+    ...config,
+    settings: nextSettings,
+    instances,
+    globalOptionValues,
+    ...(recentlyClosed !== undefined ? { recentlyClosed } : {}),
+  };
+}
 
 /**
  * 追踪由本客户端发起的 config 保存次数。
@@ -111,7 +385,7 @@ export async function loadConfig(basePath: string, projectName?: string): Promis
           const parsed = parseJsonc<MxuConfig>(content, configPath);
           if (isValidMxuConfig(parsed)) {
             log.info('配置加载成功');
-            return parsed;
+            return await unprotectConfigSecrets(parsed, projectName);
           }
           log.error('配置文件结构无效');
         }
@@ -120,7 +394,7 @@ export async function loadConfig(basePath: string, projectName?: string): Promis
       // 文件存在但不可用：尝试从备份自愈。
       // 文件不存在时不做恢复，那是全新安装或用户主动移走了配置。
       const recovered = await tryRecoverConfig(basePath, projectName);
-      if (recovered) return recovered;
+      if (recovered) return await unprotectConfigSecrets(recovered, projectName);
       return defaultConfig;
     } else {
       log.info('配置文件不存在，使用默认配置');
@@ -233,7 +507,8 @@ export async function saveConfig(
     // 内含 1 天间隔判定，绝大多数保存会在这里直接返回。
     await rollingBackup(basePath, projectName);
 
-    const content = JSON.stringify(config, null, 2);
+    const protectedConfig = await protectConfigSecrets(config, projectName);
+    const content = JSON.stringify(protectedConfig, null, 2);
     // 原子写：先写到 .tmp，再 rename 覆盖正式文件。
     // 这样即使进程在写入中途被杀（典型场景：自动更新后 Tauri relaunch
     // 触发 beforeunload，writeTextFile 已经把目标文件截断为 0 字节但内容还没
@@ -260,7 +535,7 @@ export async function saveConfig(
     try {
       markSelfSave();
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('notify_config_changed', { config });
+      await invoke('notify_config_changed', { config: protectedConfig });
     } catch (err) {
       consumeSelfSave();
       log.debug('notify_config_changed 调用失败（不影响保存）:', err);

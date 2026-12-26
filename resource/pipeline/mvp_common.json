@@ -8,7 +8,9 @@
       38
     ],
     "expected": "^幻境挑战$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Jihua_PageReady": {
     "recognition": "OCR",
@@ -19,7 +21,9 @@
       38
     ],
     "expected": "^素材激化幻境$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Bless_PageReady": {
     "recognition": "OCR",
@@ -30,7 +34,9 @@
       38
     ],
     "expected": "^祝福闪光幻境$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Monster_PageReady": {
     "recognition": "OCR",
@@ -41,7 +47,9 @@
       38
     ],
     "expected": "^魔物试炼幻境$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Weekly_PageReady": {
     "recognition": "OCR",
@@ -52,12 +60,19 @@
       38
     ],
     "expected": "^心之突破幻境$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RewardLayer": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_RewardLayerPrompt", "MaaNikki_RewardOverlayContinue"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_RewardLayerPrompt",
+      "MaaNikki_RewardOverlayContinue"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_RewardLayerPrompt": {
     "recognition": "Custom",
@@ -76,7 +91,9 @@
       ],
       "threshold": 0.7
     },
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_CalendarReady": {
     "recognition": "OCR",
@@ -88,7 +105,9 @@
     ],
     "expected": "^奇想日历$",
     "action": "DoNothing",
-    "next": []
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_MainDetected": {
     "recognition": "Custom",
@@ -160,7 +179,9 @@
       ]
     },
     "action": "DoNothing",
-    "next": []
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_ReturnMain": {
     "recognition": "DirectHit",
@@ -170,7 +191,8 @@
     "custom_action": "nikki.gameplay",
     "custom_action_param": {
       "kind": "main"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_ReturnMainSecond": {
     "recognition": "DirectHit",
@@ -180,7 +202,8 @@
     "custom_action": "nikki.gameplay",
     "custom_action_param": {
       "kind": "main"
-    }
+    },
+    "pre_delay": 0
   },
   "MaaNikki_ReturnMainThird": {
     "recognition": "DirectHit",
@@ -190,7 +213,8 @@
     "custom_action_param": {
       "kind": "main"
     },
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SkipReward": {
     "recognition": "Custom",
@@ -222,7 +246,8 @@
     "custom_action_param": {
       "name": "skip"
     },
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_ClaimZhaoxiRewards": {
     "enabled": true,
@@ -239,7 +264,8 @@
       "max_claims": 5
     },
     "next": [],
-    "post_delay": 0
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_ClaimXinghaiRewards": {
     "enabled": true,
@@ -256,6 +282,7 @@
       "max_claims": 5
     },
     "next": [],
-    "post_delay": 0
+    "post_delay": 0,
+    "pre_delay": 0
   }
 }

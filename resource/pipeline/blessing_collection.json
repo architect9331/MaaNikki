@@ -3,9 +3,9 @@
     "recognition": "OCR",
     "roi": [
       70,
-      80,
-      1100,
-      550
+      130,
+      660,
+      460
     ],
     "expected": "^祝福闪光$",
     "action": "Custom",
@@ -14,7 +14,8 @@
       "ready": "MaaNikki_Blessing_InventoryReady",
       "source": "MaaNikki_MenuReady"
     },
-    "post_delay": 300
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_Blessing_InventoryReady": {
     "recognition": "OCR",
@@ -25,36 +26,63 @@
       52
     ],
     "expected": "祝福闪光",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Blessing_DecomposeEntrance": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Blessing_InventoryReady"],
+    "all_of": [
+      "MaaNikki_Blessing_InventoryReady"
+    ],
     "action": "Custom",
     "custom_action": "nikki.ui_click",
     "custom_action_param": {
-      "target": [897, 640],
+      "target": [
+        897,
+        640
+      ],
       "ready": "MaaNikki_Blessing_DecomposeReady",
       "source": "MaaNikki_Blessing_InventoryReady"
     },
-    "post_delay": 300
+    "post_delay": 0,
+    "pre_delay": 0
   },
   "MaaNikki_Blessing_DecomposeReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Blessing_DecomposeParticleLabel", "MaaNikki_Blessing_DecomposeButton"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Blessing_DecomposeParticleLabel",
+      "MaaNikki_Blessing_DecomposeButton"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Blessing_DecomposeParticleLabel": {
     "recognition": "OCR",
-    "roi": [970, 165, 155, 40],
+    "roi": [
+      970,
+      165,
+      155,
+      40
+    ],
     "expected": "闪光粒子",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Blessing_DecomposeButton": {
     "recognition": "OCR",
-    "roi": [1070, 635, 175, 48],
+    "roi": [
+      1070,
+      635,
+      175,
+      48
+    ],
     "expected": "^分解$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Blessing_Layout": {
     "recognition": "DirectHit",
@@ -73,7 +101,10 @@
         135,
         40
       ],
-      "card_size": [95, 101],
+      "card_size": [
+        95,
+        101
+      ],
       "columns": 7,
       "first_x": 32,
       "column_pitch": 108,
@@ -82,12 +113,19 @@
       "scroll_step": 1440,
       "icon_threshold": 0.72,
       "icon_margin": 0.035,
-      "color_threshold": 0.80,
+      "color_threshold": 0.8,
       "color_margin": 0.025,
-      "tooltip_view": [0, 70, 1280, 570],
+      "tooltip_view": [
+        0,
+        70,
+        1280,
+        570
+      ],
       "tooltip_initial_wait": 0.14,
       "tooltip_ocr_threshold": 0.85
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Blessing_头部": {
     "recognition": "OCR",
@@ -98,7 +136,9 @@
       52
     ],
     "expected": "头部",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Blessing_手部": {
     "recognition": "OCR",
@@ -109,7 +149,9 @@
       52
     ],
     "expected": "手部",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Blessing_脚部": {
     "recognition": "OCR",
@@ -120,6 +162,8 @@
       52
     ],
     "expected": "脚部",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

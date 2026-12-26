@@ -306,9 +306,17 @@ def ability_matches(runtime, node):
 # chevron "V" (x≈216..239) inside AreaAbilityPlanChangeButton ([21, 77, 220, 30])
 # so OCR never appends "V" to the selected plan name.
 PLAN_HEADER_TEXT_ROI = [21, 77, 175, 30]
-# Strip only whitespace and decorative bullet dots; keep hyphens/dashes because
-# OCR can confuse horizontal stroke "一" with "-" or "—".
-_PLAN_DECORATION_RE = re.compile(r"[\s·•・]+")
+# Dropdown row OCR stops before the right-side padlock icon (x≈226..240) on the
+# locked 5th plan row so OCR never appends a spurious "8" to its label.
+PLAN_ENTRY_TEXT_MAX_WIDTH = 195
+PLAN_LOCKED_TOAST_ROI = [440, 180, 400, 60]
+_PLAN_LOCKED_TOAST_RE = re.compile(r"半[载載]心[约約].*解[锁鎖]|激活.*半[载載]心[约約]")
+BASE_ABILITY_PLAN_COUNT = 4
+MAX_ABILITY_PLAN_COUNT = 5
+VALID_ABILITY_PLANS = tuple(range(1, MAX_ABILITY_PLAN_COUNT + 1))
+# Strip only whitespace and decorative bullet/diamond dots; keep hyphens/dashes
+# because OCR can confuse horizontal stroke "一" with "-" or "—".
+_PLAN_DECORATION_RE = re.compile(r"[\s·•・◆◇♦]+")
 _PLAN_EDGE_LOOKALIKES = (
     frozenset("1Il|一-—_"),
     frozenset("0Oo〇"),
@@ -381,8 +389,8 @@ class Ability:
         slot = matched.get(self.ability_id)
         if slot is None:
             plan = self.ability_plan()
-            if type(plan) is not int or plan not in (1, 2, 3):
-                raise NavigationError(f"{self.label}能力方案设置无效，请选择方案一、二或三。")
+            if type(plan) is not int or plan not in VALID_ABILITY_PLANS:
+                raise NavigationError(f"{self.label}能力方案设置无效，请选择方案一至五。")
             if not self.change_plan(plan):
                 return False
             if not self.plan_selected():
@@ -462,8 +470,8 @@ class Ability:
                 return index
         return None
 
-    def plan_name(self, roi):
-        return re.sub(r"\s+", "", self.ui.text(roi))
+    def plan_name(self, roi, *, image=None):
+        return re.sub(r"\s+", "", self.ui.text(roi, image=image))
 
     def _plan_name_upscaled(self, roi, frame=None):
         """Re-read a 720p plan-label ROI at 2x scale so thin strokes like '一'/'二' are preserved."""
@@ -490,12 +498,21 @@ class Ability:
         """Re-read the plan header at 2x scale so thin trailing strokes like '一' are preserved."""
         return self._plan_name_upscaled(PLAN_HEADER_TEXT_ROI)
 
+    @staticmethod
+    def _plan_entry_text_roi(roi):
+        if not roi or len(roi) != 4:
+            return roi
+        return [roi[0], roi[1], min(roi[2], PLAN_ENTRY_TEXT_MAX_WIDTH), roi[3]]
+
+    def _plan_locked_toast_visible(self):
+        return bool(_PLAN_LOCKED_TOAST_RE.search(self.plan_name(PLAN_LOCKED_TOAST_ROI)))
+
     def _read_plan_names(self, entries):
         """Read all dropdown rows from one 720p frame at 2x scale to preserve thin trailing strokes."""
         frame = self.rt.capture()
         if frame is None:
             return ["" for _ in entries]
-        return [self._plan_name_upscaled(roi, frame=frame) for roi in entries]
+        return [self._plan_name_upscaled(self._plan_entry_text_roi(roi), frame=frame) for roi in entries]
 
     def plan_selected(self, *, strict=False):
         if not self.plan_label:
@@ -511,7 +528,7 @@ class Ability:
             return bool(upscaled_clean and upscaled_clean == target_clean)
         cleaned = [_normalize_plan_name(name) for name in self._plan_names]
         target = cleaned[self._plan_index]
-        others = [name for idx, name in enumerate(cleaned) if idx != self._plan_index]
+        others = [name for idx, name in enumerate(cleaned) if idx != self._plan_index and name]
         if header_clean == target:
             return True
         if header_clean not in others:
@@ -541,20 +558,55 @@ class Ability:
     def change_plan(self, plan):
         # Players can rename plans, so list position identifies the permitted
         # plan. Its name only confirms what the header shows afterwards.
+        if type(plan) is not int or plan not in VALID_ABILITY_PLANS:
+            raise NavigationError(f"{self.label}能力方案设置无效，请选择方案一至五。")
         ability = self.ui.ability_page_visible
         if not self.ui.wait_page(ability):
             raise NavigationError("未能确认能力配置页面，未更改能力轮盘。")
         header = self.ui.roi("AreaAbilityPlanChangeButton")
-        entry = self.ui.roi(f"AreaAbilityPlan{plan}Button")
-        entries = [self.ui.roi(f"AreaAbilityPlan{index}Button") for index in (1, 2, 3)]
+        entries = [self.ui.roi(f"AreaAbilityPlan{index}Button") for index in VALID_ABILITY_PLANS]
+        entry = entries[plan - 1]
+        row1_text_roi = self._plan_entry_text_roi(entries[0])
+        required_count = max(BASE_ABILITY_PLAN_COUNT, plan)
+        closed_optional = {}
+        closed_frame = self.rt.frame()
+        if closed_frame is not None and not self.plan_name(row1_text_roi, image=closed_frame):
+            for idx in range(BASE_ABILITY_PLAN_COUNT, len(entries)):
+                baseline = _normalize_plan_name(
+                    self._plan_name_upscaled(self._plan_entry_text_roi(entries[idx]), frame=closed_frame)
+                )
+                if baseline:
+                    closed_optional[idx] = baseline
+
+        def read_visible_plan_names():
+            raw_names = self._read_plan_names(entries)
+            if not closed_optional:
+                return raw_names
+            filtered = list(raw_names)
+            for idx, baseline in closed_optional.items():
+                if _normalize_plan_name(filtered[idx]) == baseline:
+                    filtered[idx] = ""
+            return filtered
+
         last_names = []
+        saw_base_without_target = False
         def plan_list_visible():
-            names = self._read_plan_names(entries)
+            nonlocal saw_base_without_target
+            names = read_visible_plan_names()
             self.rt.evidence.observe("ability_plan", requested=plan, roi=entry, names=names)
             # The list slides down when it opens. A fast capture mid-slide can
             # cut a thin final glyph (方案二 read as 方案), so accept the names
-            # only once the next frame reads them the same.
-            settled = all(names) and names == last_names
+            # only once the next frame reads them the same. Normal accounts have
+            # 4 plans while unlocked accounts have 5; require the first 4 rows
+            # (or all 5 when plan 5 is requested) to be non-empty.
+            if (
+                plan > BASE_ABILITY_PLAN_COUNT
+                and all(names[:BASE_ABILITY_PLAN_COUNT])
+                and not names[plan - 1]
+                and names == last_names
+            ):
+                saw_base_without_target = True
+            settled = all(names[:required_count]) and names == last_names
             last_names[:] = names
             return settled
         def open_plan_list():
@@ -564,8 +616,14 @@ class Ability:
                 diagnostic_context={"operation": "open_ability_plan_list", "requested": plan,
                                     "header_roi": header, "entry_roi": entry})
         if not open_plan_list():
+            if self.rt.stopped:
+                return False
+            if saw_base_without_target:
+                raise NavigationError(
+                    f"未能读取第 {plan} 个能力方案，请确认已开通「半载心约」权益，或改选方案一至四。"
+                )
             raise NavigationError("未能确认能力方案列表，未更改能力轮盘。")
-        names = self._read_plan_names(entries)
+        names = read_visible_plan_names()
         cleaned = [_normalize_plan_name(name) for name in names]
         if not cleaned[plan-1] or cleaned.count(cleaned[plan-1]) > 1:
             # A shared name could not tell the permitted plan from another one.
@@ -577,14 +635,34 @@ class Ability:
         # fuzzy/OCR-dropped match clicks the target row explicitly (which both
         # switches to the permitted plan and closes the dropdown).
         target = header if self.plan_selected(strict=True) else entry
+        locked_toast_seen = False
         def selected():
-            return bool(ability() and self.plan_selected() and not self.plan_name(entry))
+            nonlocal locked_toast_seen
+            if not ability():
+                locked_toast_seen = False
+                return False
+            if self.plan_selected() and not self.plan_name(row1_text_roi):
+                locked_toast_seen = False
+                return True
+            if plan > BASE_ABILITY_PLAN_COUNT and self._plan_locked_toast_visible():
+                locked_toast_seen = True
+                return True
+            locked_toast_seen = False
+            return False
         if not self.ui.enter_page(lambda: self.rt.action("Click", target=target), selected,
                                   source=plan_list_visible, recover=open_plan_list,
                                   diagnostic_context={"operation": "select_ability_plan",
                                                       "requested": plan, "entry_roi": entry,
                                                       "plan_names": names}):
+            if plan > BASE_ABILITY_PLAN_COUNT and not self.rt.stopped:
+                raise NavigationError(
+                    f"未能切换到第 {plan} 个能力方案，请确认已开通「半载心约」权益，或改选方案一至四。"
+                )
             return False
+        if locked_toast_seen:
+            raise NavigationError(
+                f"未能切换到第 {plan} 个能力方案：当前账号尚未开通「半载心约」权益，请先开通或改选方案一至四。"
+            )
         if self.ui.wait_page(self.plan_selected):
             self.actions.event({"type": "ability_plan_selected", "plan": plan, "name": self.plan_label})
             return True

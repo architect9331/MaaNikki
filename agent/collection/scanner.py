@@ -10,28 +10,37 @@ import time
 import cv2
 import numpy as np
 
-from daily.runtime import parameters
+from client_config import node_action_params as parameters
 from daily.settings import ROOT
+from ui_grid.band_ocr import banded_ocr
+from ui_grid.card_grid import (
+    CardGridSession,
+    RescanSlot,
+    features as grid_features,
+    measure_card_grid_scroll,
+    region as grid_region,
+    same_pixels as grid_same_pixels,
+    same_structure as grid_same_structure,
+)
+from ui_grid.scroller import (
+    MAC_BLESSING_SCROLL_STEP as MAC_SCROLL_STEP,
+    MIN_BLESSING_SCROLL_STEP as MIN_SCROLL_STEP,
+    ScrollProfile,
+    double_scroll_bottom_check,
+    platform_scroll_layout,
+    scroll_to_top,
+)
 from .blessing import summarize_scan
 from .icons import IconMatcher
 from .details import COLOR_OCR_THRESHOLD, HEADER, VerifiedVariants, tooltip_facts
 from .policy import reconcile_exclusions
-from .scroll_color import distinguish
-from .scroll_joint import translation as joint_translation
 
-# macOS phased trackpad scrolls move the blessing grid ~2.1 px per unit (120 → 256 px),
-# so the Windows wheel budgets (1440/1800 ≈ 250-320 px there) jump far past the
-# 343 px matching window. Keep each page step near 300 px on macOS.
-MAC_SCROLL_STEP = 140
-# Small retry step after an overshoot: 120 on Windows (~20 px). On macOS 120 is ~86%
-# of the page step above, so it would not be a small step at all.
-MIN_SCROLL_STEP = 20 if sys.platform == "darwin" else 120
-
-
-def platform_scroll_layout(layout):
-    if sys.platform == "darwin":
-        layout["scroll_step"] = MAC_SCROLL_STEP
-    return layout
+BLESSING_TOP_PROFILE = ScrollProfile(
+    top_dy_regular=1800,
+    top_dy_tall=1800,
+    top_max_steps=60,
+    double_scroll_confirm=True,
+)
 
 
 LEVEL = r"(?:等级|[Ll][Vv]|级)[\s.．·:：]*(10|[0-9])(?=\D|$)"
@@ -39,10 +48,6 @@ LEVEL = r"(?:等级|[Ll][Vv]|级)[\s.．·:：]*(10|[0-9])(?=\D|$)"
 
 def clean_text(value):
     return re.sub(r"\s+", "", value).replace("：", ":")
-
-
-class RescanSlot(Exception):
-    """Restart traversal when a foreground pause invalidates list positions."""
 
 
 class FocusRetryBudget:
@@ -87,9 +92,37 @@ class IncompleteObservation(RuntimeError):
     """A read was inconclusive without changing or contradicting the inventory."""
 
 
+class _LazyVerifiedVariants:
+    """Defer IconMatcher (531 PNGs) loading until tooltip duplicate caching is used."""
+
+    def __init__(self, owner):
+        self._owner = owner
+        self._inner = None
+
+    def _ensure(self):
+        if self._inner is None:
+            self._inner = VerifiedVariants(self._owner.matcher)
+        return self._inner
+
+    @property
+    def entries(self):
+        return self._ensure().entries
+
+    def find(self, frame, box, match, level):
+        return self._ensure().find(frame, box, match, level)
+
+    def remember(self, frame, box, facts, evidence):
+        return self._ensure().remember(frame, box, facts, evidence)
+
+    def clear(self):
+        if self._inner is not None:
+            self._inner.clear()
+
+
 class InventoryScanner:
     def __init__(self, runtime, catalog, folder):
         self.rt, self.catalog, self.folder = runtime, catalog, folder
+        self._grid_session = CardGridSession(runtime, folder)
         self.layout = platform_scroll_layout(parameters(runtime.context, "MaaNikki_Blessing_Layout"))
         self.tooltip_initial_wait = float(self.layout.get("tooltip_initial_wait", .14))
         if not math.isfinite(self.tooltip_initial_wait) or not 0 <= self.tooltip_initial_wait <= 1:
@@ -98,12 +131,12 @@ class InventoryScanner:
         self._scroll_diagnostics = {}
         self._ready_frame, self._ready_generation = None, None
         self._page_frame, self._tooltip_roi = None, None
-        self.matcher = IconMatcher(ROOT / "resource/image/blessing", catalog,
-                                   threshold=self.layout.get("icon_threshold", .72),
-                                   margin=self.layout.get("icon_margin", .035),
-                                   color_threshold=self.layout.get("color_threshold", .80),
-                                   color_margin=self.layout.get("color_margin", .025))
-        self.verified = VerifiedVariants(self.matcher)
+        self._icon_threshold = self.layout.get("icon_threshold", .72)
+        self._icon_margin = self.layout.get("icon_margin", .035)
+        self._color_threshold = self.layout.get("color_threshold", .80)
+        self._color_margin = self.layout.get("color_margin", .025)
+        self._matcher = None
+        self._verified = _LazyVerifiedVariants(self)
         self.snapshot = {"schema_version": 1, "created": datetime.now().isoformat(timespec="seconds"),
                          "items": [], "excluded_items": [], "unresolved": [], "scan": {
                              "complete": False, "slots": {}, "reported_capacity": None,
@@ -114,43 +147,40 @@ class InventoryScanner:
                              "tooltip_seconds": 0.0, "tooltip_ocr_reads": 0,
                              "reason": "扫描尚未完成"}}
 
+    @property
+    def matcher(self):
+        if self._matcher is None:
+            self._matcher = IconMatcher(ROOT / "resource/image/blessing", self.catalog,
+                                        threshold=self._icon_threshold,
+                                        margin=self._icon_margin,
+                                        color_threshold=self._color_threshold,
+                                        color_margin=self._color_margin)
+        return self._matcher
+
+    @matcher.setter
+    def matcher(self, value):
+        self._matcher = value
+        if isinstance(self._verified, _LazyVerifiedVariants):
+            self._verified._inner = None
+
+    @property
+    def verified(self):
+        return self._verified
+
+    @verified.setter
+    def verified(self, value):
+        self._verified = value
+
+    def _scroll_color_limits(self):
+        if self._matcher is not None:
+            return self._matcher.color_threshold, self._matcher.color_margin
+        return self._color_threshold, self._color_margin
+
     def image(self, filename, frame):
-        if frame is not None:
-            from diagnostics import save_image
-            # Card/tooltip patches carry no account corner. Full captures do.
-            save_image(self.folder / filename, frame,
-                       full_frame=frame.shape[:2] in ((720, 1280), (5120, 1280)))
-        return filename
+        return self._grid_session.save_image(filename, frame)
 
     def ocr(self, roi, frame, expected=".+"):
-        rx, ry, rw, rh = roi
-        if rh <= 720:
-            result = self.rt.recognize("MaaNikki_Daily_OCR", {
-                "roi": roi, "expected": expected, "threshold": .65}, image=frame)
-            if not result or not result.hit:
-                return []
-            return getattr(result, "filtered_results", []) or [result.best_result]
-        merged = []
-        y = ry
-        y_end = ry + rh
-        while y < y_end:
-            band_h = min(620, y_end - y)
-            result = self.rt.recognize("MaaNikki_Daily_OCR", {
-                "roi": [rx, y, rw, band_h], "expected": expected, "threshold": .65}, image=frame)
-            if result and result.hit:
-                items = getattr(result, "filtered_results", []) or [result.best_result]
-                for item in items:
-                    bx, by, bw, bh = list(item.box)
-                    cx, cy = bx + bw / 2, by + bh / 2
-                    if not any(
-                        abs(cx - (ox + ow / 2)) < 12 and abs(cy - (oy + oh / 2)) < 10
-                        for ox, oy, ow, oh in (list(old.box) for old in merged)
-                    ):
-                        merged.append(item)
-            if y + band_h >= y_end:
-                break
-            y += 580
-        return merged
+        return banded_ocr(self.rt, roi, frame, expected=expected, threshold=0.65)
 
     def text(self, roi, frame):
         return " ".join(getattr(item, "text", "") for item in self.ocr(roi, frame))
@@ -255,125 +285,17 @@ class InventoryScanner:
 
     def scroll_position(self, before, after):
         """Confirm translation with individual anchors or a shared column profile."""
-        gx, gy, gw, gh = self.grid
-        width, height = self.layout["card_size"]
-        contours = self.cards(before, [])
-        boxes = contours
-        boxes = [box for box in boxes if gy + gh / 2 <= box[1] <= gy + gh - height - 8]
-        first, second = self.features(before), self.features(after)
-        maximum = gh - height - self.layout.get("row_pitch", 123)
-        if self.layout.get("adaptive_scroll_delta") and boxes:
-            maximum = max(maximum, int(max(b[1] for b in boxes) + 22 - gy))
-        matched = {}
-
-        def match_card(box):
-            key = tuple(box)
-            if key not in matched:
-                matched[key] = read_card(box)
-            return matched[key]
-
-        def read_card(box):
-            bx, by, _, _ = box
-            column = round((bx - self.layout["first_x"]) / self.layout["column_pitch"])
-            result = {"box": list(box), "column": column, "accepted": False}
-            left, right, top, bottom = bx + 12, bx + width - 12, by + 22, by + height - 30
-            template = first[top:bottom, left:right]
-            if float(np.std(template)) < 2:
-                return {**result, "reason": "insufficient_texture"}
-            low, high = max(gy, top - maximum), min(top + 3, gy + gh - template.shape[0])
-            search = second[low:high + template.shape[0], left:right]
-            scores = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED).ravel()
-            scores = np.nan_to_num(scores, nan=-1, posinf=-1, neginf=-1)
-            order = np.argsort(scores)[::-1]
-            best = int(order[0])
-            competing = [int(i) for i in order if abs(int(i) - best) > 8]
-            gap = float(scores[best] - scores[competing[0]]) if competing else 1.0
-            result.update(score=round(float(scores[best]), 4), margin=round(gap, 4),
-                          delta=top - (low + best))
-            if competing:
-                result.update(competing_score=round(float(scores[competing[0]]), 4),
-                              competing_delta=top - (low + competing[0]))
-            if scores[best] < .80:
-                return {**result, "reason": "low_score"}
-            if gap < .04:
-                # Colour only competes among already plausible shape peaks.
-                # Reuse the existing eight-pixel peak neighbourhood, shape
-                # floor/margin and icon-colour limits, not a new wheel budget.
-                offsets = []
-                for offset in order:
-                    offset = int(offset)
-                    if scores[offset] < max(.80, float(scores[best]) - .04):
-                        break
-                    if all(abs(offset - previous) > 8 for previous in offsets):
-                        offsets.append(offset)
-                weights = np.maximum(template, 0) ** 2
-                # The icon-body crop excludes stars, borders, level and count
-                # strips. Also mask the shackle's upper corner explicitly.
-                weights[max(0, by + height - 35 - top):,
-                        max(0, bx + width - 30 - left):] = 0
-                chosen, color = distinguish(before[top:bottom, left:right],
-                    after[low:high + template.shape[0], left:right], offsets, weights,
-                    threshold=self.matcher.color_threshold, margin=self.matcher.color_margin)
-                result["color"] = color
-                if chosen is None:
-                    return {**result, "reason": "ambiguous_match"}
-                result.update(matching_basis="shape_and_color", gray_best_delta=result["delta"],
-                              delta=top - (low + chosen), score=round(float(scores[chosen]), 4))
-            return {**result, "accepted": True}
-
-        def evaluate(anchors, source):
-            candidates = [match_card(box) for box in anchors]
-            votes = [{key: candidate[key] for key in ("column", "delta", "score")}
-                     for candidate in candidates if candidate["accepted"]]
-            clusters = [[vote for vote in votes if abs(vote["delta"] - candidate["delta"]) <= 2]
-                        for candidate in votes]
-            cluster = max(clusters, key=lambda values: (len({v["column"] for v in values}), len(values)), default=[])
-            columns = len({vote["column"] for vote in cluster})
-            diagnostic = {"anchors": len(anchors), "anchor_source": source,
-                          "candidates": candidates, "votes": votes, "consistent_columns": columns}
-            # Repeated artwork in one column cannot establish a physical-copy
-            # index. Expanding the anchors does not relax this requirement.
-            delta = None
-            if columns >= 3 and len(cluster) > len(votes) / 2:
-                value = round(float(np.median([vote["delta"] for vote in cluster])))
-                if -2 <= value <= maximum:
-                    delta = max(0, value)
-            diagnostic["delta"] = delta
-            return delta, diagnostic
-
-        attempts = []
-        if (len(boxes) >= 6 and len({round((box[0] - self.layout["first_x"]) / self.layout["column_pitch"])
-                                     for box in boxes}) >= 3):
-            delta, diagnostic = evaluate(boxes, "lower_contours")
-            attempts.append(diagnostic)
-            if delta is not None:
-                self._scroll_diagnostics = diagnostic
-                return delta
-
-        def joint(anchors, source):
-            delta, evidence = joint_translation(before, after, first, second, anchors, self.layout,
-                                                threshold=.80, margin=.04, neighbourhood=8,
-                                                color_threshold=self.matcher.color_threshold,
-                                                color_margin=self.matcher.color_margin)
-            return delta, {"anchor_source": source, "delta": delta, "joint": evidence}
-
-        delta, diagnostic = joint(contours, "joint_contours")
-        if delta is not None:
-            self._scroll_diagnostics = {**diagnostic, "attempts": attempts}
-            return delta
-        attempts.append(diagnostic)
-        # Enough detected cards need not provide enough unambiguous matches:
-        # same artwork in different colours can lose its distinction in luma.
-        # Expand on matching failure as well as missing contours, using only
-        # the same BEFORE/AFTER pair, without another scroll or tooltip scan.
-        levels = self.ocr(self.grid, before, LEVEL) if self.layout.get("scroll_anchor_ocr", True) else []
-        boxes = self.cards(before, levels)
-        boxes = [box for box in boxes if gy <= box[1] <= gy + gh - height - 8]
-        delta, diagnostic = evaluate(boxes, "levels_and_contours")
-        if delta is None:
-            attempts.append(diagnostic)
-            delta, diagnostic = joint(boxes, "joint_levels_and_contours")
-        self._scroll_diagnostics = {**diagnostic, "attempts": attempts}
+        color_threshold, color_margin = self._scroll_color_limits()
+        delta, diagnostic = measure_card_grid_scroll(
+            before,
+            after,
+            layout=self.layout,
+            cards_fn=self.cards,
+            color_threshold=color_threshold,
+            color_margin=color_margin,
+            ocr_anchor_fn=lambda f: self.ocr(self.grid, f, LEVEL),
+        )
+        self._scroll_diagnostics = diagnostic
         return delta
 
     def unchanged(self, before, after):
@@ -389,60 +311,32 @@ class InventoryScanner:
         return tuple(dict.fromkeys((self.layout["scroll_step"], MIN_SCROLL_STEP)))
 
     def record_scroll(self, before, after, amount, delta, phase):
-        events = self.snapshot["scan"]["scrolls"]
-        event = {**self._scroll_diagnostics, "phase": phase,
-                 "wheel_amount": amount, "delta": delta}
-        if delta is None:
-            prefix = f"scroll_{len(events):03d}_{phase}"
-            event["before"] = self.image(prefix + "_before.jpg", before)
-            event["after"] = self.image(prefix + "_after.jpg", after)
-        events.append(event)
+        self._grid_session.record_scroll(
+            self.snapshot, self._scroll_diagnostics, before, after, amount, delta, phase
+        )
 
     def current_generation(self, *, focus_sensitive=False):
-        self.rt.check_focus()
-        if focus_sensitive:
-            return self.rt._focus_generation
-        return self.rt.observation_generation()
+        return self._grid_session.current_generation(focus_sensitive=focus_sensitive)
 
     def check_generation(self, generation, *, focus_sensitive=False):
-        if self.current_generation(focus_sensitive=focus_sensitive) != generation:
-            raise RescanSlot()
+        self._grid_session.check_generation(generation, focus_sensitive=focus_sensitive)
 
     @staticmethod
     def region(frame, roi):
-        x, y, w, h = roi
-        return frame[y:y + h, x:x + w]
+        return grid_region(frame, roi)
 
     @classmethod
     def same_pixels(cls, first, second, roi):
-        if first is None or second is None or first.shape != second.shape:
-            return False
-        a, b = cls.region(first, roi), cls.region(second, roi)
-        if not a.size or a.shape != b.shape:
-            return False
-        delta = cv2.absdiff(a, b)
-        return float(delta.mean()) <= .6 and float(np.mean(delta > 6)) <= .002
+        return grid_same_pixels(first, second, roi)
 
     @staticmethod
     def features(frame):
         """Extract high-pass luminance edges for scroll and structure matching."""
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        return gray - cv2.GaussianBlur(gray, (0, 0), 3)
+        return grid_features(frame)
 
     @classmethod
     def same_structure(cls, first, second, roi, threshold=.985):
-        if first is None or second is None or first.shape != second.shape:
-            return False
-        a, b = cls.region(first, roi), cls.region(second, roi)
-        if not a.size or a.shape != b.shape:
-            return False
-        a, b = cls.features(a), cls.features(b)
-        # Background lighting drifts; card/text edges establish that the
-        # underlying inventory is visible again, without accepting a panel.
-        if min(float(a.std()), float(b.std())) < 1:
-            return cls.same_pixels(first, second, roi)
-        score = float(cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0])
-        return bool(np.isfinite(score) and score >= threshold)
+        return grid_same_structure(first, second, roi, threshold=threshold)
 
     def detail_frame(self, generation):
         frame = self.rt.capture()
@@ -634,22 +528,23 @@ class InventoryScanner:
         if previous is None:
             return None
         generation = self.current_generation()
-        for _ in range(60):
-            if not self.scroll_list(1800):
+
+        def _scroll_up(dy, _cur):
+            if not self.scroll_list(dy):
                 return None
-            current = self.rt.capture()
-            self.check_generation(generation)
-            if current is None:
-                return None
-            if self.unchanged(previous, current):
-                if not self.scroll_list(1800):
-                    return None
-                last = self.rt.capture()
-                self.check_generation(generation)
-                if last is not None and self.unchanged(current, last):
-                    return last
-            previous = current
-        return None
+            return self.rt.capture()
+
+        return scroll_to_top(
+            self.rt,
+            BLESSING_TOP_PROFILE,
+            same_fn=self.unchanged,
+            initial_frame=previous,
+            dy_override=1800,
+            double_confirm=True,
+            scroll_fn=_scroll_up,
+            on_after_capture=lambda _frame: self.check_generation(generation),
+            return_none_on_exhaust=True,
+        )
 
     def _settle_scroll_capture(self, frame, generation, *, max_polls=3, interval=.12):
         """Wait briefly for a delayed or still-animating wheel scroll to settle."""
@@ -802,15 +697,11 @@ class InventoryScanner:
                                                    "color_accepted": color_accepted,
                                                    "seconds": round(elapsed, 3)})
             self.check_generation(generation)
-            after, delta = self.advance(frame, generation)
+            after, delta, at_bottom, failed_confirm = double_scroll_bottom_check(self.advance, frame, generation)
             if after is None or delta is None:
-                return False, "滚动位置未确认，保留部分扫描，避免重复或漏计"
-            if delta == 0:
-                after, delta = self.advance(after, generation)
-                if after is None or delta is None:
-                    return False, "列表底部未能确认"
-                if delta == 0:
-                    return True, "已确认列表底部"
+                return False, "列表底部未能确认" if failed_confirm else "滚动位置未确认，保留部分扫描，避免重复或漏计"
+            if at_bottom:
+                return True, "已确认列表底部"
             position += delta
             frame = after
         return False, "达到扫描页数上限"

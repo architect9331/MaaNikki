@@ -117,7 +117,7 @@ async function run(signal: AbortSignal) {
       envs,
       { name: controller.name, type: controller.type },
     );
-    ids.forEach((value) => state.registerTaskIdName(value, '自动抽取滚滚机'));
+    ids.forEach((value) => state.registerTaskIdName(value, '自动抽取滚滚机', INSTANCE_ID));
     if (ids.length !== 1) throw new Error('滚滚机任务提交失败。');
     useGungunjiStore.setState({ status: 'running' });
     const outcome = await waitForTaskResult(ids[0], { signal });

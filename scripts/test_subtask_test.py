@@ -12,8 +12,10 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "agent"))
-os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+from _test_env import configure_maafw_env
+configure_maafw_env(ROOT)
 from daily.planner import Card, classify
 from daily.subtask_test import SubtaskTest, RULES, test_rule, unsupported_reason
 from daily.startup import focus_game
@@ -48,10 +50,12 @@ class SubtaskTests(unittest.TestCase):
         definition = json.loads((ROOT / "tasks/SubtaskTest.json").read_text(encoding="utf-8"))
         nodes = json.loads((ROOT / "resource/pipeline/subtask_test.json").read_text(encoding="utf-8"))
         entries = definition["task"]
-        self.assertEqual(len(entries), 32)
-        self.assertEqual(len({task["name"] for task in entries}), 32)
-        self.assertEqual(len({task["entry"] for task in entries}), 32)
-        expected = {(mode, rule.key) for mode, rules in RULES.items() for rule in rules}
+        supported = {(mode, rule.key) for mode, rules in RULES.items()
+                     for rule in rules if not unsupported_reason(rule)}
+        expected = supported - {("zhaoxi", "upgrade")}
+        self.assertEqual(len(entries), len(expected))
+        self.assertEqual(len({task["name"] for task in entries}), len(expected))
+        self.assertEqual(len({task["entry"] for task in entries}), len(expected))
         actual = set()
         imported = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))["import"]
         self.assertIn("tasks/SubtaskTest.json", imported)
@@ -67,8 +71,7 @@ class SubtaskTests(unittest.TestCase):
             self.assertEqual(node["next"], [])
             mode, key = node["custom_action_param"].values()
             actual.add((mode, key))
-            if unsupported_reason(test_rule(mode, key)):
-                self.assertTrue("未适配" in task["label"] or "进度条件" in task["label"])
+            self.assertIsNone(unsupported_reason(test_rule(mode, key)))
         self.assertEqual(actual, expected)
 
     def test_disabled_mode_or_invalid_key_never_sends_input(self):
@@ -213,12 +216,14 @@ class SubtaskTests(unittest.TestCase):
                 gameplay.return_value.realm.assert_called_once_with(key, maximize=False, return_page="calendar")
                 rt.execute.assert_not_called()
 
-    def test_dig_reuses_existing_executor(self):
+    def test_dig_is_standalone_and_unsupported_as_zhaoxi_subtask(self):
         rt = self.runner("zhaoxi")
         with tempfile.TemporaryDirectory() as directory:
             ok, report, inputs = self.run_with(rt, "dig", directory)
-            self.assertTrue(ok)
-            self.assertEqual(rt.execute.call_args.args[1].rule.executor, "dig")
+            self.assertFalse(ok)
+            self.assertEqual(report["status"], "unsupported")
+            rt.execute.assert_not_called()
+            inputs.release.assert_not_called()
 
     def test_failure_frame_is_kept_before_return_to_main(self):
         rt = self.runner()
@@ -232,8 +237,9 @@ class SubtaskTests(unittest.TestCase):
             ok, report, inputs = self.run_with(rt, "photo", directory)
             self.assertFalse(ok)
             frame = cv2.imread(str(rt.test_directory / "failure.png"))
-            self.assertEqual(frame.shape[:2], (680, 1280))
-            self.assertEqual(int(frame.mean()), 123)
+            self.assertEqual(frame.shape[:2], (720, 1280))
+            self.assertFalse(frame[678:, :210].any())
+            self.assertEqual(int(frame[:678].mean()), 123)
             inputs.release.assert_called_once()
 
     def test_stop_and_return_failure_are_not_reported_as_success(self):

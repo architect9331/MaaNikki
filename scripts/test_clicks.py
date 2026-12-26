@@ -8,9 +8,13 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "agent"))
-os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+from _test_env import configure_maafw_env
+configure_maafw_env(ROOT)
 from daily.gameplay import Gameplay
 from daily.runtime import Executors, Runtime, parameters
 from daily import run_state
@@ -23,6 +27,7 @@ class ClickTests(unittest.TestCase):
     def test_home_and_other_routes_focus_before_guarded_operations(self):
         for executor in ("home", "plant"):
             rt = self.runtime()
+            rt.background_mode = Mock(return_value=False)
             state = {"focused": False}
             rt.routes = Mock(return_value={"schema_version": 3, "id": "test", "map": "home",
                 "points": [{"x": 1, "y": 2}], "teleport": {"name": "test"}})
@@ -34,7 +39,7 @@ class ClickTests(unittest.TestCase):
             def focused(*args):
                 state["focused"] = True
                 inputs.check()
-            actions = Mock(count=0, quota=None)
+            actions = Mock(count=0, quota=None, executor=executor)
             actions.complete.return_value = True
             actions.fishing.configure.side_effect = checked
             card = SimpleNamespace(rule=SimpleNamespace(executor=executor))
@@ -51,6 +56,9 @@ class ClickTests(unittest.TestCase):
                     patch("navigation.engine.Navigator") as navigator:
                 inputs.check.side_effect = checked
                 teleport.return_value.prepare.side_effect = checked
+                navigator.return_value.__enter__.return_value = navigator.return_value
+                navigator.return_value.__exit__.return_value = False
+                navigator.return_value.active_route = None
                 navigator.return_value.follow.side_effect = checked
                 self.assertTrue(rt.navigate("test", "home", card))
                 focus.assert_called_once_with(rt, inputs)
@@ -59,6 +67,7 @@ class ClickTests(unittest.TestCase):
 
     def test_nested_route_waits_on_parent_guard_without_refocusing(self):
         rt = self.runtime()
+        rt.background_mode = Mock(return_value=False)
         parent, inputs = Mock(), Mock(hwnd=1)
         rt.navigation_inputs = parent
         parent.check.side_effect = lambda: setattr(inputs.foreground, "return_value", True)
@@ -70,9 +79,12 @@ class ClickTests(unittest.TestCase):
                 patch("daily.runtime.foreground_inputs", return_value=True), \
                 patch("navigation.models.maps", return_value={"home": Mock()}), \
                 patch("navigation.vision.Locator"), \
-                patch("navigation.engine.Navigator"), \
+                patch("navigation.engine.Navigator") as navigator, \
                 patch("navigation.controller.ForegroundInput", return_value=inputs), \
                 patch("daily.startup.focus_game") as focus:
+            navigator.return_value.__enter__.return_value = navigator.return_value
+            navigator.return_value.__exit__.return_value = False
+            navigator.return_value.active_route = None
             self.assertTrue(rt.navigate("test"))
             focus.assert_not_called()
             self.assertIs(rt.navigation_inputs, parent)
@@ -82,11 +94,12 @@ class ClickTests(unittest.TestCase):
         for outcome, expected_clicks in (("preview", 1), ("recall", 2), ("lantern", 1)):
             with self.subTest(outcome=outcome):
                 rt = self.runtime()
-                state = {"page": "world", "item_clicks": 0}
+                state = {"page": "world", "item_clicks": 0, "now": 0.0}
                 rt.main = Mock(return_value=True)
-                rt.hit = Mock(side_effect=lambda node: {
+                rt.pause = Mock(side_effect=lambda s: state.update(now=state["now"] + s) or True)
+                rt.hit = Mock(side_effect=lambda node, **kw: {
                     "MaaNikki_MainDetected": state["page"] in {"world", "preview"},
-                    "MaaNikki_Daily_ItemSetting": state["page"] == "wheel",
+                    "MaaNikki_Daily_ItemSetting": state["page"] in {"wheel", "browser"},
                     "MaaNikki_Daily_ItemFinish": state["page"] == "settings",
                     "MaaNikki_Daily_ItemCategory": state["page"] in {
                         "settings", "browser", "preview", "lantern"},
@@ -117,7 +130,8 @@ class ClickTests(unittest.TestCase):
                 rt.hold = Mock(side_effect=hold)
                 rt.click_template = Mock(side_effect=click_template)
                 rt.action = Mock(side_effect=choose)
-                self.assertTrue(Executors.select_item(rt))
+                with patch("daily.runtime_interactions.time.monotonic", side_effect=lambda: state["now"]):
+                    self.assertTrue(Executors.select_item(rt))
                 self.assertEqual(state["item_clicks"], expected_clicks)
                 finish_calls = [call for call in rt.click_template.call_args_list
                                 if call.args[0] == "MaaNikki_Daily_ItemFinish"]
@@ -125,9 +139,10 @@ class ClickTests(unittest.TestCase):
 
     def test_main_confirmation_never_moves_cursor(self):
         rt = self.runtime()
-        rt.hit = Mock(return_value=True)
+        rt.ui.dismiss_reward = Mock(return_value=None)
+        rt.hit = Mock(side_effect=lambda node, **kw: node == "MaaNikki_MainDetected")
         self.assertTrue(rt.ui.wait_page("MaaNikki_MainDetected"))
-        self.assertEqual(rt.hit.call_count, 2)
+        self.assertEqual(sum(1 for c in rt.hit.call_args_list if c.args[0] == "MaaNikki_MainDetected"), 2)
         rt.ui.unhover.assert_not_called()
 
     def test_scene_transition_suppresses_unhover_and_restores_ui_behavior(self):
@@ -158,10 +173,19 @@ class ClickTests(unittest.TestCase):
         self.assertEqual(rt.controller.post_touch_move.call_count, 1)
 
     def runtime(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        def screencap():
+            job = SimpleNamespace(succeeded=True, get=lambda: frame)
+            job.wait = lambda: job
+            return job
         context = SimpleNamespace(
-            tasker=SimpleNamespace(stopping=False, controller=SimpleNamespace()),
+            tasker=SimpleNamespace(stopping=False, controller=SimpleNamespace(
+                post_screencap=Mock(side_effect=screencap))),
             get_node_data=Mock(return_value={"recognition": {"param": {"roi": [820, 420, 120, 90]}}}),
             run_action=Mock(return_value=SimpleNamespace(success=True)),
+            run_recognition=Mock(return_value=SimpleNamespace(hit=False, box=None,
+                                                             best_result=SimpleNamespace(text="", box=None),
+                                                             all_results=[], filtered_results=[])),
         )
         rt = Runtime(context)
         rt.pause = Mock(return_value=True)
@@ -292,10 +316,11 @@ class ClickTests(unittest.TestCase):
 
     def test_page_wait_needs_consecutive_features_not_static_animation(self):
         rt = self.runtime()
-        rt.hit = Mock(side_effect=[True, False, True, True])
+        hits = iter([True, False, True, True])
+        rt.hit = Mock(side_effect=lambda node, **kw: next(hits) if node == "destination" else False)
         rt.ui.stable = Mock(return_value=False)
         self.assertTrue(rt.ui.wait_page("destination"))
-        self.assertEqual(rt.hit.call_count, 4)
+        self.assertEqual(sum(1 for c in rt.hit.call_args_list if c.args[0] == "destination"), 4)
         rt.ui.stable.assert_not_called()
 
     def test_optional_stability_only_checks_feature_roi(self):
@@ -426,8 +451,13 @@ class ClickTests(unittest.TestCase):
             "action": {"param": {"custom_action_param": {"ready": destination, "source": source}}}
         } if node == source else {}
         state = {"page": source, "clicks": 0}
-        rt.hit = Mock(side_effect=lambda node: node == state["page"])
-        rt.recognize = Mock(return_value=SimpleNamespace(hit=True, box=[520, 600, 230, 100]))
+        rt.hit = Mock(side_effect=lambda node, **kw: (
+            node == state["page"]
+            or (node == "MaaNikki_Monthly_Opened" and state["page"] in {source, destination})
+        ))
+        rt.recognize = Mock(side_effect=lambda node, *a, **kw: (
+            SimpleNamespace(hit=True, box=[520, 600, 230, 100]) if node == source
+            else SimpleNamespace(hit=False, box=None)))
         rt.ui.wait_page = Mock(side_effect=lambda page, **kwargs: rt.ui.page_matches(page))
         def action(node, pipeline_override):
             if pipeline_override[node]["action"] == "Click":
@@ -450,20 +480,19 @@ class ClickTests(unittest.TestCase):
 
     def test_page_diagnostics_include_retry_outcome_and_cropped_frame(self):
         import cv2
-        import numpy as np
+        from diagnostics import save_image
         rt = self.runtime()
-        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-        frame[680:] = 255
-        rt.capture = Mock(return_value=frame)
+        frame = np.full((720, 1280, 3), 200, dtype=np.uint8)
         with tempfile.TemporaryDirectory() as directory, patch("daily.settings.ROOT", Path(directory)):
-            snapshot = GameUI.entry_failure_frame(rt.ui, 1)
             folder = Path(directory) / "logs/navigation"
-            decoded = cv2.imdecode(np.frombuffer((folder / snapshot["image"]).read_bytes(), dtype=np.uint8),
+            image_path = save_image(folder / "entry.png", frame)
+            decoded = cv2.imdecode(np.frombuffer(image_path.read_bytes(), dtype=np.uint8),
                                    cv2.IMREAD_COLOR)
-            self.assertEqual(decoded.shape, (680, 1280, 3))
-            self.assertFalse(decoded.any())
+            self.assertEqual(decoded.shape, (720, 1280, 3))
+            self.assertFalse(decoded[678:, :210].any())
+            self.assertTrue((decoded[:678] == 200).all())
             for status, events, stopped in (
-                ("recovered", [{"type": "not_arrived", "attempt": 1, **snapshot},
+                ("recovered", [{"type": "not_arrived", "attempt": 1, "image": image_path.name},
                                {"type": "arrived", "attempt": 2}], False),
                 ("failed", [{"type": "not_arrived", "attempt": 3}], False),
                 ("stopped", [{"type": "not_arrived", "attempt": 1}], True),
@@ -483,7 +512,8 @@ class ClickTests(unittest.TestCase):
         rt.ui.roi = Mock(return_value=[1005, 655, 160, 35])
         rt.ui.stable = Mock(return_value=True)
         rt.ui.open_map = Mock(return_value=True)
-        rt.capture = Mock(return_value=object())
+        rt.ui.find = Mock(return_value=False)
+        rt.capture = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
         rt.text = Mock(return_value="")
         def detail_text(*args, **kwargs):
             if state["page"] == "opening_detail":
@@ -492,14 +522,14 @@ class ClickTests(unittest.TestCase):
                     state["page"] = "detail"
             return "传送" if state["page"] == "detail" else ""
         rt.ui.text = Mock(side_effect=detail_text)
-        rt.hit = Mock(side_effect=lambda node:
+        rt.hit = Mock(side_effect=lambda node, **kw:
             node == ("MaaNikki_Navigation_MapFeature" if state["page"] == "map" else
                      "MaaNikki_MainDetected" if state["page"] == "main" else "none"))
         def click(action, *, target):
             state["page"] = "opening_detail" if target == [640, 360] else "main"
             return True
         rt.action = Mock(side_effect=click)
-        teleporter = Teleporter(rt, SimpleNamespace(previous=object()))
+        teleporter = Teleporter(rt, SimpleNamespace(previous=object(), reset=Mock(), spec=SimpleNamespace(id="miraland")))
         teleporter.region = Mock()
         teleporter.zoom = Mock()
         teleporter.center = Mock(return_value=[640, 360])
@@ -519,7 +549,7 @@ class ClickTests(unittest.TestCase):
                 button, panel = [1005, 655, 160, 33], [847, 324, 168, 168]
                 rt.ui.roi = Mock(side_effect=lambda name:
                     button if name == "AreaBigMapTeleportButton" else panel)
-                rt.capture = Mock(return_value=object())
+                rt.capture = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
                 rt.ui.map_failure = Mock()
                 rt.hit = Mock(return_value=False)
                 def pause(seconds):
@@ -537,35 +567,46 @@ class ClickTests(unittest.TestCase):
                     self.assertFalse(kwargs["scroll"])
                     self.assertTrue(kwargs["exact"])
                     self.assertEqual(kwargs["text"], "星实之树")
+                    self.assertFalse(kwargs["click"])
                     if state["page"] != "list":
                         return False
-                    if kwargs["click"]:
-                        state["page"] = "opening_detail"
-                        return True
                     return [852, 418, 75, 22]
                 rt.ui.find = Mock(side_effect=find)
-                rt.action = Mock(return_value=True)
+                candidate_clicks = []
+                button_clicks = []
+                def action(kind, *, target):
+                    if target == button:
+                        button_clicks.append(target)
+                    else:
+                        candidate_clicks.append(target)
+                        if detail_after:
+                            state["page"] = "opening_detail"
+                    return True
+                rt.action = Mock(side_effect=action)
                 teleporter = Teleporter(rt, Mock())
                 with patch("navigation.teleport.time.monotonic", side_effect=lambda: state["time"]):
                     teleporter.deadline = 120
                     if detail_after:
                         self.assertTrue(teleporter.confirm_transport({"name": "星实之树"}))
-                        rt.action.assert_called_once_with("Click", target=button)
+                        self.assertEqual(button_clicks, [button])
+                        self.assertEqual(len(candidate_clicks), 1)
                         rt.ui.map_failure.assert_not_called()
                     else:
                         with self.assertRaisesRegex(NavigationError, "未找到传送按钮"):
                             teleporter.confirm_transport({"name": "星实之树"})
-                        rt.action.assert_not_called()
+                        self.assertEqual(button_clicks, [])
                         rt.ui.map_failure.assert_called_once()
-                self.assertEqual(sum(c.kwargs["click"] for c in rt.ui.find.call_args_list), 1)
-                self.assertIn(.5, [c.args[0] for c in rt.pause.call_args_list])
+                pauses = [c.args[0] for c in rt.pause.call_args_list]
+                self.assertTrue(any(p in (.12, .25) for p in pauses))
+                self.assertNotIn(.5, pauses)
 
     def test_transport_candidate_retries_only_visible_entry_and_rejects_locked_point(self):
         from navigation.teleport import Teleporter
         rt = self.runtime()
         state = {"clicks": 0, "time": 0.0}
-        rt.ui.roi = Mock(return_value=[1005, 655, 160, 33])
-        rt.capture = Mock(return_value=object())
+        button = [1005, 655, 160, 33]
+        rt.ui.roi = Mock(return_value=button)
+        rt.capture = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
         rt.hit = Mock(return_value=False)
         rt.ui.map_failure = Mock()
         def pause(seconds):
@@ -575,28 +616,33 @@ class ClickTests(unittest.TestCase):
         rt.ui.text = Mock(side_effect=lambda *args, **kwargs: "追踪" if state["clicks"] == 2 else "")
         def find(**kwargs):
             self.assertFalse(kwargs["scroll"])
-            if kwargs["click"]:
+            return [852, 418, 75, 22]
+        rt.ui.find = Mock(side_effect=find)
+        button_clicks = []
+        def action(kind, *, target):
+            if target == button:
+                button_clicks.append(target)
+            else:
                 state["clicks"] += 1
             return True
-        rt.ui.find = Mock(side_effect=find)
-        rt.action = Mock()
+        rt.action = Mock(side_effect=action)
         teleporter = Teleporter(rt, Mock())
         with patch("navigation.teleport.time.monotonic", side_effect=lambda: state["time"]):
             teleporter.deadline = 120
             with self.assertRaisesRegex(NavigationError, "尚未解锁"):
                 teleporter.confirm_transport({"name": "星实之树"})
         self.assertEqual(state["clicks"], 2)
-        rt.action.assert_not_called()
+        self.assertEqual(button_clicks, [])
 
     def test_scroll_search_checks_current_view_then_top_and_each_lower_view(self):
-        import numpy as np
         for start, target, reads, scrolls in (
                 (1, 1, [1], []),
                 (1, 0, [1, 0], [1800, 1800]),
                 (1, 2, [1, 0, 1, 2], [1800, 1800, -600, -600]),
-                (1, None, [1, 0, 1, 2], [1800, 1800, -600, -600, -600])):
+                (1, None, [1, 0, 1, 2, 2], [1800, 1800, -600, -600, -600])):
             with self.subTest(target=target):
                 rt = self.runtime()
+                rt.ui.dismiss_reward = Mock(return_value=None)
                 state = {"view": start}
                 rng = np.random.default_rng(0)
                 frames = [rng.integers(0, 256, (64, 64, 3), dtype=np.uint8) for _ in range(3)]
@@ -605,7 +651,7 @@ class ClickTests(unittest.TestCase):
                 def recognize(*args, **kwargs):
                     observed.append(state["view"])
                     return SimpleNamespace(hit=state["view"] == target, box=[10, 10, 8, 8])
-                def scroll(roi, amount):
+                def scroll(roi, amount, paged=False):
                     movements.append(amount)
                     state["view"] = 0 if amount > 0 else min(2, state["view"]+1)
                     return True
@@ -619,9 +665,9 @@ class ClickTests(unittest.TestCase):
                 self.assertEqual(rt.ui.click_box.call_count, int(target is not None))
 
     def test_realm_search_scrolls_inside_list_without_shrinking_recognition(self):
-        import numpy as np
         from daily.gameplay import Gameplay
         rt = self.runtime()
+        rt.ui.dismiss_reward = Mock(return_value=None)
         state = {"view": 1}
         rng = np.random.default_rng(0)
         frames = [rng.integers(0, 256, (720, 1280, 3), dtype=np.uint8) for _ in range(3)]
@@ -629,15 +675,18 @@ class ClickTests(unittest.TestCase):
         rt.context.get_node_data.return_value = {
             "recognition": "OCR", "roi": Gameplay.REALM_LEVEL_ROI, "expected": "冲撞"}
         views = []
-        def recognize(node, override, **kwargs):
+        scroll_dys = []
+        def recognize(node, override=None, **kwargs):
             self.assertEqual(override["roi"], Gameplay.REALM_LEVEL_ROI)
             views.append(state["view"])
             return SimpleNamespace(hit=state["view"] == 2, box=[165, 391, 215, 21])
         def action(name, **kwargs):
-            self.assertEqual(name, "Scroll")
+            self.assertIn(name, ("TouchMove", "Scroll"))
             x, y = kwargs["target"]
             self.assertTrue(165 <= x < 520 and 105 <= y < 680)
-            state["view"] = 0 if kwargs["dy"] > 0 else min(2, state["view"]+1)
+            if name == "Scroll":
+                scroll_dys.append(kwargs["dy"])
+                state["view"] = 0 if kwargs["dy"] > 0 else min(2, state["view"]+1)
             return True
         rt.recognize = Mock(side_effect=recognize)
         rt.action = Mock(side_effect=action)
@@ -646,9 +695,8 @@ class ClickTests(unittest.TestCase):
         self.assertTrue(rt.ui.find(roi=Gameplay.REALM_LEVEL_ROI, node="MaaNikki_Monster_Level",
                                    scroll_roi=Gameplay.REALM_SCROLL_ROI))
         self.assertEqual(views, [1, 0, 1, 2])
-        self.assertEqual([call.kwargs["dy"] for call in rt.action.call_args_list],
-                         [1800, 1800, -600, -600])
-        rt.ui.click_box.assert_called_once_with([165, 391, 215, 21])
+        self.assertEqual(scroll_dys, [1800, 1800, -600, -600])
+        rt.ui.click_box.assert_called_once_with([165, 391, 215, 21], focus_generation=0)
 
     def test_region_menu_title_allows_search_when_destinations_are_offscreen(self):
         from navigation.teleport import Teleporter
@@ -661,7 +709,7 @@ class ClickTests(unittest.TestCase):
                     region_roi if name == "AreaBigMapRegionName" else list_roi)
                 rt.ui.open_map = Mock(return_value=True)
                 rt.ui.asset = Mock(return_value=None)
-                rt.hit = Mock(side_effect=lambda node:
+                rt.hit = Mock(side_effect=lambda node, **kw:
                     node == "MaaNikki_Navigation_MapFeature" or
                     node == "MaaNikki_Navigation_RegionMenuReady" and state["menu"])
                 rt.recognize = Mock(return_value=SimpleNamespace(hit=False, filtered_results=[]))
@@ -685,8 +733,7 @@ class ClickTests(unittest.TestCase):
                 rt.ui.text = Mock(return_value="暖暖的家")
                 teleporter = Teleporter(rt, Mock())
                 teleporter.check = Mock()
-                teleporter.dark_text = Mock(side_effect=lambda roi:
-                    state["region"] if roi == region_roi else "暖暖的家")
+                teleporter.region_name = Mock(side_effect=lambda *a, **kw: state["region"])
                 teleporter.region({"province": province, "region": wanted})
                 self.assertEqual(state, {"menu": False, "region": wanted})
                 self.assertEqual(rt.ui.click_box.call_count, 2 if wanted == "家园" else 1)
@@ -699,18 +746,18 @@ class ClickTests(unittest.TestCase):
         for home_name in ("暖暖的家", "我改过名字的小岛"):
             with self.subTest(home_name=home_name):
                 rt = self.runtime()
-                state = {"menu": False}
-                rt.hit = Mock(side_effect=lambda node:
+                state = {"menu": False, "region": home_name}
+                rt.hit = Mock(side_effect=lambda node, **kw:
                     node == "MaaNikki_Navigation_MapFeature" or
                     node == "MaaNikki_Navigation_RegionMenuReady" and state["menu"])
                 rt.ui.open_map = Mock(return_value=True)
                 rt.ui.click_box = Mock(side_effect=lambda box: state.update(menu=True) or True)
                 rt.ui.find = Mock(return_value=[893, 95, 33, 33])
-                rt.ui.text = Mock(return_value=home_name)
+                rt.ui.text = Mock(side_effect=lambda *a, **kw: state["region"])
                 rt.click_template = Mock(side_effect=lambda *args, **kwargs: state.update(menu=False) or True)
                 teleporter = Teleporter(rt, Mock())
                 teleporter.check = Mock()
-                teleporter.dark_text = Mock(return_value=home_name)
+                teleporter.region_name = Mock(side_effect=lambda *a, **kw: state["region"])
                 teleporter.home_region([1042, 59, 160, 27], [891, 69, 247, 617])
                 rt.ui.click_box.assert_called_once_with([1042, 59, 160, 27])
                 rt.click_template.assert_called_once_with("MaaNikki_Navigation_RegionMenuClose",
@@ -723,8 +770,7 @@ class ClickTests(unittest.TestCase):
                 self.assertEqual(rt.click_template.call_count, 1)
                 # A rename invalidates the shortcut and must be verified again.
                 renamed = home_name+"改名"
-                teleporter.dark_text.return_value = renamed
-                rt.ui.text.return_value = renamed
+                state["region"] = renamed
                 teleporter.home_region([1042, 59, 160, 27], [891, 69, 247, 617])
                 self.assertEqual(rt.ui.click_box.call_count, 2)
                 self.assertEqual(rt.ui.find.call_count, 2)
@@ -735,7 +781,7 @@ class ClickTests(unittest.TestCase):
         for menu_open in (False, True):
             rt = self.runtime()
             state = {"menu": menu_open}
-            rt.hit = Mock(side_effect=lambda node:
+            rt.hit = Mock(side_effect=lambda node, **kw:
                 node == "MaaNikki_Navigation_MapFeature" or
                 node == "MaaNikki_Navigation_RegionMenuReady" and state["menu"])
             rt.ui.roi = Mock(return_value=[1042, 59, 160, 27])
@@ -744,7 +790,7 @@ class ClickTests(unittest.TestCase):
             rt.click_template = Mock(side_effect=lambda *args, **kwargs: state.update(menu=False) or True)
             teleporter = Teleporter(rt, Mock())
             teleporter.check = Mock()
-            teleporter.dark_text = Mock(return_value="星海")
+            teleporter.region_name = Mock(return_value="星海")
             teleporter.region({"province": "星海", "region": "星海"})
             rt.ui.find.assert_not_called()
             rt.ui.click_box.assert_not_called()
@@ -756,7 +802,7 @@ class ClickTests(unittest.TestCase):
             with self.subTest(closes_on=closes_on):
                 rt = self.runtime()
                 state = {"menu": True, "clicks": 0}
-                rt.hit = Mock(side_effect=lambda node:
+                rt.hit = Mock(side_effect=lambda node, **kw:
                     node == "MaaNikki_Navigation_MapFeature" or
                     node == "MaaNikki_Navigation_RegionMenuReady" and state["menu"])
                 def close(*args, **kwargs):
@@ -772,8 +818,8 @@ class ClickTests(unittest.TestCase):
                 self.assertEqual(state["clicks"], closes_on or 3)
 
     def test_search_can_locate_entry_without_clicking(self):
-        import numpy as np
         rt = self.runtime()
+        rt.ui.dismiss_reward = Mock(return_value=None)
         rt.capture = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
         rt.recognize = Mock(return_value=SimpleNamespace(hit=True, box=[10, 20, 8, 8]))
         rt.ui.click_box = Mock()
@@ -787,47 +833,53 @@ class ClickTests(unittest.TestCase):
         for path in (ROOT / "resource/pipeline").glob("*.json"):
             nodes.update(json.loads(path.read_text(encoding="utf-8")))
         assets = json.loads((ROOT / "resource/image/game/catalog.json").read_text(encoding="utf-8"))["assets"]
-        for name in assets:
-            self.assertIn("MaaNikki_Asset_"+name.lower(), nodes, name)
+        local_only = {"IconShopQuietUnit", "IconShopQuietTotal"}
+        for name, meta in assets.items():
+            if meta.get("template"):
+                self.assertTrue((ROOT / "resource/image" / meta["template"]).is_file(), name)
+            if name not in local_only:
+                self.assertIn("MaaNikki_Asset_"+name.lower(), nodes, name)
 
     def test_template_retry_relocates_changed_box(self):
         rt = self.runtime()
-        rt.hit = Mock(side_effect=lambda node: node == "source")
+        rt.hit = Mock(side_effect=lambda node, **kw: node == "source")
         rt.context.get_node_data.return_value = {
             "action": {"param": {"custom_action_param": {"ready": "destination", "source": "source"}}}}
-        rt.recognize = Mock(side_effect=[SimpleNamespace(hit=True, box=[10, 20, 20, 20]),
-                                         SimpleNamespace(hit=True, box=[40, 50, 20, 20])])
+        boxes = iter([SimpleNamespace(hit=True, box=[10, 20, 20, 20]),
+                      SimpleNamespace(hit=True, box=[40, 50, 20, 20])])
+        rt.recognize = Mock(side_effect=lambda node, *a, **kw:
+                            next(boxes) if node == "entrance" else SimpleNamespace(hit=False, box=None))
         rt.ui.wait_page = Mock(side_effect=[False, True])
         self.assertTrue(rt.click_template("entrance", wait_seconds=0))
         self.assertEqual([value["target"] for value in self.actions(rt)
                           if value["action"] == "Click"], [[20, 30], [50, 60]])
 
     def test_like_response_is_verified_without_toggling_twice(self):
-        for confirmed in (True, False):
-            rt = self.runtime()
-            rt.main = Mock(return_value=True)
-            rt.key = Mock(return_value=True)
-            rt.wait_hit = Mock(return_value=True)
-            rt.click_template = Mock(return_value=True)
-            rt.ui.find_menu_entry = Mock(return_value=True)
-            rt.ui.wait_page = Mock(return_value=True)
-            rt.ui.enter_page = Mock(return_value=True)
-            rt.ui.stable = Mock(return_value=True)
-            game = Gameplay(rt)
-            game.lookbook_like_count = Mock(side_effect=[178, 179] if confirmed else None,
-                                           return_value=178)
-            clock = iter(range(100))
-            with patch("daily.gameplay.time.monotonic", side_effect=lambda: next(clock)):
-                self.assertEqual(game.lookbook(), confirmed)
-            self.assertEqual([c.args[0] for c in rt.click_template.call_args_list],
-                             ["MaaNikki_Xinghai_SelectPhoto", "MaaNikki_Xinghai_Like"])
+        for stable in (True, False):
+            with self.subTest(stable=stable):
+                rt = self.runtime()
+                rt.main = Mock(return_value=True)
+                rt.key = Mock(return_value=True)
+                rt.wait_hit = Mock(return_value=True)
+                rt.click_template = Mock(return_value=True)
+                rt.ui.find_menu_entry = Mock(return_value=True)
+                rt.ui.wait_page = Mock(return_value=True)
+                rt.ui.enter_page = Mock(return_value=True)
+                rt.ui.stable = Mock(return_value=stable)
+                game = Gameplay(rt)
+                self.assertEqual(game.lookbook(), stable)
+                expected = (["MaaNikki_Xinghai_SelectPhoto", "MaaNikki_Xinghai_Like"]
+                            if stable else ["MaaNikki_Xinghai_SelectPhoto"])
+                self.assertEqual([c.args[0] for c in rt.click_template.call_args_list], expected)
 
-    def dig_runtime(self, repeat):
+    def dig_runtime(self, repeat, *, gather=True):
         rt = self.runtime()
         rt.context.get_node_data.return_value = {"enabled": repeat}
         rt.ui.find_menu_entry = Mock(return_value=True)
+        rt.ui.enter_page = Mock(side_effect=lambda click, target, **kw: bool(click()))
         rt.ui.wait_page = Mock(return_value=True)
         rt.ui.skip_reward = Mock(return_value=True)
+        rt.hit = Mock(side_effect=lambda node, **kw: node == "MaaNikki_Dig_Gather" and gather)
         rt.main = Mock(return_value=True)
         rt.click_template = Mock(return_value=True)
         return rt
@@ -870,7 +922,9 @@ class ClickTests(unittest.TestCase):
                 rt = self.dig_runtime(repeat)
                 rt.ui.wait_page.return_value = False
                 self.assertFalse(Gameplay(rt).dig())
-                rt.click_template.assert_called_once_with("MaaNikki_Dig_Gather", attempts=1)
+                rt.click_template.assert_called_once_with(
+                    "MaaNikki_Dig_Gather", attempts=1, wait_seconds=0
+                )
                 rt.ui.skip_reward.assert_not_called()
                 rt.main.assert_called_once()
 
@@ -901,21 +955,23 @@ class ClickTests(unittest.TestCase):
     def test_dig_without_completed_reward_keeps_running_or_empty_result(self):
         for count in (0, 2):
             with self.subTest(count=count):
-                rt = self.dig_runtime(True)
-                rt.click_template.return_value = False
+                rt = self.dig_runtime(True, gather=False)
+                now = [0.0]
+                rt.pause = Mock(side_effect=lambda s: now.__setitem__(0, now[0] + s) or True)
                 rt.ui.roi = Mock(return_value=[1232, 122, 23, 13])
                 rt.ui.text = Mock(return_value=f"{count}/4")
-                self.assertEqual(Gameplay(rt).dig(), count > 0)
-                rt.click_template.assert_called_once_with("MaaNikki_Dig_Gather", attempts=1)
+                with patch("daily.gameplay.time.monotonic", side_effect=lambda: now[0]):
+                    self.assertEqual(Gameplay(rt).dig(), count > 0)
+                rt.click_template.assert_not_called()
                 rt.ui.skip_reward.assert_not_called()
 
     def test_reward_dismissal_can_use_specific_marker(self):
         rt = self.runtime()
-        rt.hit = Mock(return_value=True)
-        rt.key = Mock(return_value=True)
+        state = {"visible": True}
+        rt.hit = Mock(side_effect=lambda node, **kw: state["visible"] and node == "MaaNikki_Dig_SkipReward")
+        rt.key = Mock(side_effect=lambda key, delay=0: state.update(visible=False) or True)
         self.assertTrue(rt.ui.skip_reward(node="MaaNikki_Dig_SkipReward"))
-        rt.hit.assert_called_once_with("MaaNikki_Dig_SkipReward")
-        rt.key.assert_called_once_with("skip", .5)
+        rt.key.assert_called_once_with("skip", 0)
 
     def test_pipeline_clicks_all_use_common_handler(self):
         count = 0
@@ -1022,8 +1078,8 @@ class ClickTests(unittest.TestCase):
 
     def test_daily_to_calendar_uses_one_back_without_world(self):
         rt = self.runtime()
-        rt.hit = Mock(side_effect=lambda node: node == "MaaNikki_Zhaoxi_DailyReady")
-        rt.capture = Mock(return_value=object())
+        rt.hit = Mock(side_effect=lambda node, **kw: node == "MaaNikki_Zhaoxi_DailyReady")
+        rt.capture = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
         rt.recognize = Mock(side_effect=lambda node, **kwargs:
                             SimpleNamespace(hit=node == "MaaNikki_Zhaoxi_DailyReady"))
         rt.key = Mock(return_value=True)
@@ -1036,8 +1092,8 @@ class ClickTests(unittest.TestCase):
     def test_realm_to_calendar_verifies_each_parent(self):
         rt = self.runtime()
         state = {"page": "MaaNikki_Bless_PageReady"}
-        rt.hit = Mock(side_effect=lambda node: node == state["page"])
-        rt.capture = Mock(return_value=object())
+        rt.hit = Mock(side_effect=lambda node, **kw: node == state["page"])
+        rt.capture = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
         rt.recognize = Mock(side_effect=lambda node, **kwargs:
                             SimpleNamespace(hit=node == "MaaNikki_Bless_PageReady"))
         def back(*args):
@@ -1055,7 +1111,7 @@ class ClickTests(unittest.TestCase):
     def test_unknown_page_is_not_backed_out_using_guessed_parents(self):
         rt = self.runtime()
         rt.hit = Mock(return_value=False)
-        rt.capture = Mock(return_value=object())
+        rt.capture = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
         rt.recognize = Mock(return_value=SimpleNamespace(hit=False))
         rt.key = Mock(return_value=True)
         self.assertFalse(rt.ui.back_to("MaaNikki_CalendarReady"))
@@ -1089,6 +1145,8 @@ class ClickTests(unittest.TestCase):
             from action.daily_tasks import DailyRun
         rt = self.runtime()
         run = DailyRun(rt.context, "zhaoxi")
+        run.account_uid = Mock(return_value=None)
+        run.pause = Mock(return_value=True)
         run.open_page = Mock(return_value=True)
         run.score = Mock(return_value=500)
         run.claim = Mock(return_value=True)
@@ -1107,6 +1165,8 @@ class ClickTests(unittest.TestCase):
             from action.daily_tasks import DailyRun
         from daily.planner import Card, ZHAOXI
         run = DailyRun(self.runtime().context, "zhaoxi")
+        run.account_uid = Mock(return_value=None)
+        run.pause = Mock(return_value=True)
         run.open_page = Mock(return_value=True)
         run.score = Mock(return_value=300)
         run.scan = Mock(return_value=[Card(1, "祝福闪光", ZHAOXI[2], 1)])

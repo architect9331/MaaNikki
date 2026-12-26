@@ -307,6 +307,13 @@ pub fn register_posted_task(instance_id: &str, maa_task_id: i64, task_name: &str
     }
 }
 
+/// 被中止的队列不会逐个收到完成回调。
+pub fn clear_instance(instance_id: &str) {
+    if let Ok(mut active) = ACTIVE_TASKS.lock() {
+        active.retain(|(id, _), _| id != instance_id);
+    }
+}
+
 pub fn on_task_start(instance_id: &str, maa_task_id: i64) {
     if let Ok(mut guard) = ACTIVE_TASKS.lock() {
         if let Some(active) = guard.get_mut(&(instance_id.to_string(), maa_task_id)) {

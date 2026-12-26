@@ -18,32 +18,43 @@ from threading import Lock
 import time
 
 from client_config import logs_dir, mxu_config, node_action_params
+from core.win32_api import (
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GWL_EXSTYLE,
+    GWL_STYLE,
+    MONITOR_DEFAULTTONEAREST,
+    MONITORINFO,
+    POINT,
+    RECT,
+    SW_RESTORE,
+    SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED,
+    SW_SHOWNOACTIVATE,
+    SW_SHOWNORMAL,
+    WINDOWPLACEMENT,
+    WS_BORDERLESS_MASK,
+    WS_EX_BORDERLESS_MASK,
+    WS_MAXIMIZE,
+    WS_POPUP,
+    client_screen_rect as _client_screen_rect,
+    client_size as _client_size,
+    find_game_window as game_window,
+    get_user32 as _user32,
+    monitor_info as _monitor_info,
+    per_monitor_dpi as _per_monitor_dpi,
+)
 from file_io import write_json
 from game_view import ALLOWED_FRAME_SIZES, is_clipped_game_frame
 from message_log import write_message
-from start_game import game_window
 from task_control import active_session
 
 
 ROOT = Path(__file__).resolve().parents[1]
 HANDOFF_FILE = logs_dir(ROOT) / "startup" / "window_restore.json"
 
-GWL_STYLE = -16
-GWL_EXSTYLE = -20
-WS_MAXIMIZE = 0x01000000
-WS_POPUP = 0x80000000
-WS_BORDERLESS_MASK = 0x00CF0000
-WS_EX_BORDERLESS_MASK = 0x00020301
-SW_SHOWNORMAL = 1
-SW_SHOWMINIMIZED = 2
-SW_SHOWMAXIMIZED = 3
-SW_SHOWNOACTIVATE = 4
-SW_RESTORE = 9
-MONITOR_DEFAULTTONEAREST = 2
 SWP_RESIZE_FLAGS = 0x4034  # SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
 SWP_STYLE_FLAGS = 0x0037   # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
 SWP_RECT_FLAGS = 0x0034    # SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
 
 FAILED_RETRY_COOLDOWN_SECONDS = 8.0
 READJUST_SETTLE_SECONDS = 1.5
@@ -61,39 +72,6 @@ TALL_CAPTURE_HEIGHT = 5120
 FRAME_POOL_SCREENCAP_BIT = 1 << 1  # MaaWin32ScreencapMethod_FramePool
 
 
-class POINT(ctypes.Structure):
-    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
-
-
-class RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", wintypes.LONG),
-        ("top", wintypes.LONG),
-        ("right", wintypes.LONG),
-        ("bottom", wintypes.LONG),
-    ]
-
-
-class WINDOWPLACEMENT(ctypes.Structure):
-    _fields_ = [
-        ("length", wintypes.UINT),
-        ("flags", wintypes.UINT),
-        ("showCmd", wintypes.UINT),
-        ("ptMinPosition", POINT),
-        ("ptMaxPosition", POINT),
-        ("rcNormalPosition", RECT),
-    ]
-
-
-class MONITORINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", RECT),
-        ("rcWork", RECT),
-        ("dwFlags", wintypes.DWORD),
-    ]
-
-
 @dataclass
 class WindowSnapshot:
     hwnd: int
@@ -102,73 +80,6 @@ class WindowSnapshot:
     placement: WINDOWPLACEMENT
     rect: RECT
     client_size: tuple[int, int] | None
-
-
-def _user32():
-    u32 = ctypes.WinDLL("user32", use_last_error=True)
-    u32.IsWindow.argtypes = [wintypes.HWND]
-    u32.IsWindow.restype = wintypes.BOOL
-    u32.IsIconic.argtypes = [wintypes.HWND]
-    u32.IsIconic.restype = wintypes.BOOL
-    u32.IsZoomed.argtypes = [wintypes.HWND]
-    u32.IsZoomed.restype = wintypes.BOOL
-    u32.GetForegroundWindow.argtypes = []
-    u32.GetForegroundWindow.restype = wintypes.HWND
-    u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-    u32.ShowWindow.restype = wintypes.BOOL
-    u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-    u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-    u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-    u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-    u32.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
-    u32.GetWindowPlacement.restype = wintypes.BOOL
-    u32.SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
-    u32.SetWindowPlacement.restype = wintypes.BOOL
-    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-    u32.GetWindowRect.restype = wintypes.BOOL
-    u32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-    u32.GetClientRect.restype = wintypes.BOOL
-    u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(POINT)]
-    u32.ClientToScreen.restype = wintypes.BOOL
-    u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
-    u32.MonitorFromWindow.restype = wintypes.HMONITOR
-    u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
-    u32.GetMonitorInfoW.restype = wintypes.BOOL
-    u32.SetWindowPos.argtypes = [
-        wintypes.HWND, wintypes.HWND,
-        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-        wintypes.UINT,
-    ]
-    u32.SetWindowPos.restype = wintypes.BOOL
-    try:
-        u32.SetThreadDpiAwarenessContext.argtypes = [wintypes.HANDLE]
-        u32.SetThreadDpiAwarenessContext.restype = wintypes.HANDLE
-    except Exception:
-        pass
-    try:
-        u32.GetDpiForWindow.argtypes = [wintypes.HWND]
-        u32.GetDpiForWindow.restype = wintypes.UINT
-    except Exception:
-        pass
-    return u32
-
-
-@contextmanager
-def _per_monitor_dpi(u32):
-    """Run Win32 window geometry queries and updates in physical monitor pixels."""
-    prev = None
-    try:
-        prev = u32.SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-    except Exception:
-        prev = None
-    try:
-        yield
-    finally:
-        if prev:
-            try:
-                u32.SetThreadDpiAwarenessContext(prev)
-            except Exception:
-                pass
 
 
 def _read_runtime_switch(
@@ -254,36 +165,6 @@ def _resolve_hwnd(rt=None, controller=None) -> int | None:
 def window_hwnd(rt=None, controller=None) -> int | None:
     """Return the active game window handle associated with rt/controller if available."""
     return _resolve_hwnd(rt=rt, controller=controller)
-
-
-def _client_size(u32, hwnd: int) -> tuple[int, int] | None:
-    rc = RECT()
-    if not u32.GetClientRect(hwnd, ctypes.byref(rc)):
-        return None
-    return int(rc.right - rc.left), int(rc.bottom - rc.top)
-
-
-def _client_screen_rect(u32, hwnd: int) -> tuple[int, int, int, int] | None:
-    """Return rendered client bounds in physical screen pixels (excluding DWM shadow)."""
-    csize = _client_size(u32, hwnd)
-    if csize is None or csize[0] <= 0 or csize[1] <= 0:
-        return None
-    pt = POINT(0, 0)
-    if not u32.ClientToScreen(hwnd, ctypes.byref(pt)):
-        return None
-    left, top = int(pt.x), int(pt.y)
-    return left, top, left + csize[0], top + csize[1]
-
-
-def _monitor_info(u32, hwnd: int) -> MONITORINFO | None:
-    hmon = u32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
-    if not hmon:
-        return None
-    mi = MONITORINFO()
-    mi.cbSize = ctypes.sizeof(MONITORINFO)
-    if not u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
-        return None
-    return mi
 
 
 def _safe_screen_bounds(

@@ -4,12 +4,17 @@ import math
 import re
 from task_control import task_time as time
 import cv2
+from core.regions import (
+    PROVINCE_FIRST_REGION,
+    detect_map_mismatch,
+    is_known_non_home_region,
+)
 from game_view import require_game_frame
 from .models import NavigationError, NavigationLockedError, NavigationMapMismatchError
 from .vision import Locator
 from .matching import luma, match_map
 
-POINT_DETAIL_DELAY = .5
+POINT_DETAIL_DELAY = .12
 LOCKED_SPIRE_LABEL = "未解锁的流转之柱"
 
 
@@ -161,7 +166,7 @@ class Teleporter:
             result = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": list_roi, "expected": ".+"})
             entries = {normalized(getattr(item, "text", "")) for item in
                        (getattr(result, "filtered_results", None) or [])}
-            first = {"心愿原野": "纪念山地", "伊赞之土": "巨木之森", "西西亚": "西西亚城"}.get(province)
+            first = PROVINCE_FIRST_REGION.get(province)
             expanded = province in entries and (not first or first in entries)
             if not expanded:
                 if not self.rt.ui.find(roi=list_roi, text=province, exact=True,
@@ -363,13 +368,7 @@ class Teleporter:
             return False
         name = self._read_home_row_name(box, list_roi)
         if not name:
-            known_non_home = {
-                "星海", "万相境", "丹青屿", "无忧岛", "花焰群岛",
-                "纪念山地", "花愿镇", "微风绿野", "小石树田村", "石树田无人区",
-                "祈愿树林", "巨木之森", "蜗牛城", "心愿原野", "伊赞之土",
-                "西西亚", "西西亚城", "茜尔梅斯", "浊息之沼",
-            }
-            if current in known_non_home:
+            if is_known_non_home_region(current):
                 self.event({"type": "map_player_home", "actual": current, "entry": "",
                             "in_home": False, "fallback": "known_non_home"})
                 if not self.close_region_menu():
@@ -405,7 +404,13 @@ class Teleporter:
                 return
             if not self.rt.click_template("MaaNikki_Navigation_MapZoom", attempts=1):
                 break
-            self.rt.pause(.5)
+            zoom_end = time.monotonic() + .5
+            while time.monotonic() < zoom_end:
+                if not self.rt.pause(.1):
+                    break
+                if self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
+                    self.exit_layer_view()
+                    return
         if not self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
             raise NavigationError("未能放大地图，请确认没有点位详情遮挡缩放按钮。")
         self.exit_layer_view()
@@ -571,7 +576,7 @@ class Teleporter:
                     previous = pose
                 else:
                     previous = None
-                if not self.rt.pause(.25):
+                if not self.rt.pause(.12):
                     break
             self._check_map_mismatch()
             raise NavigationError("大地图角色位置未能稳定匹配，未继续移动。")
@@ -593,31 +598,7 @@ class Teleporter:
             return
         spec_id = self.locator.spec.id
         spec_title = self.locator.spec.title
-        fixed_headers = {
-            "星海": "starsea",
-            "万相境": "wanxiang",
-            "丹青屿": "danqing",
-            "无忧岛": "serenity",
-            "花焰群岛": "firework",
-        }
-        miraland_headers = (
-            "纪念山地", "花愿镇", "微风绿野", "小石树田村", "石树田无人区",
-            "祈愿树林", "巨木之森", "蜗牛城", "埋骨地", "磐城",
-            "心愿原野", "伊赞之土",
-            "西西亚", "西西亚城", "茜尔梅斯", "浊息之沼",
-        )
-        mismatch = False
-        if header in fixed_headers and fixed_headers[header] != spec_id:
-            mismatch = True
-        elif "家园" in header and spec_id != "home":
-            mismatch = True
-        elif spec_id in fixed_headers.values() and len(header) >= 2 and spec_title not in header:
-            mismatch = True
-        elif spec_id != "miraland" and any(name in header for name in miraland_headers):
-            mismatch = True
-        elif spec_id == "home" and any(name in header for name in (*fixed_headers, *miraland_headers)):
-            mismatch = True
-        if mismatch:
+        if detect_map_mismatch(header, spec_id, spec_title):
             self.event({"type": "map_mismatch", "actual_header": header,
                         "expected_map": spec_id, "expected_title": spec_title})
             self.rt.evidence.observe("map_mismatch", actual_header=header,
@@ -661,7 +642,7 @@ class Teleporter:
         self.transport(checkpoint)
 
     def settle_pan(self):
-        if not self.rt.pause(.15):
+        if not self.rt.pause(.08):
             raise NavigationError("地图传送已停止。")
         # Animated HUD decorations should not delay every terrain drag.
         self.rt.ui.stable(threshold=.995, seconds=1.5, roi=[300, 120, 650, 480])
@@ -818,8 +799,8 @@ class Teleporter:
         region_key = (self.locator.spec.id, str(checkpoint.get("region") or ""))
         if region_key[1] and region_key not in self.confirmed_regions:
             self.confirmed_regions.append(region_key)
-        if not map_reused:
-            self.rt.pause(.5)
+        if not map_reused and not self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
+            self.rt.pause(.15)
         self.zoom()
         if on_map_ready is not None:
             if on_map_ready() is False:
@@ -849,7 +830,8 @@ class Teleporter:
             if not self.rt.main() or not self.rt.ui.open_map(self.event):
                 return False
             self.region(checkpoint)
-            self.rt.pause(.5)
+            if not self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
+                self.rt.pause(.15)
             self.zoom()
             return True
         def select_checkpoint():
@@ -957,7 +939,7 @@ class Teleporter:
                 self.locator.reset()
                 return False
             previous = pose
-            if not self.rt.pause(.2):
+            if not self.rt.pause(.10):
                 raise NavigationError("地图传送已停止。")
         self.event({"type": "teleport_skipped_nearby", "checkpoint": checkpoint, **pose.dict()})
         return True

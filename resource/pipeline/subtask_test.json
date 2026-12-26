@@ -8,7 +8,8 @@
       "task": "jihua"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_zhaoxi_bless": {
     "recognition": "DirectHit",
@@ -19,7 +20,8 @@
       "task": "bless"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_zhaoxi_monster": {
     "recognition": "DirectHit",
@@ -30,7 +32,8 @@
       "task": "monster"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_zhaoxi_plant": {
     "recognition": "DirectHit",
@@ -41,7 +44,8 @@
       "task": "plant"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_zhaoxi_insect": {
     "recognition": "DirectHit",
@@ -52,7 +56,8 @@
       "task": "insect"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_zhaoxi_fight": {
     "recognition": "DirectHit",
@@ -63,7 +68,8 @@
       "task": "fight"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_zhaoxi_photo": {
     "recognition": "DirectHit",
@@ -74,7 +80,8 @@
       "task": "photo"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_photo": {
     "recognition": "DirectHit",
@@ -85,7 +92,8 @@
       "task": "photo"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_place": {
     "recognition": "DirectHit",
@@ -96,7 +104,8 @@
       "task": "place"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_music": {
     "recognition": "DirectHit",
@@ -107,7 +116,8 @@
       "task": "music"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_chat": {
     "recognition": "DirectHit",
@@ -118,7 +128,8 @@
       "task": "chat"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_like": {
     "recognition": "DirectHit",
@@ -129,7 +140,8 @@
       "task": "like"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_bottle": {
     "recognition": "DirectHit",
@@ -140,7 +152,8 @@
       "task": "bottle"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_delivery": {
     "recognition": "DirectHit",
@@ -151,7 +164,8 @@
       "task": "delivery"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_bottle_photo": {
     "recognition": "DirectHit",
@@ -162,7 +176,8 @@
       "task": "bottle_photo"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_crystal": {
     "recognition": "DirectHit",
@@ -173,7 +188,8 @@
       "task": "crystal"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_meteor": {
     "recognition": "DirectHit",
@@ -184,7 +200,8 @@
       "task": "meteor"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_bell": {
     "recognition": "DirectHit",
@@ -195,7 +212,8 @@
       "task": "bell"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_wing_photo": {
     "recognition": "DirectHit",
@@ -206,7 +224,8 @@
       "task": "wing_photo"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_bubble": {
     "recognition": "DirectHit",
@@ -217,7 +236,8 @@
       "task": "bubble"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_animal_three": {
     "recognition": "DirectHit",
@@ -228,7 +248,8 @@
       "task": "animal_three"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_SubtaskTest_xinghai_animal_one": {
     "recognition": "DirectHit",
@@ -239,6 +260,7 @@
       "task": "animal_one"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   }
 }

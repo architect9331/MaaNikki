@@ -2,20 +2,150 @@
   "task": [
     {
       "name": "jusen_dock_farm",
-      "label": "巨森码头刷怪（神女）",
+      "label": "巨森码头刷怪（神女／龙骨／影套）",
       "entry": "MaaNikki_JusenDockFarm",
-      "group": ["daily", "periodic"],
+      "group": [
+        "daily",
+        "periodic"
+      ],
       "default_check": false,
-      "description": "依赖神女套装「生于无瑕」（星天洄游·弓箭）。传送至伊赞之土・巨木之森「巨森码头」前往崖顶营地，循环进出素材激化幻境刷新魔气怪并自动清怪，刷取每日噗灵与纯真丝线（需前台运行）。",
-      "option": ["JusenDockTarget", "JusenDockStopMode", "JusenDockStartMode"]
+      "description": "需前台运行，支持自动跑图。神女和龙骨需提前配置对应套装。影套需已拥有法杖，会自动修改并保存所选方案的攻击方式。",
+      "option": [
+        "JusenDockPlan",
+        "JusenDockSuit",
+        "JusenDockStartMode",
+        "JusenDockTarget",
+        "JusenDockStopMode"
+      ]
     }
   ],
   "option": {
+    "JusenDockPlan": {
+      "type": "select",
+      "label": "能力轮盘方案",
+      "default_case": "Current",
+      "description": "指定方案时会切换并保存该方案（普通 4 页，开通半载心约后 5 页），影套会将攻击方式保存为法杖。任务结束后保留所选方案。",
+      "cases": [
+        {
+          "name": "Current",
+          "label": "沿用当前方案",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "ability_plan": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan1",
+          "label": "方案一",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "ability_plan": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan2",
+          "label": "方案二",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "ability_plan": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan3",
+          "label": "方案三",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "ability_plan": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan4",
+          "label": "方案四",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "ability_plan": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "Plan5",
+          "label": "方案五（半载心约）",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "ability_plan": 5
+              }
+            }
+          }
+        }
+      ]
+    },
+    "JusenDockSuit": {
+      "type": "select",
+      "label": "刷怪套装",
+      "default_case": "Goddess",
+      "description": "龙骨需已解锁 3.0 奇迹之冠争锋赛（单人挑战可直接刷新大招，默认可能漏 1 只怪），默认使用录制点位；进出争锋赛后按 Ctrl 释放大招并按收尾键（默认跟随全局键位 R），确认右上角出现「心向万灵」后继续。",
+      "cases": [
+        {
+          "name": "Goddess",
+          "label": "神女「生于无瑕」· 素材激化幻境",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "suit": "goddess"
+              }
+            }
+          }
+        },
+        {
+          "name": "Dragonbone",
+          "label": "龙骨 · 争锋赛",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "suit": "dragonbone"
+              }
+            }
+          },
+          "option": [
+            "JusenDockDragonSpot"
+          ]
+        },
+        {
+          "name": "Shadow",
+          "label": "影套法杖 · 素材激化幻境",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "suit": "shadow"
+              }
+            }
+          },
+          "option": [
+            "JusenDockShadowCharge"
+          ]
+        }
+      ]
+    },
     "JusenDockTarget": {
       "type": "select",
       "label": "最大刷取轮数",
       "default_case": "Full300",
-      "description": "每轮执行一次「进出素材激化幻境刷新 → E 技能与左键弓箭清怪」，每 10 轮回退营地后点按 Q 并回正站位；检测到上限提示时会自动提前结束。",
+      "description": "神女使用战技与弓箭，影套长按左键一次，两者每 10 轮回退按 Q 并回正。龙骨每轮放一次大招。首次测试建议试跑 1 轮。",
       "cases": [
         {
           "name": "Full300",
@@ -52,11 +182,22 @@
         },
         {
           "name": "Trial3",
-          "label": "试跑 3 轮（验证路线与进出幻境刷怪）",
+          "label": "试跑 3 轮",
           "pipeline_override": {
             "MaaNikki_JusenDockFarm": {
               "custom_action_param": {
                 "rounds": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "Trial1",
+          "label": "试跑 1 轮",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "rounds": 1
               }
             }
           }
@@ -108,7 +249,7 @@
       "type": "select",
       "label": "起点方式",
       "default_case": "AutoNavigate",
-      "description": "默认自动传送至「巨森码头」并跑图前往营地（若已在营地附近则跳过跑图）；如已手动到达营地也可直接开刷。",
+      "description": "默认从巨森码头自动跑到所选套装的刷怪点。手动到点后可跳过传送与跑图。",
       "cases": [
         {
           "name": "AutoNavigate",
@@ -123,7 +264,7 @@
         },
         {
           "name": "DirectCamp",
-          "label": "已在营地，直接开始进出幻境刷怪",
+          "label": "已在刷怪点，直接开始",
           "pipeline_override": {
             "MaaNikki_JusenDockFarm": {
               "custom_action_param": {
@@ -133,6 +274,59 @@
           }
         }
       ]
+    },
+    "JusenDockDragonSpot": {
+      "type": "select",
+      "label": "龙骨刷怪点",
+      "default_case": "Recorded",
+      "description": "神女营地沿用神女的跑图路线和朝向。录制点位使用 10 点路线，记住到点时的朝向。",
+      "cases": [
+        {
+          "name": "Recorded",
+          "label": "录制点位 (3768.12, 9573.38)（默认）",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "dragon_spot": "recorded"
+              }
+            }
+          }
+        },
+        {
+          "name": "Camp",
+          "label": "神女营地",
+          "pipeline_override": {
+            "MaaNikki_JusenDockFarm": {
+              "custom_action_param": {
+                "dragon_spot": "camp"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "JusenDockShadowCharge": {
+      "type": "input",
+      "label": "影套蓄力时长（毫秒）",
+      "description": "首次攻击前长按 Q 1 秒，防止蓄力被打断。每轮长按一次左键后松开。默认 2500 毫秒，建议试跑 1 轮后逐步缩短。",
+      "inputs": [
+        {
+          "name": "charge_ms",
+          "label": "毫秒",
+          "default": "2500",
+          "verify": "^(?:[1-9][0-9]{2}|[1-7][0-9]{3}|8000)$",
+          "pattern_msg": "请输入 100 至 8000 之间的整数。",
+          "pipeline_type": "int",
+          "input_type": "text"
+        }
+      ],
+      "pipeline_override": {
+        "MaaNikki_JusenDockFarm": {
+          "custom_action_param": {
+            "charge_ms": "{charge_ms}"
+          }
+        }
+      }
     }
   }
 }

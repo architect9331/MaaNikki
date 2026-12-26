@@ -855,9 +855,9 @@ export function ConnectionPanel() {
 
       // 注册 res_id 与资源名的映射，用于日志显示
       const resourceDisplayName = resolveI18nText(resource.label, translations) || resource.name;
-      registerResBatch(resIds);
+      registerResBatch(resIds, instanceId);
       resIds.forEach((resId) => {
-        registerResIdName(resId, resourceDisplayName);
+        registerResIdName(resId, resourceDisplayName, instanceId);
       });
 
       // 如果没有有效的 resIds，直接标记为加载失败

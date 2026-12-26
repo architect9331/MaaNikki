@@ -77,7 +77,10 @@ def start(timeout: float, record: dict, save_record, log=print) -> None:
     _clear_lingering(log)
     record.update(stage="launch")
     save_record(record)
-    result = subprocess.run(["open", "-b", mw.GAME_BUNDLE_ID], capture_output=True, text=True)
+    try:
+        result = subprocess.run(["open", "-b", mw.GAME_BUNDLE_ID], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("启动无限暖暖命令超时，请检查系统状态。") from exc
     if result.returncode != 0:
         raise RuntimeError(f"无法打开无限暖暖：{(result.stderr or result.stdout).strip() or result.returncode}")
     record.update(stage="wait_window")

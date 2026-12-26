@@ -6,9 +6,25 @@ from ctypes import wintypes
 import os
 import re
 import sys
+import threading
 import time as wall_time
-from task_control import task_time as time
+import weakref
+from task_control import active_session, task_time as time
 
+from core.hooks import register_input_adapter_factory
+from core.win32_api import (
+    GAME_WINDOW_CLASS,
+    GAME_WINDOW_TITLE_RE,
+    InputPayload,
+    MONITORINFO as _MONITORINFO,
+    MONITOR_DEFAULTTONEAREST as _MONITOR_DEFAULTTONEAREST,
+    MouseEvent,
+    MouseInput,
+    POINT as _WIN32_POINT,
+    RECT as _WIN32_RECT,
+    get_user32,
+    per_monitor_dpi,
+)
 from .models import GameWindowClosed, NavigationError
 from game_keys import Binding, GameKeys, MACRO_KEYS
 
@@ -35,37 +51,11 @@ _ERROR_TIMEOUT = 1460
 _WINDOW_SEND_TIMEOUT_MS = 2000
 _HUNG_PROBE_TIMEOUT_MS = 1000
 _HUNG_RESPONSIVE_CACHE_SECONDS = 1.0
-_MONITOR_DEFAULTTONEAREST = 2
-
-
-class _MONITORINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", wintypes.RECT),
-        ("rcWork", wintypes.RECT),
-        ("dwFlags", wintypes.DWORD),
-    ]
-
-
-class MouseEvent(ctypes.Structure):
-    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
-
-
-class InputPayload(ctypes.Union):
-    # Windows x64 INPUT's largest member is MOUSEINPUT (32 bytes).
-    _fields_ = [("mouse", MouseEvent), ("alignment", ctypes.c_byte*32)]
-
-
-class MouseInput(ctypes.Structure):
-    _fields_ = [("type", wintypes.DWORD), ("payload", InputPayload)]
 
 
 def send_mouse(user32, flags, *, dx=0, dy=0, data=0):
     event = MouseInput(type=0, payload=InputPayload(mouse=MouseEvent(
         dx=dx, dy=dy, mouseData=data, dwFlags=flags)))
-    user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(MouseInput), ctypes.c_int]
-    user32.SendInput.restype = wintypes.UINT
     return user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) == 1
 
 
@@ -165,6 +155,8 @@ class ForegroundInput:
     capture_requires_foreground = False
     # Set to a MacGameWindow on macOS; a class default keeps partly built inputs on the Windows path.
     mac = None
+    _hung_probe_ok_until = 0.0
+    _last_hung_probe = None
 
     def __init__(self, controller, stopped, ready=lambda: True, bindings=None):
         self.controller = controller
@@ -178,7 +170,6 @@ class ForegroundInput:
             self._bind_macos_window(controller)
         else:
             self._bind_win32_window(controller)
-        from task_control import active_session
         session = active_session()
         if session is not None:
             session.register(self)
@@ -227,49 +218,21 @@ class ForegroundInput:
                              | MaaWin32ScreencapMethodEnum.GDI)
         self.capture_requires_foreground = bool(type(capture_method) is int
                                                 and capture_method & screen_methods)
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.user32.GetForegroundWindow.argtypes = []
-        self.user32.GetForegroundWindow.restype = wintypes.HWND
-        self.user32.IsWindow.argtypes = [wintypes.HWND]
-        self.user32.IsWindow.restype = wintypes.BOOL
-        self.user32.IsIconic.argtypes = [wintypes.HWND]
-        self.user32.IsIconic.restype = wintypes.BOOL
-        self.user32.IsHungAppWindow.argtypes = [wintypes.HWND]
-        self.user32.IsHungAppWindow.restype = wintypes.BOOL
-        self.user32.SendMessageTimeoutW.argtypes = [
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.WPARAM,
-            wintypes.LPARAM,
-            wintypes.UINT,
-            wintypes.UINT,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        self.user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        self.user32 = get_user32(use_last_error=True)
         self._hung_probe_ok_until = 0.0
         self._last_hung_probe = None
-        self.user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
-        self.user32.MapVirtualKeyW.restype = wintypes.UINT
-        self.user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        self.user32.PostMessageW.restype = wintypes.BOOL
-        self.user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-        self.user32.GetWindowTextLengthW.restype = ctypes.c_int
-        self.user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        self.user32.GetWindowTextW.restype = ctypes.c_int
-        self.user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        self.user32.GetClassNameW.restype = ctypes.c_int
         if not self.user32.IsWindow(self.hwnd):
             raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
         class_name = ctypes.create_unicode_buffer(257)
         if (not self.user32.GetClassNameW(self.hwnd, class_name, len(class_name))
-                or class_name.value != "UnrealWindow"):
+                or class_name.value != GAME_WINDOW_CLASS):
             raise NavigationError("当前连接的窗口不是游戏客户端，请重新连接无限暖暖。")
         length = self.user32.GetWindowTextLengthW(self.hwnd)
         if not 0 < length <= 256:
             raise NavigationError("无法确认连接窗口的标题，导航已停止。")
         title = ctypes.create_unicode_buffer(length+1)
         if (not self.user32.GetWindowTextW(self.hwnd, title, len(title))
-                or not re.fullmatch(r"\s*(Infinity\s*Nikki|无限暖暖|無限暖暖)\s*", title.value)):
+                or not GAME_WINDOW_TITLE_RE.fullmatch(title.value)):
             raise NavigationError("当前连接的窗口不是无限暖暖，导航已停止，请检查连接对象。")
 
     def window_alive(self):
@@ -325,7 +288,7 @@ class ForegroundInput:
             self._last_hung_probe = None
             return False
         now = wall_time.monotonic()
-        if now < self._hung_probe_ok_until:
+        if now < getattr(self, "_hung_probe_ok_until", 0.0):
             return False
         probe = probe_window_responsiveness(
             self.user32,
@@ -363,7 +326,6 @@ class ForegroundInput:
     def check(self, *, require_foreground=True):
         if self.stopped():
             raise NavigationError("已停止导航。")
-        from task_control import active_session
         session = active_session()
         if session is not None:
             session.wait(self, require_foreground=require_foreground)
@@ -406,13 +368,11 @@ class ForegroundInput:
 
     @property
     def generation(self):
-        from task_control import active_session
         session = active_session()
         return session.generation if session else 0
 
     @property
     def pause_generation(self):
-        from task_control import active_session
         session = active_session()
         return session.pause_generation if session else 0
 
@@ -617,7 +577,6 @@ class ForegroundInput:
                 generation = self.generation
                 # A bounded macro/ability hold resumes only its remaining
                 # active duration. Navigation movement replans separately.
-                from game_keys import Binding
                 for key in keys:
                     self._down(Binding("key", key))
                 for button in buttons:
@@ -636,54 +595,15 @@ class BackgroundInput(ForegroundInput):
             raise NavigationError("macOS 暂不支持后台模式，请在「切出窗口时」设置中选择暂停。")
         self._restore_keys = set()
         self._synced_generation = self.generation
-        self.user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        self.user32.GetClientRect.restype = wintypes.BOOL
-        self.user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
-        self.user32.ClientToScreen.restype = wintypes.BOOL
-        self.user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
-        self.user32.ScreenToClient.restype = wintypes.BOOL
-        self.user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-        self.user32.GetCursorPos.restype = wintypes.BOOL
-        self.user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-        self.user32.SetCursorPos.restype = wintypes.BOOL
-        self.user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-        self.user32.GetAncestor.restype = wintypes.HWND
-        self.user32.GetLastActivePopup.argtypes = [wintypes.HWND]
-        self.user32.GetLastActivePopup.restype = wintypes.HWND
-        self.user32.IsWindowVisible.argtypes = [wintypes.HWND]
-        self.user32.IsWindowVisible.restype = wintypes.BOOL
-        self.user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        self.user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        self.user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
-        self.user32.MonitorFromWindow.restype = wintypes.HMONITOR
-        self.user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
-        self.user32.GetMonitorInfoW.restype = wintypes.BOOL
-        try:
-            self.user32.SetThreadDpiAwarenessContext.argtypes = [wintypes.HANDLE]
-            self.user32.SetThreadDpiAwarenessContext.restype = wintypes.HANDLE
-        except Exception:
-            pass
 
     @contextmanager
     def _per_monitor_dpi(self):
-        prev = None
-        try:
-            prev = self.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
-        except Exception:
-            prev = None
-        try:
+        with per_monitor_dpi(self.user32):
             yield
-        finally:
-            if prev:
-                try:
-                    self.user32.SetThreadDpiAwarenessContext(prev)
-                except Exception:
-                    pass
 
     def check(self, *, require_foreground=False):
         if self.stopped():
             raise NavigationError("已停止导航。")
-        from task_control import active_session
         session = active_session()
         if session is not None:
             session.wait(self, require_foreground=require_foreground, require_capturable=True)
@@ -749,14 +669,12 @@ class BackgroundInput(ForegroundInput):
         self.release_key(binding.code)
 
     def click_mouse(self, button, seconds=.05):
-        from task_control import active_session
         session = active_session()
         with (session.foreground_required(message="需要通过物理鼠标点击完成交互") if session is not None else nullcontext()):
             self.check(require_foreground=True)
             return super().click_mouse(button, seconds)
 
     def hold(self, key, seconds, *, restore=True):
-        from task_control import active_session
         binding = self.bindings.get(key)
         session = active_session()
         need_fg = session is not None and binding.kind == "mouse"
@@ -801,13 +719,13 @@ class BackgroundInput(ForegroundInput):
         with self._per_monitor_dpi():
             if not self.user32.IsWindow(self.hwnd):
                 return None
-            rc = wintypes.RECT()
+            rc = _WIN32_RECT()
             if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rc)):
                 return None
             cw, ch = int(rc.right - rc.left), int(rc.bottom - rc.top)
             if cw <= 0 or ch <= 0:
                 return None
-            origin = wintypes.POINT(0, 0)
+            origin = _WIN32_POINT(0, 0)
             if not self.user32.ClientToScreen(self.hwnd, ctypes.byref(origin)):
                 return None
             c_left, c_top = int(origin.x), int(origin.y)
@@ -988,7 +906,7 @@ class BackgroundInput(ForegroundInput):
                 or not (x == x and y == y) or not self.user32.IsWindow(self.hwnd)):
             return None
         with self._per_monitor_dpi():
-            rc = wintypes.RECT()
+            rc = _WIN32_RECT()
             if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rc)):
                 return None
             width, height = rc.right - rc.left, rc.bottom - rc.top
@@ -997,7 +915,7 @@ class BackgroundInput(ForegroundInput):
             cap_w, cap_h = self._effective_capture_size(width, height, capture_size)
             cx = max(0, min(width - 1, round(x * width / cap_w)))
             cy = max(0, min(height - 1, round(y * height / cap_h)))
-            pt = wintypes.POINT(cx, cy)
+            pt = _WIN32_POINT(cx, cy)
             if not self.user32.ClientToScreen(self.hwnd, ctypes.byref(pt)):
                 return None
             sx, sy = int(pt.x), int(pt.y)
@@ -1005,7 +923,7 @@ class BackgroundInput(ForegroundInput):
                 return None
             tx, ty = cx, cy
             if target and target != self.hwnd:
-                target_pt = wintypes.POINT(sx, sy)
+                target_pt = _WIN32_POINT(sx, sy)
                 if self.user32.ScreenToClient(target, ctypes.byref(target_pt)):
                     tx, ty = int(target_pt.x), int(target_pt.y)
             lparam = ((ty & 0xFFFF) << 16) | (tx & 0xFFFF)
@@ -1203,7 +1121,7 @@ class BackgroundInput(ForegroundInput):
             finally:
                 self.release_mouse(2)
         with self._per_monitor_dpi():
-            rc = wintypes.RECT()
+            rc = _WIN32_RECT()
             if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rc)):
                 return False
             width, height = int(rc.right - rc.left), int(rc.bottom - rc.top)
@@ -1329,6 +1247,39 @@ class BackgroundInput(ForegroundInput):
         return True
 
 
+_RELATIVE_CAMERA_LOCK = threading.Lock()
+_RELATIVE_CAMERA_CACHE: dict[int, tuple[object, object, object]] = {}
+_RELATIVE_CAMERA_CACHE_MAX = 16
+
+
+def _get_relative_camera_adapter(controller):
+    """Cache ForegroundInput per controller so relative_camera avoids repeated IPC/WinDLL init."""
+    cls = ForegroundInput
+    key = id(controller)
+    with _RELATIVE_CAMERA_LOCK:
+        entry = _RELATIVE_CAMERA_CACHE.get(key)
+        if entry is not None:
+            ref, cached_cls, adapter = entry
+            alive_ctrl = ref() if isinstance(ref, weakref.ref) else ref
+            if alive_ctrl is controller and cached_cls is cls:
+                try:
+                    if adapter.window_alive():
+                        return adapter
+                except Exception:
+                    pass
+            _RELATIVE_CAMERA_CACHE.pop(key, None)
+    adapter = cls(controller, lambda: False)
+    try:
+        ctrl_ref = weakref.ref(controller)
+    except TypeError:
+        ctrl_ref = controller
+    with _RELATIVE_CAMERA_LOCK:
+        if len(_RELATIVE_CAMERA_CACHE) >= _RELATIVE_CAMERA_CACHE_MAX:
+            _RELATIVE_CAMERA_CACHE.clear()
+        _RELATIVE_CAMERA_CACHE[key] = (ctrl_ref, cls, adapter)
+    return adapter
+
+
 def relative_camera(controller, dx: int, dy: int) -> bool:
     """Prefer native Maa relative motion; bounded fallback for older Seize builds.
 
@@ -1338,8 +1289,7 @@ def relative_camera(controller, dx: int, dy: int) -> bool:
     if (type(dx) is not int or type(dy) is not int
             or abs(dx) > MAX_CAMERA_PIXELS or abs(dy) > 300):
         return False
-    adapter = ForegroundInput(controller, lambda: False)
-    from task_control import active_session
+    adapter = _get_relative_camera_adapter(controller)
     if active_session() is not None:
         adapter.check()
     if not adapter.foreground():
@@ -1353,4 +1303,8 @@ def relative_camera(controller, dx: int, dy: int) -> bool:
     if not adapter.foreground():
         return False
     return send_mouse(adapter.user32, 0x0001, dx=dx, dy=dy)
+
+
+register_input_adapter_factory("foreground", ForegroundInput)
+register_input_adapter_factory("background", BackgroundInput)
 

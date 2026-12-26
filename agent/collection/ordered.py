@@ -16,6 +16,7 @@ from .quantity import read_count
 from .scanner import LEVEL, FocusRetryBudget, IncompleteObservation, RescanSlot, clean_text
 from .recovery import RecheckSlot
 from tall_window import is_capture_point_safe, window_hwnd
+from ui_grid.band_ocr import banded_ocr
 
 
 def resumable_observation(method):
@@ -101,6 +102,7 @@ class OrderedView:
         self._page_cells = []
         self._slot_header = None
         self._recovering_focus = False
+        self._last_quantities = True
 
     def remember_view(self, frame, boxes):
         self._focus_checkpoint = {"frame": frame, "boxes": list(boxes),
@@ -268,8 +270,10 @@ class OrderedView:
         raise IncompleteLookup("定位滚动达到上限，保留进度")
 
     @resumable_observation
-    def cells(self, *, at_bottom=False, seen=None):
+    def cells(self, *, at_bottom=False, seen=None, quantities=None):
         started = time.monotonic()
+        need_quantities = self._last_quantities if quantities is None else bool(quantities)
+        self._last_quantities = need_quantities
         frame = self.o.clear_hover(self.generation)
         header_roi = [930, 15, 330, 52]
         cached = self._slot_header
@@ -286,20 +290,37 @@ class OrderedView:
         roi = list(self.o.grid)
         if not at_bottom:
             roi[3] -= self.o.layout.get("bottom_fade_margin", 32)
-        prev_win = self.o.report.get("reading_window", {})
-        if (at_bottom and getattr(self.o, "_tall_mode", False)
-                and prev_win.get("slot") == self.slot
-                and prev_win.get("position") == self.position
-                and prev_win.get("deferred_cards") == 0
-                and getattr(self, "labels", None) is not None):
-            pass
+        ocr_fn = getattr(self.o, "ocr", None)
+
+        def _run_ocr():
+            return ocr_fn(roi, frame) if ocr_fn is not None else banded_ocr(self.o.rt, roi, frame, threshold=0.65)
+
+        if not need_quantities:
+            # Skip full-grid (8-9 band on 5120p) OCR when quantities are not read;
+            # contour discovery + row-packing geometry handles all visible cards,
+            # falling back to OCR only if contours find zero cells.
+            self.labels = []
+            boxes = self.o.cards(frame, [])
+            if not boxes:
+                self.labels = _run_ocr()
+                levels = [item for item in self.labels
+                          if re.fullmatch(LEVEL, clean_text(item.text), re.IGNORECASE)]
+                boxes = self.o.cards(frame, levels)
         else:
-            self.labels = self.o.ocr(roi, frame)
-        # Stack counts share the page OCR, but are not level baselines and
-        # must never create extra card rows or shift their coordinates.
-        levels = [item for item in self.labels
-                  if re.fullmatch(LEVEL, clean_text(item.text), re.IGNORECASE)]
-        boxes = self.o.cards(frame, levels)
+            prev_win = self.o.report.get("reading_window", {})
+            if (at_bottom and getattr(self.o, "_tall_mode", False)
+                    and prev_win.get("slot") == self.slot
+                    and prev_win.get("position") == self.position
+                    and prev_win.get("deferred_cards") == 0
+                    and getattr(self, "labels", None) is not None):
+                pass
+            else:
+                self.labels = _run_ocr()
+            # Stack counts share the page OCR, but are not level baselines and
+            # must never create extra card rows or shift their coordinates.
+            levels = [item for item in self.labels
+                      if re.fullmatch(LEVEL, clean_text(item.text), re.IGNORECASE)]
+            boxes = self.o.cards(frame, levels)
         if not boxes and not self.o.rt.text(self.o.grid, "暂无|没有|未获得|空空如也", image=frame):
             raise RuntimeError("获得时间列表格子无法读取")
         # Contours can still discover cards in the faded strip. Defer the
@@ -352,15 +373,15 @@ class OrderedView:
         self.remember_view(frame, boxes)
         return frame, self._page_cells
 
-    def pages(self, limit, *, seen=None):
+    def pages(self, limit, *, seen=None, quantities=True):
         """Read clear cards first, then include the tail only at a proven end."""
         for _ in range(limit):
-            frame, cells = self.cells(seen=seen)
+            frame, cells = self.cells(seen=seen, quantities=quantities)
             yield frame, cells, False
             if self.step(1) == 0 and self.step(1) == 0:
                 # The bottom fade disappears at the physical list end. Read
                 # this viewport again before coverage or absence is decided.
-                frame, cells = self.cells(at_bottom=True, seen=seen)
+                frame, cells = self.cells(at_bottom=True, seen=seen, quantities=quantities)
                 self.o.image(f"bottom_{self.slot}_{self.o.counter:05d}.jpg", frame)
                 yield frame, cells, True
                 return
@@ -426,6 +447,13 @@ class OrderedView:
                 * self.o.layout["columns"]
                 + round((box[0] - self.o.layout["first_x"]) / self.o.layout["column_pitch"]))
 
+    def _save_scan_progress(self):
+        save_progress = getattr(self.o, "save_progress", None)
+        if save_progress is not None:
+            save_progress()
+        else:
+            self.o.save()
+
     def scan(self, slot, *, old=None, quantities=False):
         """One full organization audit, or only the newly acquired prefix."""
         self.slot = None
@@ -436,6 +464,7 @@ class OrderedView:
         expected = list(old_anchors)[:3]
         matched = []
         rows, seen = [], []
+        last_saved_rows = 0
         # Full audits must still reach the end after reducing the wheel step.
         # Prefix lookups retain their separate, small bound.
         copies = self.o.snapshot["scan"].get("reported_capacity") or len(old or [])
@@ -443,7 +472,7 @@ class OrderedView:
         if old is not None and not expected:
             self.o.rt.log(f"{slot}尚无唯一满级锁定参照，本轮仅在开始时完整读取该部位一次。",
                           ui_text=f"正在读取{slot}完整列表，建立定位参照。")
-        for frame, cells, at_bottom in self.pages(limit, seen=seen):
+        for frame, cells, at_bottom in self.pages(limit, seen=seen, quantities=quantities):
             for cell in cells:
                 box = cell[0]
                 point = (box[0], box[1] + self.position)
@@ -452,9 +481,10 @@ class OrderedView:
                 seen.append(point)
                 row, _, _ = self.observe(frame, cell, quantities=quantities)
                 rows.append(row)
-                if len(rows) % 6 == 0:
+                if len(rows) % 30 == 0:
                     self.o.report["traversal"] = {"slot": slot, "visited_cells": len(rows)}
-                    self.o.save()
+                    self._save_scan_progress()
+                    last_saved_rows = len(rows)
                     self.o.rt.log(f"祝福闪光{slot}：已核对 {len(rows)} 格。", detail=True)
                 key = anchor(row)
                 if old is not None and key in old_anchors:
@@ -463,7 +493,13 @@ class OrderedView:
                     matched.append(key)
                     if matched == expected:
                         self.o.check_coverage(seen)
+                        self.o.report["traversal"] = {"slot": slot, "visited_cells": len(rows)}
+                        self.o.save()
                         return rows, old_anchors[key] + 1
+            if len(rows) > last_saved_rows:
+                self.o.report["traversal"] = {"slot": slot, "visited_cells": len(rows)}
+                self._save_scan_progress()
+                last_saved_rows = len(rows)
             self.o.rt.log(f"祝福闪光{slot}：{'读取新增前缀' if old is not None else '记录获得顺序'}，已读取 {len(rows)} 格。", detail=True)
             if time.monotonic() - last_notice >= 30:
                 self.o.rt.log(f"正在处理{slot}，已查看 {len(rows)} 格。")
@@ -473,6 +509,9 @@ class OrderedView:
                     raise RecheckSlot(slot, "未找到完整的旧锁定参照，核对该部位")
                 if seen:
                     self.o.check_coverage(seen)
+                if rows:
+                    self.o.report["traversal"] = {"slot": slot, "visited_cells": len(rows)}
+                    self.o.save()
                 return rows, len(old or [])
         raise RecheckSlot(slot, "新增区域超出原有参照范围，核对该部位")
 
@@ -489,7 +528,7 @@ class OrderedView:
                          for row in rows) > 1
         # Esc retains this viewport. Most consecutive embryos are found here;
         # do not scroll back to an interval boundary after every upgrade.
-        frame, cells = self.cells()
+        frame, cells = self.cells(quantities=False)
         for cell in ([] if duplicates and exact_lock is None else cells):
             _, level, match = cell
             candidate = match.get("candidate") or {}
@@ -531,7 +570,7 @@ class OrderedView:
             return (left_ordinal is not None and end > left_ordinal
                     and all(value in observed_ordinals for value in range(left_ordinal + 1, end)))
 
-        for frame, cells, at_bottom in self.pages(self.LOCAL_PAGES):
+        for frame, cells, at_bottom in self.pages(self.LOCAL_PAGES, quantities=False):
             stats["local_pages"] += 1
             for cell in cells:
                 box, level, match = cell

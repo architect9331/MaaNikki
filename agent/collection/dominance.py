@@ -50,8 +50,8 @@ def _build_index(scoring: dict) -> dict:
         "suit_ids": suit_ids,
         "conflicts": conflicts,
     }
-    if len(_CACHE) > 8:
-        _CACHE.clear()
+    # Keep only the latest active scoring catalog index to avoid pinning multiple 14 MB dicts.
+    _CACHE.clear()
     _CACHE[key] = index
     return index
 

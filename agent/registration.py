@@ -59,10 +59,11 @@ def agent_action(name, *, stop_on_failure=False):
         @wraps(run)
         def guarded(self, context, argv):
             task_id = getattr(getattr(argv, "task_detail", None), "task_id", 0)
+            node_name = getattr(argv, "node_name", "")
             succeeded = False
-            with action_profile(argv.node_name) as profile, message_scope(argv.node_name):
+            with action_profile(node_name) as profile, message_scope(node_name):
                 try:
-                    with task_session(context, task_id, node_name=argv.node_name) as session:
+                    with task_session(context, task_id, node_name=node_name) as session:
                         saved = session.evidence.saved if session else 0
                         try:
                             result = run(self, context, argv)
@@ -71,7 +72,7 @@ def agent_action(name, *, stop_on_failure=False):
                         except Exception as error:
                             if session:
                                 session.evidence.save("action_exception", str(error), details={
-                                    "node": argv.node_name, "action": name,
+                                    "node": node_name, "action": name,
                                     "traceback": traceback.format_exc()[-3000:]},
                                     generation=session.generation)
                             raise
@@ -79,7 +80,7 @@ def agent_action(name, *, stop_on_failure=False):
                                 and session.evidence.saved == saved
                                 and name not in {"nikki.daily_config", "nikki.feature_settings"}):
                             session.evidence.save("action_failed", "动作返回失败", details={
-                                "node": argv.node_name, "action": name,
+                                "node": node_name, "action": name,
                                 "phase": "after_action_return"}, generation=session.generation)
                     succeeded = bool(result)
                     if profile is not None:
@@ -124,8 +125,9 @@ def agent_recognition(name):
         @wraps(analyze)
         def guarded(self, context, argv):
             task_id = getattr(getattr(argv, "task_detail", None), "task_id", 0)
+            node_name = getattr(argv, "node_name", "")
             try:
-                with task_session(context, task_id, node_name=argv.node_name) as session:
+                with task_session(context, task_id, node_name=node_name) as session:
                     while True:
                         pause_generation = session.pause_generation if session else 0
                         if session:

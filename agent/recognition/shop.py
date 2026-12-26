@@ -9,10 +9,41 @@ anchored to live OCR boxes rather than fixed theme-sensitive templates.
 from __future__ import annotations
 
 import json
+import re
 import numpy as np
 
 from maa.custom_recognition import CustomRecognition
 from registration import agent_recognition
+
+
+_RE_SURGE_TAB = re.compile(r"^澎湃浪花兑换$")
+_RE_QUIET_TAB = re.compile(r"^静谧水滴兑换$")
+_RE_SURGE_ONLY = re.compile(r"慢慢恢复花露|缓速花露|眩晕花露")
+_RE_QUIET_ANCHOR = re.compile(
+    r"噗灵|纯真丝线|闪亮泡泡|万象星实|璨光棱镜|流辉棱镜|虹彩棱镜|碎星闪粉|"
+    r"生息花露|精萃疗愈花露|猛鲨布|缠绕丝带|振翅布块|本月限购\s*[0-5]\s*[/／]\s*5|已售罄"
+)
+
+
+def _parse_param(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        return json.loads(raw)
+    return {}
+
+
+def _ocr_items(result) -> list:
+    if not result or not result.hit:
+        return []
+    items = list(getattr(result, "filtered_results", None) or [])
+    if not items:
+        best = getattr(result, "best_result", None)
+        if best is not None:
+            items = [best]
+        elif getattr(result, "text", None) is not None:
+            items = [result]
+    return [item for item in items if item is not None]
 
 
 def _mean_luma_bgr(patch: np.ndarray) -> tuple[float, float, float, float]:
@@ -32,7 +63,7 @@ class ShopTabSelectedRecognition(CustomRecognition):
         image = argv.image
         if image is None or image.size == 0:
             return None
-        param = json.loads(argv.custom_recognition_param or "{}")
+        param = _parse_param(getattr(argv, "custom_recognition_param", None))
         tab_node = param.get("tab_node")
         if not tab_node:
             return None
@@ -78,12 +109,25 @@ class ShopQuietReadyRecognition(CustomRecognition):
         page = context.run_recognition("MaaNikki_Shop_PageReady", image)
         if not page or not page.hit:
             return None
-        surge = context.run_recognition("MaaNikki_Shop_SurgeTab", image)
-        quiet = context.run_recognition("MaaNikki_Shop_QuietTab", image)
-        if not (surge and surge.hit and surge.box and quiet and quiet.hit and quiet.box):
+
+        # Single OCR over [135, 85, 145, 195] locates both SurgeTab and QuietTab
+        # instead of scanning the same sub-tab rail twice.
+        subtabs = context.run_recognition("MaaNikki_Shop_ResonanceSubTabs", image)
+        surge_box = None
+        quiet_box = None
+        for item in _ocr_items(subtabs):
+            text = str(getattr(item, "text", "") or "")
+            box = getattr(item, "box", None)
+            if not box or len(box) < 4:
+                continue
+            if surge_box is None and _RE_SURGE_TAB.search(text):
+                surge_box = [int(v) for v in box[:4]]
+            if quiet_box is None and _RE_QUIET_TAB.search(text):
+                quiet_box = [int(v) for v in box[:4]]
+        if surge_box is None or quiet_box is None:
             return None
-        sx, sy, sw, sh = [int(v) for v in surge.box]
-        qx, qy, qw, qh = [int(v) for v in quiet.box]
+        sx, sy, sw, sh = surge_box
+        qx, qy, qw, qh = quiet_box
         if qy <= sy + 25:
             return None
 
@@ -113,18 +157,25 @@ class ShopQuietReadyRecognition(CustomRecognition):
                 },
             )
 
-        # Grid content anti-surge guard: never treat 澎湃浪花兑换 as 静谧水滴兑换.
-        # QuietGridAnchor covers both standard Quiet items and lower-priority
-        # Tranquility-Droplet items / sold-out markers that float to the first
-        # viewport once top monthly items are bought out.
-        surge_only = context.run_recognition("MaaNikki_Shop_SurgeOnlyItems", image)
-        if surge_only and surge_only.hit:
+        # Single merged OCR over [280, 90, 965, 610] (63.9% of frame) replaces two
+        # back-to-back full-grid OCR passes (SurgeOnlyItems + QuietGridAnchor).
+        # Anti-surge guard always takes precedence: never treat 澎湃浪花兑换 as 静谧水滴兑换.
+        grid = context.run_recognition("MaaNikki_Shop_QuietGridScan", image)
+        has_surge_only = False
+        has_quiet_anchor = False
+        for item in _ocr_items(grid):
+            text = str(getattr(item, "text", "") or "")
+            if _RE_SURGE_ONLY.search(text):
+                has_surge_only = True
+                break
+            if not has_quiet_anchor and _RE_QUIET_ANCHOR.search(text):
+                has_quiet_anchor = True
+        if has_surge_only:
             return CustomRecognition.AnalyzeResult(
                 box=None,
                 detail={"selected": False, "blocking": "surge_only_items"},
             )
-        quiet_anchor = context.run_recognition("MaaNikki_Shop_QuietGridAnchor", image)
-        if not (quiet_anchor and quiet_anchor.hit):
+        if not has_quiet_anchor:
             return CustomRecognition.AnalyzeResult(
                 box=None,
                 detail={"selected": False, "missing": "quiet_grid_anchor"},

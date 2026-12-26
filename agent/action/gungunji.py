@@ -6,6 +6,7 @@ from typing import Any
 
 from maa.custom_action import CustomAction
 
+from daily.modal_handlers import REWARD_BLANK_CLICK_TARGET, dismiss_gungunji_reveal_step
 from daily.runtime import Runtime, parameters
 from registration import agent_action
 from task_control import TaskStopped, task_time as time
@@ -26,6 +27,11 @@ CONTINUE_ROI = [1000, 662, 275, 48]
 CONGRATS_ROI = [540, 155, 200, 60]
 MODAL_ROI = [340, 175, 600, 380]
 INTERACT_PROMPT_ROI = [660, 290, 190, 90]
+
+# Merged band ROIs to collapse 6-9 serial per-ROI OCR calls per frame into 1-3 passes.
+TOP_BAND_ROI = [50, 8, 1228, 66]          # HEADER_ROI + BLING_ROI + SKIP_ALL_ROI
+MID_BAND_ROI = [330, 150, 620, 410]       # CONGRATS_ROI + MODAL_ROI + INTERACT_PROMPT_ROI
+BOTTOM_BAND_ROI = [275, 550, 1005, 165]   # SINGLE/TEN_COST + SINGLE/TEN_PULL + DAILY_REMAIN + SKIP + CONTINUE
 
 # Safe blank point away from both 滚动一次 (x=388, y=617) and 滚动十次 (x=880, y=617).
 SAFE_BLANK_CLICK = (640, 120)
@@ -91,6 +97,56 @@ def _find_text_box(rt: Runtime, roi: list[int], pattern: re.Pattern[str], frame=
     return None, ""
 
 
+def _ocr_band_rows(rt: Runtime, roi: list[int], frame=None) -> list[tuple[tuple[int, int, int, int], str]]:
+    """Run one OCR pass over a merged band ROI and return [((x, y, w, h), text), ...]."""
+    res = rt.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": ".+"}, image=frame)
+    if not res or not res.hit:
+        return []
+    raw_rows = (
+        getattr(res, "filtered_results", None)
+        or getattr(res, "all_results", None)
+        or ([res.best_result] if getattr(res, "best_result", None) is not None else [])
+    )
+    out: list[tuple[tuple[int, int, int, int], str]] = []
+    for item in raw_rows:
+        if item is None:
+            continue
+        text = str(getattr(item, "text", "") or "").strip()
+        xywh = _rect_xywh(getattr(item, "box", None))
+        if text and xywh is not None:
+            out.append((xywh, text))
+    return out
+
+
+def _in_roi(xywh: tuple[int, int, int, int], roi: list[int], pad: int = 6) -> bool:
+    cx = xywh[0] + xywh[2] * 0.5
+    cy = xywh[1] + xywh[3] * 0.5
+    rx, ry, rw, rh = roi
+    return (rx - pad) <= cx <= (rx + rw + pad) and (ry - pad) <= cy <= (ry + rh + pad)
+
+
+def _match_in_rows(
+    rows: list[tuple[tuple[int, int, int, int], str]],
+    roi: list[int],
+    pattern: re.Pattern[str],
+    pad: int = 6,
+) -> tuple[tuple[int, int, int, int] | None, str]:
+    for xywh, text in rows:
+        if _in_roi(xywh, roi, pad=pad) and pattern.search(text):
+            return xywh, text
+    return None, ""
+
+
+def _join_in_rows(
+    rows: list[tuple[tuple[int, int, int, int], str]],
+    roi: list[int],
+    pad: int = 6,
+) -> str:
+    hits = [(xywh[0], text) for xywh, text in rows if _in_roi(xywh, roi, pad=pad)]
+    hits.sort(key=lambda item: item[0])
+    return "".join(text for _, text in hits)
+
+
 @agent_action("nikki.gungunji")
 class GungunjiAction(CustomAction):
     """Run guarded repeated pulls on any Surprise-O-Matic (1.0 / 2.0 / 3.0)."""
@@ -143,12 +199,39 @@ class GungunjiAction(CustomAction):
         return _find_text_box(rt, roi, pattern, frame)
 
     def _is_main_screen(self, rt: Runtime, frame=None) -> bool:
-        if _find_text_box(rt, HEADER_ROI, _RE_HEADER, frame)[0]:
-            return bool(
-                self._detect_pull_button(rt, "ten", frame)[0]
-                or self._detect_pull_button(rt, "single", frame)[0]
-            )
-        return False
+        top_rows = _ocr_band_rows(rt, TOP_BAND_ROI, frame)
+        if not _match_in_rows(top_rows, HEADER_ROI, _RE_HEADER)[0]:
+            return False
+        bottom_rows = _ocr_band_rows(rt, BOTTOM_BAND_ROI, frame)
+        return bool(
+            _match_in_rows(bottom_rows, TEN_PULL_ROI, _RE_TEN_PULL)[0]
+            or _match_in_rows(bottom_rows, SINGLE_PULL_ROI, _RE_SINGLE_PULL)[0]
+        )
+
+    @staticmethod
+    def _make_band_find_text_box(
+        rt: Runtime,
+        frame,
+        cache: dict[str, list[tuple[tuple[int, int, int, int], str]]],
+    ):
+        """Return a find_text_box callback backed by lazy per-band OCR caching."""
+        def _band_rows(key: str, band_roi: list[int]):
+            rows = cache.get(key)
+            if rows is None:
+                rows = _ocr_band_rows(rt, band_roi, frame)
+                cache[key] = rows
+            return rows
+
+        def _cached_find_text_box(_rt: Runtime, roi: list[int], pattern: re.Pattern[str], _frame=None):
+            if roi == SKIP_ALL_ROI or roi == HEADER_ROI or roi == BLING_ROI:
+                return _match_in_rows(_band_rows("top", TOP_BAND_ROI), roi, pattern)
+            if roi == CONGRATS_ROI or roi == MODAL_ROI or roi == INTERACT_PROMPT_ROI:
+                return _match_in_rows(_band_rows("mid", MID_BAND_ROI), roi, pattern)
+            if roi in (SKIP_ROI, CONTINUE_ROI, TEN_PULL_ROI, SINGLE_PULL_ROI, DAILY_REMAIN_ROI, TEN_COST_ROI, SINGLE_COST_ROI):
+                return _match_in_rows(_band_rows("bottom", BOTTOM_BAND_ROI), roi, pattern)
+            return _find_text_box(_rt, roi, pattern, _frame)
+
+        return _band_rows, _cached_find_text_box
 
     def _ensure_machine_ui(self, rt: Runtime) -> bool:
         """Support starting either directly inside the Gungunji UI or standing in front of it."""
@@ -156,23 +239,36 @@ class GungunjiAction(CustomAction):
             if rt.stopped:
                 return False
             frame = rt.capture()
-            if self._is_main_screen(rt, frame):
-                rt.log("已在惊喜滚滚机抽取界面，直接开始抽取。")
-                rt.pause(0.45)
-                return True
-            # Handle lingering reveal / settlement screen if user resumed mid-pull.
-            skip_all_box, _ = _find_text_box(rt, SKIP_ALL_ROI, _RE_SKIP_ALL, frame)
-            if skip_all_box:
-                center = _box_center(skip_all_box)
-                if center:
-                    rt.action("Click", target=[center[0], center[1]])
+            band_cache: dict[str, list[tuple[tuple[int, int, int, int], str]]] = {}
+            band_rows, cached_find = self._make_band_find_text_box(rt, frame, band_cache)
+            top_rows = band_rows("top", TOP_BAND_ROI)
+            if _match_in_rows(top_rows, HEADER_ROI, _RE_HEADER)[0]:
+                bottom_rows = band_rows("bottom", BOTTOM_BAND_ROI)
+                if (
+                    _match_in_rows(bottom_rows, TEN_PULL_ROI, _RE_TEN_PULL)[0]
+                    or _match_in_rows(bottom_rows, SINGLE_PULL_ROI, _RE_SINGLE_PULL)[0]
+                ):
+                    rt.log("已在惊喜滚滚机抽取界面，直接开始抽取。")
                     rt.pause(0.45)
-                    continue
-            if _find_text_box(rt, CONTINUE_ROI, _RE_CONTINUE, frame)[0] or _find_text_box(rt, CONGRATS_ROI, _RE_CONGRATS, frame)[0]:
-                rt.action("Click", target=[SAFE_BLANK_CLICK[0], SAFE_BLANK_CLICK[1]])
-                rt.pause(0.45)
+                    return True
+            # Handle lingering reveal / settlement screen via shared handler while reusing band OCR.
+            if dismiss_gungunji_reveal_step(
+                rt,
+                frame,
+                find_text_box=cached_find,
+                box_center=_box_center,
+                skip_all_roi=SKIP_ALL_ROI,
+                skip_all_re=_RE_SKIP_ALL,
+                continue_roi=CONTINUE_ROI,
+                continue_re=_RE_CONTINUE,
+                congrats_roi=CONGRATS_ROI,
+                congrats_re=_RE_CONGRATS,
+                blank_click=SAFE_BLANK_CLICK,
+                pause_seconds=0.45,
+            ):
                 continue
-            box, _ = _find_text_box(rt, INTERACT_PROMPT_ROI, _RE_INTERACT, frame)
+            mid_rows = band_rows("mid", MID_BAND_ROI)
+            box, _ = _match_in_rows(mid_rows, INTERACT_PROMPT_ROI, _RE_INTERACT)
             if box:
                 rt.log("检测到滚滚机「启动」交互提示，正在进入抽取界面。")
                 rt.key("interact", 0)
@@ -189,18 +285,22 @@ class GungunjiAction(CustomAction):
                 rt.pause(0.35)
         return False
 
-    def _detect_stop_condition(self, rt: Runtime, frame) -> str | None:
-        modal_box, modal_txt = _find_text_box(rt, MODAL_ROI, _RE_INSUFFICIENT, frame)
+    def _detect_stop_condition_from_rows(
+        self,
+        rt: Runtime,
+        mid_rows: list[tuple[tuple[int, int, int, int], str]],
+    ) -> str | None:
+        modal_box, modal_txt = _match_in_rows(mid_rows, MODAL_ROI, _RE_INSUFFICIENT)
         if modal_box:
-            confirm_box, _ = _find_text_box(rt, MODAL_ROI, _RE_CONFIRM, frame)
+            confirm_box, _ = _match_in_rows(mid_rows, MODAL_ROI, _RE_CONFIRM)
             center = _box_center(confirm_box)
             if center:
                 rt.action("Click", target=[center[0], center[1]])
                 rt.pause(0.3)
             return f"噗灵不足（{modal_txt}）"
-        empty_box, empty_txt = _find_text_box(rt, MODAL_ROI, _RE_EMPTY_POOL, frame)
+        empty_box, empty_txt = _match_in_rows(mid_rows, MODAL_ROI, _RE_EMPTY_POOL)
         if empty_box:
-            confirm_box, _ = _find_text_box(rt, MODAL_ROI, _RE_CONFIRM, frame)
+            confirm_box, _ = _match_in_rows(mid_rows, MODAL_ROI, _RE_CONFIRM)
             center = _box_center(confirm_box)
             if center:
                 rt.action("Click", target=[center[0], center[1]])
@@ -208,18 +308,23 @@ class GungunjiAction(CustomAction):
             return f"奖池已抽空（{empty_txt}）"
         return None
 
+    def _detect_stop_condition(self, rt: Runtime, frame) -> str | None:
+        mid_rows = _ocr_band_rows(rt, MID_BAND_ROI, frame)
+        return self._detect_stop_condition_from_rows(rt, mid_rows)
+
     def _wait_and_clear_result(self, rt: Runtime, pull_mode: str) -> str:
         """Skip pull animation, dismiss all new-item/congrats screens, and return to main UI."""
         deadline = time.monotonic() + 30.0
         saw_transition = False
         while time.monotonic() < deadline and not rt.stopped:
             frame = rt.capture()
-            stop_reason = self._detect_stop_condition(rt, frame)
-            if stop_reason:
-                return stop_reason
 
-            # 1. 10-pull reveal skip-all button (top-right: >> 跳过全部); prefer over single-step continue.
-            skip_all_box, _ = _find_text_box(rt, SKIP_ALL_ROI, _RE_SKIP_ALL, frame)
+            band_cache: dict[str, list[tuple[tuple[int, int, int, int], str]]] = {}
+            band_rows, cached_find = self._make_band_find_text_box(rt, frame, band_cache)
+
+            # Pass 1 (Top band): check >>跳过全部 & main-screen header together.
+            top_rows = band_rows("top", TOP_BAND_ROI)
+            skip_all_box, _ = _match_in_rows(top_rows, SKIP_ALL_ROI, _RE_SKIP_ALL)
             if skip_all_box:
                 saw_transition = True
                 center = _box_center(skip_all_box)
@@ -228,25 +333,38 @@ class GungunjiAction(CustomAction):
                     rt.pause(0.45)
                     continue
 
-            # 2. Pull animation skip prompt (bottom-right: F 跳过; keyboard-only, clicking has no effect)
-            skip_box, _ = _find_text_box(rt, SKIP_ROI, _RE_SKIP, frame)
-            if skip_box:
+            # Pass 2 (Mid band): check stop modals (insufficient/empty) before any reveal click.
+            mid_rows = band_rows("mid", MID_BAND_ROI)
+            stop_reason = self._detect_stop_condition_from_rows(rt, mid_rows)
+            if stop_reason:
+                return stop_reason
+
+            # Pass 3 (Shared handler reusing cached top/mid/bottom band OCR): skip / continue / congrats.
+            if dismiss_gungunji_reveal_step(
+                rt,
+                frame,
+                find_text_box=cached_find,
+                box_center=_box_center,
+                skip_all_roi=SKIP_ALL_ROI,
+                skip_all_re=_RE_SKIP_ALL,
+                skip_roi=SKIP_ROI,
+                skip_re=_RE_SKIP,
+                continue_roi=CONTINUE_ROI,
+                continue_re=_RE_CONTINUE,
+                congrats_roi=CONGRATS_ROI,
+                congrats_re=_RE_CONGRATS,
+                blank_click=SAFE_BLANK_CLICK,
+                pause_seconds=0.45,
+            ):
                 saw_transition = True
-                rt.key("interact", 0)
-                rt.pause(0.45)
                 continue
 
-            # 3. New item reveal / 恭喜获得 settlement (bottom-right: F / 空白区域继续)
-            cont_box, _ = _find_text_box(rt, CONTINUE_ROI, _RE_CONTINUE, frame)
-            congrats_box, _ = _find_text_box(rt, CONGRATS_ROI, _RE_CONGRATS, frame)
-            if cont_box or congrats_box:
-                saw_transition = True
-                rt.action("Click", target=[SAFE_BLANK_CLICK[0], SAFE_BLANK_CLICK[1]])
-                rt.pause(0.45)
-                continue
-
-            # 3. Returned to main Gungunji screen
-            if self._is_main_screen(rt, frame):
+            # Returned to main Gungunji screen (already parsed from top_rows + bottom_rows).
+            bottom_rows = band_rows("bottom", BOTTOM_BAND_ROI)
+            if _match_in_rows(top_rows, HEADER_ROI, _RE_HEADER)[0] and (
+                _match_in_rows(bottom_rows, TEN_PULL_ROI, _RE_TEN_PULL)[0]
+                or _match_in_rows(bottom_rows, SINGLE_PULL_ROI, _RE_SINGLE_PULL)[0]
+            ):
                 if saw_transition or time.monotonic() > deadline - 25.0:
                     return "ok"
 
@@ -277,20 +395,39 @@ class GungunjiAction(CustomAction):
                 if rt.stopped:
                     break
                 frame = rt.capture()
-                stop_reason = self._detect_stop_condition(rt, frame)
+                mid_rows = _ocr_band_rows(rt, MID_BAND_ROI, frame)
+                stop_reason = self._detect_stop_condition_from_rows(rt, mid_rows)
                 if stop_reason:
                     rt.log(f"滚滚机抽取停止：{stop_reason}（已完成 {completed} 轮{mode_label}）。")
                     break
 
-                daily_rem = self._read_daily_remaining(rt, frame)
+                # Merged top + bottom band OCR replaces 5 separate per-ROI OCR calls.
+                top_rows = _ocr_band_rows(rt, TOP_BAND_ROI, frame)
+                bottom_rows = _ocr_band_rows(rt, BOTTOM_BAND_ROI, frame)
+
+                daily_raw = _join_in_rows(bottom_rows, DAILY_REMAIN_ROI)
+                m_daily = _RE_DAILY_REMAIN.search(daily_raw)
+                daily_rem = int(m_daily.group(1)) if m_daily else None
                 if daily_rem is not None:
                     need_rolls = 1 if pull_mode == "single" else 10
                     if daily_rem < need_rolls:
                         rt.log(f"今日剩余滚动次数（{daily_rem}）不足本次{mode_label}，已自动停止。")
                         break
 
-                pull_cost = self._read_pull_cost(rt, pull_mode, default_cost, frame)
-                bling = self._read_bling(rt, frame)
+                cost_roi = SINGLE_COST_ROI if pull_mode == "single" else TEN_COST_ROI
+                cost_raw = _join_in_rows(bottom_rows, cost_roi)
+                if _RE_FREE.search(cost_raw):
+                    pull_cost = 0
+                else:
+                    parsed_cost = _parse_bling(cost_raw)
+                    if parsed_cost is not None and 0 < parsed_cost <= 500_000:
+                        pull_cost = parsed_cost
+                    else:
+                        pull_cost = self._read_pull_cost(rt, pull_mode, default_cost, frame)
+
+                bling = _parse_bling(_join_in_rows(top_rows, BLING_ROI))
+                if bling is None:
+                    bling = self._read_bling(rt, frame)
                 if bling is not None and pull_cost > 0:
                     if bling < pull_cost:
                         rt.log(f"当前噗灵（{bling:,}）不足本次{mode_label}（需 {pull_cost:,}），已停止。")
@@ -302,7 +439,11 @@ class GungunjiAction(CustomAction):
                         )
                         break
 
-                btn_box, _ = self._detect_pull_button(rt, pull_mode, frame)
+                btn_roi = SINGLE_PULL_ROI if pull_mode == "single" else TEN_PULL_ROI
+                btn_pat = _RE_SINGLE_PULL if pull_mode == "single" else _RE_TEN_PULL
+                btn_box, _ = _match_in_rows(bottom_rows, btn_roi, btn_pat)
+                if btn_box is None:
+                    btn_box, _ = self._detect_pull_button(rt, pull_mode, frame)
                 center = _box_center(btn_box)
                 if center is None:
                     rt.log(f"第 {round_idx} 轮未找到「{'滚动一次' if pull_mode == 'single' else '滚动十次'}」按钮，已停止抽取。")

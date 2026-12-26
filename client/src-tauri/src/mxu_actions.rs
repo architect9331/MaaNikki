@@ -195,6 +195,62 @@ fn mxu_waituntil_action_fn(
 /// MXU_LAUNCH 动作名称常量
 const MXU_LAUNCH_ACTION: &str = "MXU_LAUNCH_ACTION";
 
+/// 禁止直接作为启动目标的命令行解释器名称
+fn is_forbidden_shell_program(program: &str) -> bool {
+    let trimmed = program.trim().trim_matches('"');
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return true;
+    }
+    let file_name = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    matches!(
+        file_name.as_str(),
+        "cmd"
+            | "cmd.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "wscript"
+            | "wscript.exe"
+            | "cscript"
+            | "cscript.exe"
+            | "mshta"
+            | "mshta.exe"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "dash"
+            | "csh"
+            | "fish"
+    )
+}
+
+/// 校验非别名进程名：仅允许 `[A-Za-z0-9._ -]`，禁止前导 `-`、路径分隔符与控制字符。
+fn validate_killproc_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("进程名称为空或过长".to_string());
+    }
+    if trimmed.starts_with('-')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err("进程名称包含非法字符".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+    {
+        return Err("进程名称仅允许字母、数字、点、下划线、连字符和空格".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 /// MXU_LAUNCH custom action 回调函数
 /// 从 custom_action_param 中读取 program, args, wait_for_exit，启动外部程序
 fn mxu_launch_action_fn(
@@ -202,7 +258,10 @@ fn mxu_launch_action_fn(
     args: &maa_framework::custom::ActionArgs,
 ) -> bool {
     let param_str = args.param;
-    info!("[MXU_LAUNCH] Received param: {}", param_str);
+    info!(
+        "[MXU_LAUNCH] Received param: {}",
+        crate::commands::redaction::redact_text(param_str)
+    );
 
     let json: serde_json::Value = match serde_json::from_str(param_str) {
         Ok(v) => v,
@@ -213,12 +272,20 @@ fn mxu_launch_action_fn(
     };
 
     let program = match json.get("program").and_then(|v| v.as_str()) {
-        Some(p) if !p.trim().is_empty() => p.to_string(),
+        Some(p) if !p.trim().is_empty() => p.trim().to_string(),
         _ => {
             warn!("[MXU_LAUNCH] Missing or empty 'program' parameter");
             return false;
         }
     };
+
+    if is_forbidden_shell_program(&program) {
+        warn!(
+            "[MXU_LAUNCH] Rejecting invalid or shell interpreter program: {}",
+            crate::commands::redaction::redact_text(&program)
+        );
+        return false;
+    }
 
     let args_str = json
         .get("args")
@@ -236,17 +303,20 @@ fn mxu_launch_action_fn(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let use_cmd = json
+    let requested_use_cmd = json
         .get("use_cmd")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    if requested_use_cmd {
+        warn!("[MXU_LAUNCH] use_cmd=true is disabled for security; launching directly");
+    }
 
     // 如果启用了跳过检查且程序已在运行，直接返回成功
     if skip_if_running {
         if crate::commands::system::check_process_running(&program) {
             info!(
                 "[MXU_LAUNCH] Program '{}' is already running, skipping launch",
-                program
+                crate::commands::redaction::redact_text(&program)
             );
             return true;
         }
@@ -254,7 +324,9 @@ fn mxu_launch_action_fn(
 
     info!(
         "[MXU_LAUNCH] Launching: program={}, args={}, wait_for_exit={}",
-        program, args_str, wait_for_exit
+        crate::commands::redaction::redact_text(&program),
+        crate::commands::redaction::redact_text(&args_str),
+        wait_for_exit
     );
 
     let args_vec: Vec<String> = if args_str.trim().is_empty() {
@@ -264,15 +336,15 @@ fn mxu_launch_action_fn(
             Ok(parsed) => parsed,
             Err(e) => {
                 warn!(
-                    "[MXU_LAUNCH] Failed to parse arguments with shell_words ({}); falling back to whitespace split: {}",
-                    e, args_str
+                    "[MXU_LAUNCH] Failed to parse arguments with shell_words ({}); falling back to whitespace split",
+                    e
                 );
                 args_str.split_whitespace().map(|s| s.to_string()).collect()
             }
         }
     };
 
-    let mut cmd = crate::commands::utils::build_launch_command(&program, &args_vec, use_cmd);
+    let mut cmd = crate::commands::utils::build_launch_command(&program, &args_vec, false);
 
     // 默认使用程序所在目录作为工作目录
     if let Some(parent) = std::path::Path::new(&program).parent() {
@@ -295,7 +367,11 @@ fn mxu_launch_action_fn(
         }
     } else {
         match cmd.spawn() {
-            Ok(_) => {
+            Ok(mut child) => {
+                // 后台回收子进程，避免 Unix 平台产生僵尸进程
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
                 info!("[MXU_LAUNCH] Process spawned (not waiting)");
                 true
             }
@@ -321,7 +397,6 @@ fn mxu_webhook_action_fn(
     args: &maa_framework::custom::ActionArgs,
 ) -> bool {
     let param_str = args.param;
-    info!("[MXU_WEBHOOK] Received param: {}", param_str);
 
     let json: serde_json::Value = match serde_json::from_str(param_str) {
         Ok(v) => v,
@@ -332,27 +407,46 @@ fn mxu_webhook_action_fn(
     };
 
     let url = match json.get("url").and_then(|v| v.as_str()) {
-        Some(u) if !u.trim().is_empty() => u.to_string(),
+        Some(u) if !u.trim().is_empty() => u.trim().to_string(),
         _ => {
             warn!("[MXU_WEBHOOK] Missing or empty 'url' parameter");
             return false;
         }
     };
 
-    info!("[MXU_WEBHOOK] Sending GET request to: {}", url);
-
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            log::error!("[MXU_WEBHOOK] Failed to build HTTP client: {}", e);
+    let validated_url = match crate::commands::utils::is_safe_webhook_url(&url) {
+        Ok(u) => u,
+        Err(reason) => {
+            warn!(
+                "[MXU_WEBHOOK] Rejected unsafe webhook URL ({}): {}",
+                crate::commands::redaction::redact_url_for_log(&url),
+                reason
+            );
             return false;
         }
     };
 
-    match client.get(&url).send() {
+    info!(
+        "[MXU_WEBHOOK] Sending GET request to: {}",
+        crate::commands::redaction::redact_url_for_log(&url)
+    );
+
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!(
+                "[MXU_WEBHOOK] Failed to build HTTP client: {}",
+                e.without_url()
+            );
+            return false;
+        }
+    };
+
+    match client.get(validated_url).send() {
         Ok(resp) => {
             let status = resp.status();
             info!("[MXU_WEBHOOK] Response status: {}", status);
@@ -364,7 +458,7 @@ fn mxu_webhook_action_fn(
             }
         }
         Err(e) => {
-            log::error!("[MXU_WEBHOOK] Request failed: {}", e);
+            log::error!("[MXU_WEBHOOK] Request failed: {}", e.without_url());
             false
         }
     }
@@ -519,21 +613,9 @@ fn kill_process_by_name(name: &str) -> bool {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let trimmed = name.trim().trim_matches('"');
-        let base = std::path::Path::new(trimmed)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(trimmed)
-            .trim();
-        let stem_lower = base
-            .strip_suffix(".exe")
-            .or_else(|| base.strip_suffix(".EXE"))
-            .unwrap_or(base)
-            .trim()
-            .to_ascii_lowercase();
-
-        let (candidates, try_all): (Vec<String>, bool) = match stem_lower.as_str() {
+        let trimmed = name.trim();
+        let lower_alias = trimmed.to_ascii_lowercase();
+        let (candidates, try_all): (Vec<String>, bool) = match lower_alias.as_str() {
             "无限暖暖" | "無限暖暖" | "infinity nikki" | "infinitynikki" => (
                 vec![
                     "X6Game-Win64-Shipping.exe".to_string(),
@@ -542,10 +624,20 @@ fn kill_process_by_name(name: &str) -> bool {
                 ],
                 true,
             ),
-            _ if !base.to_ascii_lowercase().ends_with(".exe") => {
-                (vec![base.to_string(), format!("{base}.exe")], false)
+            _ => {
+                let validated = match validate_killproc_name(trimmed) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        warn!("[MXU_KILLPROC] Rejected invalid process_name: {}", err);
+                        return false;
+                    }
+                };
+                if !validated.to_ascii_lowercase().ends_with(".exe") {
+                    (vec![validated.clone(), format!("{validated}.exe")], false)
+                } else {
+                    (vec![validated], false)
+                }
             }
-            _ => (vec![base.to_string()], false),
         };
 
         let mut any_succeeded = false;
@@ -585,14 +677,25 @@ fn kill_process_by_name(name: &str) -> bool {
 
     #[cfg(not(windows))]
     {
-        // macOS / Linux: 使用 killall，失败则 fallback 到 pkill
-        match Command::new("killall").arg(name).output() {
+        let validated = match validate_killproc_name(name) {
+            Ok(v) => v,
+            Err(err) => {
+                warn!("[MXU_KILLPROC] Rejected invalid process_name: {}", err);
+                return false;
+            }
+        };
+        // macOS / Linux: 使用 killall -- <name>，失败则 fallback 到 pkill -x -- <name>（禁止 -f 模糊命令行匹配）
+        match Command::new("killall").arg("--").arg(&validated).output() {
             Ok(output) => {
                 if output.status.success() {
                     info!("[MXU_KILLPROC] killall succeeded");
                     true
                 } else {
-                    match Command::new("pkill").arg("-f").arg(name).output() {
+                    match Command::new("pkill")
+                        .args(["-x", "--"])
+                        .arg(&validated)
+                        .output()
+                    {
                         Ok(o) if o.status.success() => {
                             info!("[MXU_KILLPROC] pkill succeeded");
                             true

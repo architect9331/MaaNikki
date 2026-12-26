@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-18",
+  "updated_at": "2026-12-25",
   "codes": [
     {
       "code": "百万繁花皆向暖阳",
@@ -16,6 +16,18 @@
       "code": "大喵许愿暖暖听",
       "reward": "钻石*200+噗灵*20000",
       "expires_at": "2027-07-24T23:59:59+08:00"
+    }
+  ],
+  "global_codes": [
+    {
+      "code": "EYESONTHEGOLDENFEAST",
+      "reward": "浓情食光*1",
+      "expires_at": "2027-08-09T15:59:59+00:00"
+    },
+    {
+      "code": "MOMOWISHESNIKKILISTENS",
+      "reward": "钻石*200+噗灵*20000",
+      "expires_at": "2027-07-24T15:59:59+00:00"
     }
   ]
 }

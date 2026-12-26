@@ -10,23 +10,31 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "agent"))
-os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+from _test_env import configure_maafw_env
+configure_maafw_env(ROOT)
 
 import cv2
 import numpy as np
 from daily.exploration import AssistSchedule, Exploration
 from daily.runtime import Runtime
 from performance import Performance, _ACTIVE, action_profile, checkpoint, count, measure
+import vision
 from vision import prepared_template, clear_template_cache
+
+
+def _screencap_job(image=None, *, succeeded=True):
+    job = SimpleNamespace(succeeded=succeeded, get=lambda image=image: image)
+    job.wait = lambda job=job: job
+    return job
 
 
 def runtime(cls=Runtime):
     controller = SimpleNamespace(post_screencap=Mock(), post_touch_move=Mock(),
                                  post_input_text=Mock())
-    frames = [np.full((16, 24, 3), i, np.uint8) for i in range(1, 80)]
-    controller.post_screencap.side_effect = [SimpleNamespace(wait=lambda image=image:
-        SimpleNamespace(succeeded=True, get=lambda: image)) for image in frames]
+    frames = [np.full((720, 1280, 3), i, np.uint8) for i in range(1, 80)]
+    controller.post_screencap.side_effect = [_screencap_job(image) for image in frames]
     controller.post_touch_move.return_value.wait.return_value.succeeded = True
     controller.post_input_text.return_value.wait.return_value.succeeded = True
     context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=controller),
@@ -88,7 +96,7 @@ class ObservationTests(unittest.TestCase):
 
     def test_page_confirmation_uses_two_new_frames_inside_existing_observation(self):
         rt = runtime()
-        rt.context.run_recognition.return_value.hit = True
+        rt.context.run_recognition.side_effect = lambda node, *a, **kw: SimpleNamespace(hit=node == "ready")
         rt.pause = Mock(return_value=True)
         with rt.observe():
             old = rt.frame()
@@ -104,7 +112,7 @@ class ObservationTests(unittest.TestCase):
         rt = runtime()
         first = rt.capture()
         rt.controller.post_screencap.side_effect = None
-        rt.controller.post_screencap.return_value.wait.return_value.succeeded = False
+        rt.controller.post_screencap.return_value = _screencap_job(None, succeeded=False)
         with rt.observe():
             self.assertFalse(rt.hit("a"))
             self.assertFalse(rt.hit("b"))
@@ -125,6 +133,7 @@ class ObservationTests(unittest.TestCase):
 
     def test_scrolled_frame_is_searched_without_recapture(self):
         rt = runtime()
+        rt.ui.dismiss_reward = Mock(return_value=True)
         rt.ui.asset = Mock(side_effect=lambda name, image, **kwargs:
                            [1, 1, 4, 4] if int(image[0, 0, 0]) == 3 else None)
         rt.ui.scroll = Mock(return_value=True)
@@ -198,7 +207,7 @@ for name in assets:
         self.assertTrue(cv2.imwrite(str(self.path), self.image))
 
     def test_cached_pixels_are_immutable_and_decoded_once(self):
-        with patch.object(cv2, "imread", wraps=cv2.imread) as reads:
+        with patch.object(vision, "read_image", wraps=vision.read_image) as reads:
             first = prepared_template(self.path, gray=[210, 255])
             second = prepared_template(self.path, gray=(210, 255))
             colored = prepared_template(self.path, color=([0, 200, 200], [10, 255, 255]))
@@ -253,7 +262,7 @@ for name in assets:
         scene[5:17, 8:22] = self.image[:, :, :3]
         scene[24:36, 43:57] = self.image[:, :, :3]
         data = {"assets": {"IconTest": {"template": "template.png", "roi": None}}}
-        with patch("daily.ui.catalog", return_value=data):
+        with patch("daily.page_engine.catalog", return_value=data):
             boxes = rt.ui.asset_boxes("IconTest", image=scene, gray=(210, 255), count=2, threshold=.99)
             repeated = rt.ui.asset_boxes("IconTest", image=scene, gray=(210, 255), count=2, threshold=.99)
         self.assertEqual({tuple(box) for box in boxes}, {(12, 8, 7, 6), (47, 27, 7, 6)})
@@ -262,7 +271,7 @@ for name in assets:
 
 class AssistTests(unittest.TestCase):
     def simulate(self, features, enabled=None, duration=.8, foreground=None, mouse=False, input_ok=True,
-                 window=True):
+                 window=True, capture_requires_foreground=False, minimized=False):
         rt = runtime(Exploration)
         enabled = enabled or {name: True for name in ("Pickup", "Clear", "Dialogue")}
         rt.context.get_node_data.side_effect = lambda name: {
@@ -271,9 +280,17 @@ class AssistTests(unittest.TestCase):
         } if name.startswith("MaaNikki_Assist_") else {}
         clock = SimpleNamespace(now=0.0)
         captures, checks, inputs = [], [], []
-        guard = SimpleNamespace(hwnd=1, user32=SimpleNamespace(IsWindow=Mock(return_value=window),
-            GetCursorPos=Mock(return_value=True), ScreenToClient=Mock(return_value=True),
-            GetClientRect=Mock(return_value=True)), release=Mock())
+        guard = SimpleNamespace(
+            hwnd=1,
+            mac=None,
+            capture_requires_foreground=capture_requires_foreground,
+            window_alive=lambda: window,
+            minimized=lambda: minimized,
+            user32=SimpleNamespace(IsWindow=Mock(return_value=window),
+                GetCursorPos=Mock(return_value=True), ScreenToClient=Mock(return_value=True),
+                GetClientRect=Mock(return_value=True)),
+            release=Mock(),
+        )
         guard.foreground = lambda: True if foreground is None else foreground(clock.now)
         rt.log = Mock()
         rt.ui.roi = Mock(return_value=[0, 0, 24, 16])
@@ -285,13 +302,20 @@ class AssistTests(unittest.TestCase):
                 rt.context.tasker.stopping = True
             return not rt.stopped
 
-        def capture():
+        def capture(deadline=None, available=None):
+            if available is not None and not available():
+                return None
+            if deadline is not None and deadline > clock.now:
+                if not pause(deadline - clock.now):
+                    return None
+                if available is not None and not available():
+                    return None
             clock.now += .01
             if clock.now >= duration:
                 rt.context.tasker.stopping = True
                 return None
             captures.append(len(captures)+1)
-            return np.full((16, 24, 3), captures[-1], np.uint8)
+            return np.full((720, 1280, 3), captures[-1], np.uint8)
 
         def asset(name, image=None, **kwargs):
             self.assertIsNotNone(image)
@@ -302,8 +326,12 @@ class AssistTests(unittest.TestCase):
             inputs.append((clock.now, captures[-1], args, kwargs))
             return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=input_ok))
 
-        rt.pause, rt.capture, rt.ui.asset = pause, Mock(side_effect=capture), Mock(side_effect=asset)
+        rt.pause = pause
+        rt.capture = Mock(side_effect=lambda: capture())
+        rt.capture_at = Mock(side_effect=capture)
+        rt.ui.asset = Mock(side_effect=asset)
         rt.controller.post_click_key, rt.controller.post_click = Mock(side_effect=submit), Mock(side_effect=submit)
+        guard.click_window_key = Mock(side_effect=lambda code, pause_fn=None: submit(code).wait().succeeded)
         guard.click_mouse = Mock(side_effect=lambda button: submit(button).wait().succeeded)
         if mouse:
             rt.game_keys.get = Mock(return_value=SimpleNamespace(kind="mouse", code=1))
@@ -318,7 +346,9 @@ class AssistTests(unittest.TestCase):
         with patch("daily.exploration.ForegroundInput", return_value=guard), \
                 patch("daily.exploration.time.monotonic", side_effect=lambda: clock.now):
             self.assertTrue(rt.run_assist())
-        if enabled.get("Fishing", False):
+        if not window:
+            guard.release.assert_called()
+        elif enabled.get("Fishing", False):
             guard.release.assert_called()
         else:
             guard.release.assert_called_once()
@@ -328,7 +358,8 @@ class AssistTests(unittest.TestCase):
         rt, captures, checks, inputs = self.simulate(lambda *args: False)
         self.assertEqual([check[2] for check in checks[:3]], [1, 1, 1])
         self.assertEqual([check[0] for check in checks[:3]], ["IconSkip", "IconSkipDialog", "IconPickupFeature"])
-        self.assertEqual(rt.capture.call_count, len(captures))
+        self.assertEqual(len(captures), len({check[2] for check in checks}))
+        self.assertLessEqual(rt.capture_at.call_count, len(captures) + 1)
         self.assertFalse(inputs)
 
     def test_continuous_pickup_cannot_starve_clear_or_dialogue_checks(self):
@@ -348,7 +379,8 @@ class AssistTests(unittest.TestCase):
     def test_dialogue_keeps_cooldown_and_new_frame_after_every_input(self):
         _, _, checks, inputs = self.simulate(lambda name, *args: name == "IconSkipDialog", duration=1.1)
         self.assertGreaterEqual(len(inputs), 3)
-        self.assertTrue(all(b[0]-a[0] >= .25 for a, b in zip(inputs, inputs[1:])))
+        # Assist loop batches helpers due within 10 ms into the same frame.
+        self.assertTrue(all(b[0]-a[0] >= .24 - 1e-9 for a, b in zip(inputs, inputs[1:])))
         self.assertEqual(len({item[1] for item in inputs}), len(inputs))
 
     def test_failed_input_does_not_submit_another_action_on_same_frame(self):
@@ -365,21 +397,27 @@ class AssistTests(unittest.TestCase):
         rt.controller.post_click.assert_not_called()
 
     def test_background_never_captures_or_sends_input(self):
-        rt, _, _, inputs = self.simulate(lambda *args: True, foreground=lambda now: False)
-        rt.capture.assert_not_called()
-        self.assertFalse(inputs)
+        # Foreground-only capture or minimized windows never capture or send input in background.
+        for kwargs in (
+                {"foreground": lambda now: False, "capture_requires_foreground": True},
+                {"foreground": lambda now: False, "minimized": True}):
+            with self.subTest(**kwargs):
+                rt, _, _, inputs = self.simulate(lambda *args: True, **kwargs)
+                rt.capture_at.assert_not_called()
+                self.assertFalse(inputs)
 
     def test_losing_focus_during_recognition_prevents_input(self):
         focus = {"active": True}
         def features(*args):
             focus["active"] = False
             return True
-        _, _, _, inputs = self.simulate(features, foreground=lambda now: focus["active"])
+        _, _, _, inputs = self.simulate(
+            features, foreground=lambda now: focus["active"], capture_requires_foreground=True)
         self.assertFalse(inputs)
 
     def test_closed_window_never_captures_or_sends_input(self):
         rt, _, _, inputs = self.simulate(lambda *args: True, window=False)
-        rt.capture.assert_not_called()
+        rt.capture_at.assert_not_called()
         self.assertFalse(inputs)
 
     def test_clear_disappearance_releases_other_helpers_on_a_new_frame(self):

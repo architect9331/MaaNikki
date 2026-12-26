@@ -1,6 +1,8 @@
 """Automated Jusen Dock (巨森码头) monster farming loop for daily Bling & Thread.
 
-Navigates from the Jusen Dock Warp Spire (巨森码头) in Itzaland's Giant Tree Forest
+Shadow uses the Goddess route with one charged staff attack per realm exit.
+Dragonbone uses the recorded route by default and refreshes via Crown.
+The default Goddess strategy navigates from the Jusen Dock Warp Spire (巨森码头) in Itzaland's Giant Tree Forest
 (巨木之森) to the northern cliff camp, then loops:
   1. Enter Material Escalation Realm (素材激化幻境) via Whim Calendar without spending
      vital energy and immediately exit back to the overworld camp (respawning camp
@@ -16,6 +18,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
+from types import SimpleNamespace
 import json
 import math
 import re
@@ -28,13 +31,38 @@ from client_config import logs_dir
 from collection.backpack import read_top_bling
 from data_paths import data_path
 from file_io import write_json
-from game_keys import Binding, parse_key
+from game_keys import Binding, MOUSE, SPECIAL, format_key_label, parse_key
+from navigation.ability import Ability, VALID_ABILITY_PLANS
+
+_MOUSE_CODE_NAMES = {code: name for name, code in MOUSE.items() if name.startswith("MOUSE")}
+_SPECIAL_CODE_NAMES = {}
+for _kname, _kcode in SPECIAL.items():
+    _SPECIAL_CODE_NAMES.setdefault(_kcode, _kname)
+
+
+def _binding_label(binding: Binding) -> str:
+    raw = getattr(binding, "name", None)
+    if raw:
+        return format_key_label(raw)
+    if binding.kind == "mouse":
+        return format_key_label(_MOUSE_CODE_NAMES.get(binding.code, f"Mouse{binding.code}"))
+    code = binding.code
+    if 65 <= code <= 90 or 48 <= code <= 57:
+        return format_key_label(chr(code))
+    if 112 <= code <= 135:
+        return format_key_label(f"F{code - 111}")
+    if 96 <= code <= 105:
+        return format_key_label(f"NUMPAD{code - 96}")
+    return format_key_label(_SPECIAL_CODE_NAMES.get(code, str(code)))
 from navigation.controller import ForegroundInput, MAX_CAMERA_PIXELS, relative_camera
+from navigation.frames import reference_frame
 from navigation.heading import difference as heading_difference
 from navigation.models import GameWindowClosed, NavigationError, maps
 from navigation.vision import Locator
 from task_control import task_time as time
 
+from . import shadow_staff
+from .dragonbone import burst_ready, refresh_monsters, spirit_visible
 from .route_test import RouteTest
 from .runtime import RESOURCE, Runtime
 from .settings import ROOT, foreground_inputs as inputs_allowed
@@ -64,6 +92,32 @@ STEER_MAX_STEPS = 12
 MONSTER_BEARING_DEG = math.degrees(math.atan2(CAMP_FIGHT_X - CAMP_RESET_X, -(CAMP_FIGHT_Y - CAMP_RESET_Y))) % 360.0
 CAMERA_PIXELS_PER_DEGREE = 12.5  # starting guess: median of macOS navigation calibrations
 FACE_MONSTERS_TOLERANCE_DEG = 15.0
+
+
+@dataclass(frozen=True)
+class _DragonSpot:
+    route: str
+    point: tuple[float, float]
+    verify_radius: float
+    bearing: float | None
+    tolerance: float
+
+
+# Route arrival and repeated minimap checks have different precision. Keep the
+# recorded route's 0.6 endpoint, but allow small map jitter after menu changes.
+DRAGON_SPOTS = {
+    "camp": _DragonSpot(DEFAULT_ROUTE, (CAMP_FIGHT_X, CAMP_FIGHT_Y), ANCHOR_ARRIVE_RADIUS_PX,
+                        MONSTER_BEARING_DEG, FACE_MONSTERS_TOLERANCE_DEG),
+    "recorded": _DragonSpot("jusen_dock_dragonbone", (3768.12, 9573.38), 1.2, None, 5.0),
+}
+
+# The burst cutscene hides the HUD for about 7 s on macOS, longer than the fixed 4 s wait.
+DRAGON_BURST_HUD_TIMEOUT_SECONDS = 12.0
+# The burst keeps hitting for about 2.5 s after the HUD returns and swallows the follow key.
+DRAGON_BURST_SETTLE_SECONDS = 3.0
+# She lands about 2.8 s after the banner; Windows can open the calendar in ~0.3 s after perf opts,
+# so leave enough margin to avoid entering mid-air ("当前状态无法进入").
+DRAGON_LANDING_SECONDS = 3.2
 
 MAX_CONSECUTIVE_REALM_FAILURES = 3
 MAX_REVIVE_RECOVERIES = 3
@@ -359,6 +413,7 @@ class JusenDockFarmRun(Runtime):
 
     def __init__(self, context):
         super().__init__(context)
+        self._dragon_spot = DRAGON_SPOTS["recorded"]
         self._locator: Locator | None = None
         self._last_pose = None
         self._toast_tracker = _DropToastTracker()
@@ -395,7 +450,9 @@ class JusenDockFarmRun(Runtime):
             pose = locator.locate(
                 frame,
                 hint=(target_x, target_y),
-                search_radius=max(45.0, max_radius_px + 20.0),
+                # Locator crops the map before matching the whole minimap patch.
+                # Leave a full half-patch around the recorded route endpoint.
+                search_radius=100.0 if (target_x, target_y) == DRAGON_SPOTS["recorded"].point else max(45.0, max_radius_px + 20.0),
                 commit=False,
             )
             self._last_pose = pose
@@ -509,12 +566,14 @@ class JusenDockFarmRun(Runtime):
             self._hold_movement_keys(inputs, keys, pulse)
             if self.stopped:
                 return False
-            inputs.wait(0.18, restore=False)
+            inputs.wait(0.12, restore=False)
         pose = self._locate_camp(target_x, target_y, max_radius_px=CAMP_VERIFY_RADIUS_PX)
         return bool(pose is not None and math.hypot(target_x - pose.x, target_y - pose.y) <= arrive_radius_px + 1.2)
 
     def _run_approach_route(self, route_name: str) -> bool:
         self.log("正在传送至「巨森码头」并前往刷怪营地…")
+        # Release the 363 MB miraland Locator before RouteTest creates its own to avoid 726 MB peak.
+        self._locator = None
         nav = RouteTest(self.context)
         nav.dev_only = False
         nav.label = "前往巨森码头刷怪营地"
@@ -549,7 +608,7 @@ class JusenDockFarmRun(Runtime):
             return "stopped" if self.stopped else "failed"
 
         click_at = time.monotonic()
-        if not self.pause(0.35):
+        if not self.pause(0.15):
             return "stopped"
 
         deadline = click_at + REALM_LOAD_TIMEOUT_SECONDS
@@ -573,7 +632,7 @@ class JusenDockFarmRun(Runtime):
                     loading_started_at is not None
                     and (now - loading_started_at) >= REALM_ENTER_LOAD_MIN_SECONDS
                 ):
-                    if not self.pause(0.35):
+                    if not self.pause(0.15):
                         return "stopped"
                     if self.hit("MaaNikki_Navigation_MapFeature"):
                         return "map_redirect"
@@ -605,7 +664,7 @@ class JusenDockFarmRun(Runtime):
                         ):
                             click_at = time.monotonic()
                             deadline = max(deadline, click_at + REALM_LOAD_TIMEOUT_SECONDS)
-                            if not self.pause(0.35):
+                            if not self.pause(0.18):
                                 return "stopped"
                             continue
                 else:
@@ -619,7 +678,7 @@ class JusenDockFarmRun(Runtime):
                             )
                             deadline = max(deadline, now + REALM_LOAD_TIMEOUT_SECONDS)
 
-            if not self.pause(0.25):
+            if not self.pause(0.12):
                 return "stopped"
 
         return "stopped" if self.stopped else "failed"
@@ -658,17 +717,17 @@ class JusenDockFarmRun(Runtime):
                 if self._try_click_exit_modal(frame):
                     modal_clicked = True
                     loading_started_at = time.monotonic()
-                    if not self.pause(0.35):
+                    if not self.pause(0.18):
                         return False
                     continue
-            if not self.pause(0.25):
+            if not self.pause(0.12):
                 return False
         return False
 
     def _try_single_backspace_exit(self, inputs: ForegroundInput, *, watch_seconds: float = EXIT_CONFIRM_WAIT_SECONDS) -> bool:
         """Press Backspace once and return True only if a real exit loading transition completes."""
         inputs.hold("exit", 0.12, restore=False)
-        if not self.pause(0.35):
+        if not self.pause(0.15):
             return False
 
         modal_clicked = False
@@ -681,13 +740,13 @@ class JusenDockFarmRun(Runtime):
                 if not modal_clicked and self._try_click_exit_modal(frame):
                     modal_clicked = True
                     watch_deadline = time.monotonic() + watch_seconds
-                    if not self.pause(0.35):
+                    if not self.pause(0.18):
                         return False
                     continue
                 if self._wait_exit_loading_finish(time.monotonic()):
-                    return bool(self.pause(0.5))
+                    return bool(self.pause(0.15))
                 return False
-            if not self.pause(0.2):
+            if not self.pause(0.12):
                 return False
         return False
 
@@ -698,7 +757,7 @@ class JusenDockFarmRun(Runtime):
         loading screen begins, so camp minimap matching is only valid *after*
         observing MainDetected disappear into a real loading transition and return.
         """
-        if not self.pause(0.85):
+        if not self.pause(0.25):
             return False
 
         for attempt in range(1, 4):
@@ -711,7 +770,7 @@ class JusenDockFarmRun(Runtime):
                         return False
                     if self._locate_camp(max_radius_px=CAMP_VERIFY_RADIUS_PX) is not None:
                         return True
-                    if not self.pause(0.35):
+                    if not self.pause(0.18):
                         return False
                 # A confirmed exit loading transition already returned to the overworld HUD;
                 # do not press Backspace again or walk backward blindly off the cliff.
@@ -905,7 +964,8 @@ class JusenDockFarmRun(Runtime):
         if int(stats.get("completed_rounds") or 0) <= 0:
             return
         rounds = int(stats["completed_rounds"])
-        detail = f"完成 {rounds} 轮进出幻境刷怪"
+        mode = "龙骨争锋赛" if stats.get("suit") == "dragonbone" else "进出幻境"
+        detail = f"完成 {rounds} 轮{mode}刷怪"
         if not final:
             detail += "（进行中）"
         cap_notes: list[str] = []
@@ -1031,12 +1091,12 @@ class JusenDockFarmRun(Runtime):
         self._toast_tracker.reset()
         last_poll_at = [0.0]
 
-        inputs.wait(0.45, restore=False)
+        inputs.wait(0.12, restore=False)
         self._face_monsters(inputs)
         if self.stopped:
             return
         self._hold_binding(inputs, skill_binding, 0.11)
-        self._wait_and_poll_toasts(inputs, 0.55, stats, last_poll_at=last_poll_at)
+        self._wait_and_poll_toasts(inputs, 0.42, stats, last_poll_at=last_poll_at)
 
         clicks = _BURST_CLICKS + (_BATCH_TAIL_CLICKS if with_batch_tail else ())
         for idx, (hold_s, gap_s) in enumerate(clicks):
@@ -1052,44 +1112,301 @@ class JusenDockFarmRun(Runtime):
                 last_poll_at=last_poll_at,
                 check_center_notice=(idx == len(clicks) - 1),
             )
-        # Brief trailing poll window so late-arriving monster drop toasts settle before opening menus.
-        if not self.stopped:
-            self._wait_and_poll_toasts(inputs, 0.85, stats, last_poll_at=last_poll_at)
+        # Compact trailing poll window (skipped immediately when daily cap is already detected).
+        if not self.stopped and not self._should_stop_on_cap(stats.get("stop_mode", "bling_cap"), stats):
+            self._wait_and_poll_toasts(inputs, 0.35, stats, last_poll_at=last_poll_at)
 
-    def _face_monsters(self, inputs: ForegroundInput) -> None:
-        """Turn the camera toward the camp monsters using the minimap heading.
-
-        The skill and bow fire along the camera, so only the camera matters.
-        Start from the macOS calibration and refine the pixels-per-degree from
-        the measured rotation, so other mouse sensitivities converge too.
-        """
+    def _face_monsters(self, inputs: ForegroundInput, *, bearing=MONSTER_BEARING_DEG,
+                       read_heading=None, tolerance=FACE_MONSTERS_TOLERANCE_DEG) -> bool:
+        """Refine pixels per degree using the observed rotation after each turn."""
         ratio = CAMERA_PIXELS_PER_DEGREE
         previous = None
-        for _ in range(3):
-            pose = self._locate_camp()
-            if pose is None or pose.heading is None or getattr(pose, "heading_confidence", 0.0) < 0.45:
-                self.log("未读到镜头朝向，按原朝向攻击。")
-                return
+        for attempt in range(4):
+            if self.stopped:
+                return False
+            if read_heading is None:
+                pose = self._locate_camp()
+                heading = pose.heading if pose and pose.heading_confidence >= 0.45 else None
+            else:
+                heading = read_heading()
+            if heading is None:
+                self.log("未读到可靠的镜头朝向。")
+                return False
+            delta = heading_difference(bearing, heading)
+            if abs(delta) <= tolerance:
+                return True
+            if attempt == 3:
+                break
             if previous is not None:
                 before, sent = previous
-                turned = heading_difference(pose.heading, before)
+                turned = heading_difference(heading, before)
                 if abs(turned) >= 8 and turned * sent > 0:
                     ratio = max(1.5, min(40.0, sent / turned))
-            delta = heading_difference(MONSTER_BEARING_DEG, pose.heading)
-            if abs(delta) <= FACE_MONSTERS_TOLERANCE_DEG:
-                return
             pixels = max(-MAX_CAMERA_PIXELS, min(MAX_CAMERA_PIXELS, round(delta * ratio)))
-            self.log(
-                f"镜头朝向 {pose.heading:.0f}°，转向怪物方向 {MONSTER_BEARING_DEG:.0f}°（{delta:+.0f}°）。",
-                detail=True,
-            )
+            self.log(f"镜头朝向 {heading:.1f}°，转向 {bearing:.1f}°。", detail=True)
             if not relative_camera(inputs.controller, pixels, 0):
-                self.log("转动镜头失败，按原朝向攻击。")
-                return
-            previous = (pose.heading, pixels)
-            inputs.wait(0.4, restore=False)
+                return False
+            previous = (heading, pixels)
+            inputs.wait(0.18, restore=False)
+        return False
+
+    def _execute_shadow_charge(self, inputs, skill_binding, q_binding, charge_ms, stats):
+        self._toast_tracker.reset()
+        inputs.wait(0.45, restore=False)
+        shadow_staff.ensure_element(self, inputs, skill_binding)
+        if self.stopped:
+            return
+        if not self._face_monsters(inputs):
+            raise NavigationError("未能对准营地怪物，取消影套蓄力。")
+        generation = inputs.generation
+        if stats["completed_rounds"] == 0:
+            self.log("影套首次攻击前长按 Q 1 秒，避免蓄力被打断。", detail=True)
+            self._hold_binding(inputs, q_binding, 1.0)
             if self.stopped:
                 return
+            if inputs.generation != generation:
+                raise NavigationError("影套首次攻击准备期间前台输入中断，已停止。")
+        start = time.monotonic()
+        inputs.hold("attack", charge_ms / 1000, restore=False)
+        elapsed = (time.monotonic() - start) * 1000
+        if inputs.generation != generation:
+            raise NavigationError("影套蓄力期间前台输入中断，已停止。")
+        self.log(f"影套蓄力设定 {charge_ms} 毫秒，长按调用耗时 {elapsed:.1f} 毫秒。", detail=True)
+        last_poll = [0.0]
+        for _ in range(3):
+            self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
+
+    def _apply_plan(self, inputs, plan, *, shadow=False):
+        if not self.ui.ability_page():
+            raise NavigationError("未能打开能力配置页面。")
+        if plan:
+            actions = SimpleNamespace(rt=self, inputs=inputs, event=lambda _: None)
+            helper = Ability(actions, "刷怪", "", "", "farm", "farm")
+            if not helper.change_plan(plan) or not helper.plan_selected():
+                raise NavigationError(f"未能切换到能力方案 {plan}。")
+
+        def selected():
+            return (self.ui.ability_page_visible() and (not plan or helper.plan_selected())
+                    and (not shadow or shadow_staff.staff_selected(self)))
+
+        if shadow:
+            self.check_focus()
+            generation = self._focus_generation
+            shadow_staff.select_staff(self)
+            # Never retry a save on a different plan after a focus change.
+            with self.observe(fresh=True):
+                if not selected():
+                    raise NavigationError("保存前未能确认所选能力方案和法杖，取消保存。")
+                save_box = self.ui.asset("ButtonAbilitySave", image=self.frame())
+            saved = save_box and self.ui.click_box(save_box, focus_generation=generation) and self.pause(0.3)
+        else:
+            saved = self.ui.click_asset("ButtonAbilitySave")
+        if not saved or not self.ui.wait_page(selected):
+            raise NavigationError("未能保存能力配置。")
+        if not self.main():
+            raise NavigationError("切换能力方案后未能返回大世界。")
+        if plan:
+            self.log(f"已启用能力方案 {plan}（{helper.plan_label}）。")
+        if shadow:
+            self.log("已保存影套法杖配置。")
+
+    def _dragon_heading(self):
+        """Read the camera cone without treating a local map match as a movement target."""
+        locator = self._miraland_locator()
+        if locator is None:
+            raise NavigationError("缺少奇迹大陆地图，无法识别镜头朝向。")
+        for _ in range(5):
+            if self.stopped:
+                break
+            frame = self.capture()
+            if frame is not None and self.hit("MaaNikki_MainDetected", image=frame):
+                reference = reference_frame(frame)
+                locator.sync_minimap_center(frame, reference)
+                heading, confidence = locator.camera_heading(reference, *self._dragon_spot.point)
+                if heading is not None and confidence >= 0.45:
+                    return heading
+            self.pause(0.25)
+        raise NavigationError("无法从小地图读取镜头方向，请确认已回到大世界并显示完整小地图。")
+
+    def _dragon_pose(self, radius, *, bearing=None):
+        spot = self._dragon_spot
+        reason = "未定位到龙骨站位"
+        for _ in range(5):
+            if self.stopped:
+                break
+            pose = self._locate_camp(*spot.point, max_radius_px=radius)
+            if pose is None:
+                reason = f"龙骨站位未通过复核，允许偏差 {radius:g}px"
+            elif pose.heading is None or pose.heading_confidence < 0.45:
+                reason = "无法可靠读取龙骨镜头方向"
+            elif bearing is not None and abs(heading_difference(bearing, pose.heading)) > spot.tolerance:
+                reason = f"龙骨镜头方向 {pose.heading:.1f}°，目标 {bearing:.1f}°，允许偏差 {spot.tolerance:g}°"
+            else:
+                return pose
+            self.pause(0.25)
+        raise NavigationError(f"{reason}（{self._describe_pose(*spot.point)}），目标点 {spot.point}。")
+
+    def _prepare_dragon(self, inputs, navigate):
+        spot = self._dragon_spot
+        if navigate and self._locate_camp(*spot.point, max_radius_px=spot.verify_radius, min_score=0.45) is None:
+            self.log(f"从巨森码头前往龙骨刷怪点 {self._dragon_spot.point}…")
+            if not self._run_approach_route(self._dragon_spot.route) or self.stopped:
+                raise NavigationError("巨森码头至龙骨刷怪点的跑图未完成。")
+            focus_game(self, inputs)
+        self._dragon_pose(SKIP_ROUTE_RADIUS_PX)
+        return spot.bearing if spot.bearing is not None else self._dragon_heading()
+
+    def _align_dragon(self, inputs, bearing):
+        if not self._face_monsters(inputs, bearing=bearing, read_heading=self._dragon_heading,
+                                   tolerance=self._dragon_spot.tolerance):
+            raise NavigationError("镜头未回到开刷方向，已停止龙骨攻击。")
+        self._dragon_pose(SKIP_ROUTE_RADIUS_PX, bearing=bearing)
+
+    def _face_dragon_character(self, inputs, bearing):
+        # Turn the character toward the camera heading in place, without WASD.
+        inputs.mouse_down(0)
+        try:
+            inputs.wait(0.2, restore=False)
+        finally:
+            if self.stopped:
+                inputs.release()
+            else:
+                inputs.mouse_up(0)
+        if self.stopped:
+            return
+        self._dragon_pose(SKIP_ROUTE_RADIUS_PX, bearing=bearing)
+
+    def _wait_dragon_return(self):
+        """Ignore the transient HUD between leaving the selector and map loading."""
+        self.log("已退出争锋赛，等待大世界加载并确认小地图定位…", detail=True)
+        deadline = time.monotonic() + 60
+        # The world HUD can appear for a second before the loading screen.
+        # Do not send movement, camera, or combat input during this transition.
+        self.pause(3.0)
+        stable = 0
+        last = frame = None
+        while not self.stopped and time.monotonic() < deadline:
+            frame = self.capture()
+            pose = self._locate_camp(*self._dragon_spot.point, max_radius_px=SKIP_ROUTE_RADIUS_PX,
+                                     frame=frame) if frame is not None else None
+            if pose is None or pose.heading is None or pose.heading_confidence < 0.45:
+                last = None
+                stable = 0
+            else:
+                if last is None or math.hypot(pose.x - last.x, pose.y - last.y) > 1.0:
+                    stable = 0
+                stable += 1
+                last = pose
+                if stable >= 3:
+                    self.log(f"大世界定位已稳定：{self._describe_pose(*self._dragon_spot.point)}。", detail=True)
+                    return
+            self.pause(0.2)
+        if self.stopped:
+            return
+        if frame is None or not self.hit("MaaNikki_MainDetected", image=frame):
+            raise NavigationError("退出争锋赛后等待 60 秒仍未确认大世界主界面，请检查读图进度。")
+        raise NavigationError(f"已返回大世界，但龙骨刷怪点附近的定位或朝向未稳定（{self._describe_pose(*self._dragon_spot.point)}）。")
+
+    def _dragon_round(self, inputs, stats, *, burst_binding: Binding | None = None,
+                      follow_binding: Binding | None = None):
+        bearing = stats["initial_heading"]
+        self._align_dragon(inputs, bearing)
+        if self.stopped:
+            return
+        self.log("正在进入奇迹之冠争锋赛刷新怪物…", detail=True)
+        refresh_monsters(self)
+        self._wait_dragon_return()
+        if self.stopped:
+            return
+        self._dragon_attack(inputs, stats, burst_binding, follow_binding)
+
+    def _opening_burst_ready(self):
+        consecutive = 0
+        for attempt in range(4):
+            if attempt:
+                self.pause(0.2)
+            if self.stopped:
+                return False
+            frame = self.capture()
+            if frame is not None and burst_ready(frame) and self.hit("MaaNikki_MainDetected", image=frame):
+                consecutive += 1
+                if consecutive == 2:
+                    self.log("已确认龙骨大招就绪。", detail=True)
+                    return True
+            else:
+                consecutive = 0
+        self.log("开场未确认大招就绪，跳过攻击，进入争锋赛刷新。")
+        return False
+
+    def _dragon_attack(self, inputs, stats, burst_binding, follow_binding):
+        bearing = stats["initial_heading"]
+        self._align_dragon(inputs, bearing)
+        if self.stopped:
+            return
+        self._face_dragon_character(inputs, bearing)
+        if self.stopped:
+            return
+        burst_key = burst_binding or parse_key("Ctrl")
+        follow_key = follow_binding or parse_key("R")
+        self._toast_tracker.reset()
+        burst_label = _binding_label(burst_key)
+        follow_label = _binding_label(follow_key)
+        self.log(f"已确认龙骨镜头方向，按 {burst_label} 释放大招。", detail=True)
+        self._hold_binding(inputs, burst_key, 0.12)
+        last_poll = [0.0]
+        for _ in range(4):
+            self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
+
+        self._wait_dragon_burst_end(inputs, stats, last_poll)
+        if self.stopped:
+            return
+        self.log(f"龙骨大招释放后按 {follow_label}，等待右上角「心向万灵」。", detail=True)
+        self._hold_binding(inputs, follow_key, 0.12)
+        # R completes the attack. The banner only gates opening the next calendar.
+        if not self._should_stop_on_cap(stats["stop_mode"], stats):
+            self._wait_dragon_spirit(inputs, stats, last_poll, follow_label)
+            if not self.stopped and not self._should_stop_on_cap(stats["stop_mode"], stats):
+                self._wait_and_poll_toasts(
+                    inputs, DRAGON_LANDING_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
+                )
+
+    def _wait_dragon_burst_end(self, inputs, stats, last_poll):
+        """Wait for the HUD to return: the game drops the follow key during the burst cutscene."""
+        deadline = time.monotonic() + DRAGON_BURST_HUD_TIMEOUT_SECONDS
+        stable = 0
+        while not self.stopped and time.monotonic() < deadline:
+            frame = self.capture()
+            if frame is not None and self.hit("MaaNikki_MainDetected", image=frame):
+                stable += 1
+                if stable >= 2:
+                    self._wait_and_poll_toasts(
+                        inputs, DRAGON_BURST_SETTLE_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
+                    )
+                    return
+            else:
+                stable = 0
+            self.pause(0.2)
+        if not self.stopped:
+            self.log("龙骨大招动画后未确认主界面，仍按收尾键继续。", detail=True)
+
+    def _wait_dragon_spirit(self, inputs, stats, last_poll, follow_label):
+        deadline = time.monotonic() + 12
+        while not self.stopped and time.monotonic() < deadline:
+            frame = self.capture()
+            if frame is not None:
+                ready = spirit_visible(self, frame)
+                now = time.monotonic()
+                if now - last_poll[0] >= _TOAST_POLL_MIN_INTERVAL_S:
+                    last_poll[0] = now
+                    self._inspect_drops_and_caps(frame, stats, check_center_notice=True)
+                if self._should_stop_on_cap(stats["stop_mode"], stats):
+                    return
+                if ready:
+                    self.log("已确认「心向万灵」，本轮龙骨攻击完成。", detail=True)
+                    return
+            inputs.wait(0.15, restore=False)
+        if not self.stopped:
+            raise NavigationError(f"按 {follow_label} 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
 
     def _run_batch_reset(
         self,
@@ -1180,27 +1497,66 @@ class JusenDockFarmRun(Runtime):
         stop_mode = str(settings.get("stop_mode") or "bling_cap").strip()
         if stop_mode not in {"bling_cap", "both_cap", "rounds_only"}:
             stop_mode = "bling_cap"
+        suit = settings.get("suit", "goddess")
+        plan = settings.get("ability_plan", 0)
+        if suit not in ("goddess", "dragonbone", "shadow") or type(plan) is not int or plan not in (0, *VALID_ABILITY_PLANS):
+            self.log("刷怪套装或能力方案设置无效。")
+            return False
+        shadow = suit == "shadow"
+        charge_ms = settings.get("charge_ms", 2500)
+        if shadow and (type(charge_ms) is not int or not 100 <= charge_ms <= 8000):
+            self.log("影套蓄力时长应为 100 至 8000 之间的整数毫秒。")
+            return False
+        dragon = suit == "dragonbone"
         navigate = bool(settings.get("navigate", True))
-        route_name = str(settings.get("route") or DEFAULT_ROUTE).strip()
-
-        raw_skill = str(settings.get("skill_key") or "E").strip()
-        try:
-            skill_binding = parse_key(raw_skill)
-        except ValueError as error:
-            self.log(f"战技按键设置无效（{raw_skill}）：{error}")
-            return False
-        raw_q = str(settings.get("q_key") or "").strip()
-        try:
-            q_binding = parse_key(raw_q) if raw_q else self.game_keys.get("falling")
-        except ValueError as error:
-            self.log(f"Q 技能按键设置无效（{raw_q}）：{error}")
-            return False
+        dragon_burst_binding = None
+        dragon_follow_binding = None
+        if dragon:
+            spot_name = settings.get("dragon_spot", "recorded")
+            if not isinstance(spot_name, str) or spot_name not in DRAGON_SPOTS:
+                self.log("龙骨刷怪点设置无效。")
+                return False
+            self._dragon_spot = DRAGON_SPOTS[spot_name]
+            route_name = self._dragon_spot.route
+            raw_burst = str(settings.get("burst_key") or "Ctrl").strip()
+            try:
+                dragon_burst_binding = parse_key(raw_burst)
+            except ValueError as error:
+                self.log(f"龙骨大招按键设置无效（{raw_burst}）：{error}")
+                return False
+            raw_follow = str(settings.get("dragon_r_key") or "").strip()
+            if raw_follow:
+                try:
+                    dragon_follow_binding = parse_key(raw_follow)
+                except ValueError as error:
+                    self.log(f"龙骨收尾按键设置无效（{raw_follow}）：{error}")
+                    return False
+            else:
+                configured = self.game_keys.get("sub_ability") if self.game_keys is not None else None
+                dragon_follow_binding = configured if isinstance(configured, Binding) else parse_key("R")
+        else:
+            route_name = str(settings.get("route") or DEFAULT_ROUTE).strip()
+            raw_skill = str(settings.get("skill_key") or "E").strip()
+            try:
+                skill_binding = parse_key(raw_skill)
+            except ValueError as error:
+                self.log(f"战技按键设置无效（{raw_skill}）：{error}")
+                return False
+            raw_q = str(settings.get("q_key") or "").strip()
+            try:
+                q_binding = parse_key(raw_q) if raw_q else self.game_keys.get("falling")
+            except ValueError as error:
+                self.log(f"Q 技能按键设置无效（{raw_q}）：{error}")
+                return False
 
         if not inputs_allowed():
-            self.log("巨森码头刷怪需要通过前台鼠标左键执行弓箭净化攻击，请确认当前连接使用前台输入模式（Seize）。")
+            self.log("巨森码头刷怪需要前台输入，请确认当前连接使用前台输入模式（Seize）。")
             return False
 
         stats = {
+            "suit": suit,
+            "ability_plan": plan,
+            "stop_mode": stop_mode,
             "completed_rounds": 0,
             "failed_realm_cycles": 0,
             "revive_recoveries": 0,
@@ -1228,7 +1584,7 @@ class JusenDockFarmRun(Runtime):
         fg_inputs: ForegroundInput | None = None
         previous_inputs = self.navigation_inputs
         fg_scope = (
-            self.foreground_task("巨森码头刷怪需要前台执行神女套装战斗攻击")
+            self.foreground_task("巨森码头刷怪需要前台执行战斗攻击")
             if self.background_mode()
             else nullcontext()
         )
@@ -1245,54 +1601,78 @@ class JusenDockFarmRun(Runtime):
                     self.log("未能确认大世界主界面，无法开始巨森码头刷怪。")
                     return False
 
+                if dragon:
+                    stats["initial_heading"] = self._prepare_dragon(fg_inputs, navigate)
+                    label = "神女营地" if spot_name == "camp" else "录制点位"
+                    self.log(f"龙骨已到达{label}，攻击方向 {stats['initial_heading']:.1f}°。")
+                if plan or shadow:
+                    self._apply_plan(fg_inputs, plan, shadow=shadow)
+                if shadow:
+                    stats["charge_ms"] = charge_ms
+
                 # Read initial Bling balance via Backpack so Adventure Report records exact gain.
                 self._sync_bling_balance(stats, stage="初始")
 
-                # Step 1: Reach the Jusen Dock camp (or verify player is already there).
-                already_at_camp = self._locate_camp(max_radius_px=SKIP_ROUTE_RADIUS_PX) is not None
-                if navigate:
-                    if already_at_camp:
-                        self.log("检测到已位于巨森码头刷怪营地，直接开始循环刷怪。")
-                        self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
+                if dragon:
+                    self.log(f"先检查龙骨大招，就绪时先释放一次，再进行最多 {max_rounds} 轮争锋赛刷怪。", live=True)
+                    if not self.stopped and self._opening_burst_ready():
+                        self._dragon_attack(fg_inputs, stats, dragon_burst_binding, dragon_follow_binding)
+                        if not self.stopped and self._should_stop_on_cap(stop_mode, stats):
+                            stats["stop_reason"] = "daily_cap_reached"
+                            self.log("开场攻击已达到今日获取上限，自动结束。")
+                else:
+                    # Step 1: Reach the Jusen Dock camp (or verify player is already there).
+                    already_at_camp = self._locate_camp(max_radius_px=SKIP_ROUTE_RADIUS_PX) is not None
+                    if navigate:
+                        if already_at_camp:
+                            self.log("检测到已位于巨森码头刷怪营地，直接开始循环刷怪。")
+                            self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
+                        else:
+                            self.log(f"当前不在巨森码头刷怪点（{self._describe_pose()}），准备传送并跑图前往。", detail=True)
+                            nav_ok = self._run_approach_route(route_name)
+                            focus_game(self, fg_inputs)
+                            if self.stopped:
+                                stats["stop_reason"] = "stopped"
+                                return False
+                            pose = self._locate_camp(max_radius_px=POST_ROUTE_RADIUS_PX)
+                            if not nav_ok and pose is None:
+                                stats["stop_reason"] = "navigation_failed"
+                                self.log("前往巨森码头刷怪营地失败，任务停止。")
+                                return False
+                            if pose is None:
+                                stats["stop_reason"] = "post_route_not_at_camp"
+                                self.log(f"路线结束但未确认抵达巨森码头刷怪点（{self._describe_pose()}），任务停止。")
+                                return False
+                            if math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
+                                self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
                     else:
-                        self.log(f"当前不在巨森码头刷怪点（{self._describe_pose()}），准备传送并跑图前往。", detail=True)
-                        nav_ok = self._run_approach_route(route_name)
-                        focus_game(self, fg_inputs)
-                        if self.stopped:
-                            stats["stop_reason"] = "stopped"
-                            return False
-                        pose = self._locate_camp(max_radius_px=POST_ROUTE_RADIUS_PX)
-                        if not nav_ok and pose is None:
-                            stats["stop_reason"] = "navigation_failed"
-                            self.log("前往巨森码头刷怪营地失败，任务停止。")
-                            return False
+                        pose = self._locate_camp(max_radius_px=MANUAL_START_RADIUS_PX)
                         if pose is None:
-                            stats["stop_reason"] = "post_route_not_at_camp"
-                            self.log(f"路线结束但未确认抵达巨森码头刷怪点（{self._describe_pose()}），任务停止。")
+                            stats["stop_reason"] = "not_near_camp"
+                            self.log(
+                                "未检测到角色位于巨森码头刷怪营地附近，已停止任务；"
+                                "请将「起点方式」改为自动传送并前往营地，或手动走到营地后再试。"
+                            )
                             return False
                         if math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
                             self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
-                else:
-                    pose = self._locate_camp(max_radius_px=MANUAL_START_RADIUS_PX)
-                    if pose is None:
-                        stats["stop_reason"] = "not_near_camp"
-                        self.log(
-                            "未检测到角色位于巨森码头刷怪营地附近，已停止任务；"
-                            "请将「起点方式」改为自动传送并前往营地，或手动走到营地后再试。"
-                        )
-                        return False
-                    if math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
-                        self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
 
-                self.log(
-                    f"开始巨森码头刷怪（需已装备神女套装「生于无瑕」；目标最多 {max_rounds} 轮，"
-                    f"每 {batch_size} 轮回退按 Q 并回正站位）…",
-                    live=True,
-                )
+                    # Home and Sea of Stars lack the combat HUD. Check only after camp arrival.
+                    if shadow:
+                        shadow_staff.ensure_element(self, fg_inputs, skill_binding)
+                        if self.stopped:
+                            return False
+
+                    strategy = f"影套法杖蓄力 {charge_ms} 毫秒" if shadow else "需已装备神女套装「生于无瑕」"
+                    self.log(
+                        f"开始巨森码头刷怪（{strategy}；目标最多 {max_rounds} 轮，"
+                        f"每 {batch_size} 轮回退按 Q 并回正站位）…",
+                        live=True,
+                    )
 
                 consecutive_realm_failures = 0
                 last_progress_round = 0
-                while stats["completed_rounds"] < max_rounds:
+                while stats["completed_rounds"] < max_rounds and stats["stop_reason"] != "daily_cap_reached":
                     if self.stopped:
                         stats["stop_reason"] = "stopped"
                         break
@@ -1308,74 +1688,85 @@ class JusenDockFarmRun(Runtime):
                             live=True,
                         )
 
-                    if not self._recover_camp_position(
-                        fg_inputs,
-                        route_name=route_name,
-                        navigate=navigate,
-                        stats=stats,
-                    ):
-                        stats["stop_reason"] = "stopped" if self.stopped else "camp_position_lost"
-                        return False
-
-                    enter_state = self._enter_jihua_realm()
-                    if enter_state == "stopped":
-                        stats["stop_reason"] = "stopped"
-                        break
-                    if enter_state == "map_redirect":
-                        stats["stop_reason"] = "map_redirect"
-                        self.log("前往素材激化幻境时跳转到大地图（当前可能不在奇迹大陆），任务停止。")
-                        return False
-                    if enter_state != "entered":
-                        consecutive_realm_failures += 1
-                        stats["failed_realm_cycles"] += 1
-                        if enter_state == "not_loaded":
-                            self.log(
-                                f"点击前往后未触发进入素材激化幻境读图"
-                                f"（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次），准备重试。"
-                            )
-                        else:
-                            self.log(
-                                f"进入素材激化幻境失败（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
-                            )
-                        if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
-                            stats["stop_reason"] = "realm_enter_failed"
+                    is_batch_end = (next_round % batch_size == 0) and (next_round < max_rounds)
+                    if dragon:
+                        self._dragon_round(
+                            fg_inputs,
+                            stats,
+                            burst_binding=dragon_burst_binding,
+                            follow_binding=dragon_follow_binding,
+                        )
+                    else:
+                        if not self._recover_camp_position(
+                            fg_inputs,
+                            route_name=route_name,
+                            navigate=navigate,
+                            stats=stats,
+                        ):
+                            stats["stop_reason"] = "stopped" if self.stopped else "camp_position_lost"
                             return False
-                        if enter_state == "realm_blocked":
-                            self._recover_blocked_realm_entry(
-                                fg_inputs,
-                                route_name=route_name,
-                                navigate=navigate,
-                                stats=stats,
-                                attempt_num=consecutive_realm_failures,
-                            )
-                        else:
-                            self.main()
-                            self.pause(1.0)
-                        continue
 
-                    if not self._exit_jihua_to_camp(fg_inputs):
-                        if self.stopped:
+                        enter_state = self._enter_jihua_realm()
+                        if enter_state == "stopped":
                             stats["stop_reason"] = "stopped"
                             break
-                        consecutive_realm_failures += 1
-                        stats["failed_realm_cycles"] += 1
-                        self.diagnostic("jusen_dock_exit_failed", "退出素材激化幻境后未能确认回到巨森码头营地")
-                        self.log(
-                            f"退出素材激化幻境后未确认回到营地（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
-                        )
-                        if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
-                            stats["stop_reason"] = "realm_exit_failed"
+                        if enter_state == "map_redirect":
+                            stats["stop_reason"] = "map_redirect"
+                            self.log("前往素材激化幻境时跳转到大地图（当前可能不在奇迹大陆），任务停止。")
                             return False
-                        continue
+                        if enter_state != "entered":
+                            consecutive_realm_failures += 1
+                            stats["failed_realm_cycles"] += 1
+                            if enter_state == "not_loaded":
+                                self.log(
+                                    f"点击前往后未触发进入素材激化幻境读图"
+                                    f"（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次），准备重试。"
+                                )
+                            else:
+                                self.log(
+                                    f"进入素材激化幻境失败（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
+                                )
+                            if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
+                                stats["stop_reason"] = "realm_enter_failed"
+                                return False
+                            if enter_state == "realm_blocked":
+                                self._recover_blocked_realm_entry(
+                                    fg_inputs,
+                                    route_name=route_name,
+                                    navigate=navigate,
+                                    stats=stats,
+                                    attempt_num=consecutive_realm_failures,
+                                )
+                            else:
+                                self.main()
+                                self.pause(1.0)
+                            continue
 
-                    consecutive_realm_failures = 0
-                    is_batch_end = (next_round % batch_size == 0) and (next_round < max_rounds)
-                    self._execute_combat_burst(
-                        fg_inputs,
-                        skill_binding=skill_binding,
-                        with_batch_tail=is_batch_end,
-                        stats=stats,
-                    )
+                        if not self._exit_jihua_to_camp(fg_inputs):
+                            if self.stopped:
+                                stats["stop_reason"] = "stopped"
+                                break
+                            consecutive_realm_failures += 1
+                            stats["failed_realm_cycles"] += 1
+                            self.diagnostic("jusen_dock_exit_failed", "退出素材激化幻境后未能确认回到巨森码头营地")
+                            self.log(
+                                f"退出素材激化幻境后未确认回到营地（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
+                            )
+                            if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
+                                stats["stop_reason"] = "realm_exit_failed"
+                                return False
+                            continue
+
+                        consecutive_realm_failures = 0
+                        if shadow:
+                            self._execute_shadow_charge(fg_inputs, skill_binding, q_binding, charge_ms, stats)
+                        else:
+                            self._execute_combat_burst(
+                                fg_inputs,
+                                skill_binding=skill_binding,
+                                with_batch_tail=is_batch_end,
+                                stats=stats,
+                            )
                     if self.stopped:
                         stats["stop_reason"] = "stopped"
                         break
@@ -1397,7 +1788,8 @@ class JusenDockFarmRun(Runtime):
                         break
 
                     if is_batch_end:
-                        self._run_batch_reset(fg_inputs, q_binding=q_binding)
+                        if not dragon:
+                            self._run_batch_reset(fg_inputs, q_binding=q_binding)
                         if not self.stopped and not post_cap_bling_synced:
                             self._sync_bling_balance(stats, stage=f"第 {stats['completed_rounds']} 轮")
                             if stats["bling_capped"]:
@@ -1425,6 +1817,7 @@ class JusenDockFarmRun(Runtime):
                 self.log(f"巨森码头刷怪停止：{error}")
             return False
         finally:
+            self._locator = None
             self.navigation_inputs = previous_inputs
             if fg_inputs is not None:
                 try:
@@ -1440,7 +1833,6 @@ class JusenDockFarmRun(Runtime):
                     "bling_gain": self._effective_bling_gain(stats),
                     "target_rounds": max_rounds,
                     "batch_size": batch_size,
-                    "stop_mode": stop_mode,
                     "navigate": navigate,
                     "route": route_name,
                 })

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Gift, RefreshCw } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
@@ -6,6 +6,8 @@ import clsx from 'clsx';
 import { isTauri } from '@/utils/paths';
 import { useAccountStateStore } from '@/stores/accountStateStore';
 import type { OptionValue } from '@/types/interface';
+
+type RedeemServer = 'cn' | 'global';
 
 interface SyncedRedeemCode {
   code: string;
@@ -18,10 +20,11 @@ interface SyncedRedeemCodesResponse {
   codes: SyncedRedeemCode[];
   synced_at: string;
   online: boolean;
+  server?: string;
   warnings: string[];
 }
 
-const cacheByMode = new Map<boolean, SyncedRedeemCodesResponse>();
+const cacheByKey = new Map<string, SyncedRedeemCodesResponse>();
 
 function parseManualExtra(raw: string): string[] {
   const tokens = raw.trim().split(/[,，;；\s]+/);
@@ -31,8 +34,9 @@ function parseManualExtra(raw: string): string[] {
     if (
       cleaned.length >= 3 &&
       cleaned.length <= 32 &&
-      /^[A-Za-z0-9\u4e00-\u9fff.]+$/.test(cleaned) &&
-      !/^[\d.]+$/.test(cleaned)
+      /^[A-Za-z0-9\u4e00-\u9fff.&_-]+$/.test(cleaned) &&
+      !/^[\d.]+$/.test(cleaned) &&
+      !/(?<!\d)\.|\.(?!\d)/.test(cleaned)
     ) {
       result.push(cleaned);
     }
@@ -41,38 +45,60 @@ function parseManualExtra(raw: string): string[] {
 }
 
 export function RedeemCodesPanel({ values }: { values: Record<string, OptionValue> }) {
+  const serverVal = values.RedeemCodesServer;
+  const server: RedeemServer =
+    serverVal?.type === 'select' && serverVal.caseName === 'Global' ? 'global' : 'cn';
+  const serverLabel = server === 'global' ? '国际服' : '国服';
   const onlineVal = values.RedeemCodesOnline;
   const online = onlineVal?.type === 'switch' ? onlineVal.value : true;
   const extraVal = values.RedeemCodesExtra;
   const extraRaw = extraVal?.type === 'input' ? String(extraVal.values.Text ?? '') : '';
+  const cacheKey = `${server}:${online}`;
 
   const account = useAccountStateStore((s) => s.data);
-  const [data, setData] = useState<SyncedRedeemCodesResponse | null>(() => cacheByMode.get(online) ?? null);
+  const [data, setData] = useState<SyncedRedeemCodesResponse | null>(
+    () => cacheByKey.get(cacheKey) ?? null,
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
 
   const loadCodes = useCallback(
     async (force = false) => {
       if (!isTauri()) return;
-      if (!force && cacheByMode.has(online)) {
-        setData(cacheByMode.get(online)!);
+      const reqId = ++reqIdRef.current;
+      if (!force && cacheByKey.has(cacheKey)) {
+        setData(cacheByKey.get(cacheKey)!);
+        setLoading(false);
         setError(null);
         return;
+      }
+      if (!force) {
+        setData(null);
       }
       setLoading(true);
       setError(null);
       try {
-        const res = await invoke<SyncedRedeemCodesResponse>('get_synced_redeem_codes', { online });
-        cacheByMode.set(online, res);
-        setData(res);
+        const res = await invoke<SyncedRedeemCodesResponse>('get_synced_redeem_codes', {
+          online,
+          server,
+        });
+        cacheByKey.set(cacheKey, res);
+        if (reqId === reqIdRef.current) {
+          setData(res);
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        if (reqId === reqIdRef.current) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        setLoading(false);
+        if (reqId === reqIdRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [online],
+    [cacheKey, online, server],
   );
 
   useEffect(() => {
@@ -149,6 +175,9 @@ export function RedeemCodesPanel({ values }: { values: Record<string, OptionValu
         <div className="flex min-w-0 items-center gap-1.5">
           <Gift className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span className="font-medium text-text-primary">当前同步到的兑换码</span>
+          <span className="rounded bg-bg-primary px-1.5 py-0.5 text-[10px] text-text-secondary">
+            {serverLabel}
+          </span>
           {!loading && data && (
             <span className="tabular-nums text-[11px] text-text-muted">
               {mergedRows.length === 0
@@ -182,10 +211,10 @@ export function RedeemCodesPanel({ values }: { values: Record<string, OptionValu
         <div className="px-3 py-2.5 text-[11px] text-warning">同步失败：{error}</div>
       ) : mergedRows.length === 0 ? (
         <div className="px-3 py-3 text-center text-[11px] text-text-muted">
-          当前暂无未过期的公开兑换码，可在上方「补充兑换码」中手动填写。
+          当前暂无未过期的{serverLabel}公开兑换码，可在上方「补充兑换码」中手动填写。
         </div>
       ) : (
-        <div className="divide-y divide-border/70">
+        <div className="max-h-72 divide-y divide-border/70 overflow-y-auto">
           {mergedRows.map((row) => (
             <div
               key={row.code}

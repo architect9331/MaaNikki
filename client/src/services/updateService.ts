@@ -1,21 +1,29 @@
 // MirrorChyan / GitHub 更新检查服务
 // API 文档: https://github.com/MirrorChyan/docs
 
-import type { DownloadProgress, UpdateInfo } from '@/stores/appStore';
-import type { FullUpdatePackage } from '@/stores/types';
-import { useAppStore } from '@/stores/appStore';
+import type { DownloadProgress, FullUpdatePackage, UpdateInfo } from '@/stores/types';
+import { useConfigStore } from '@/stores/configStore';
+import { useRuntimeStore } from '@/stores/runtimeStore';
 import type { ProxySettings, UpdateChannel } from '@/types/config';
 import { loggers } from '@/utils/logger';
 import { getCacheDir, joinPath } from '@/utils/paths';
+import {
+  compareVersions,
+  getCurrentAppVersion,
+  isDebugVersion,
+  isPrereleaseVersion,
+  isValidVersion,
+} from '@/utils/version';
 import { invoke } from '@tauri-apps/api/core';
 import { dirname } from '@tauri-apps/api/path';
 import { exists } from '@tauri-apps/plugin-fs';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
-import * as semver from 'semver';
 
 import { backupConfigBeforeUpdate } from './configService';
 import { downloadWithProxy } from './proxyService';
+
+export { isDebugVersion };
 
 const log = loggers.app;
 
@@ -133,7 +141,7 @@ interface GitHubAsset {
 
 // 获取操作系统类型（以后端真实 OS 为准；后端未知时回退到浏览器平台，仅纯前端 dev 预览）
 function getOS(): string {
-  const os = useAppStore.getState().backendOS;
+  const os = useRuntimeStore.getState().backendOS;
   if (os === 'windows') return 'windows';
   if (os === 'macos') return 'darwin';
   if (os === 'linux') return 'linux';
@@ -160,7 +168,7 @@ let cachedArchPromise: Promise<string> | null = null;
 async function getArch(): Promise<string> {
   if (!cachedArchPromise) {
     cachedArchPromise = (async () => {
-      let raw = useAppStore.getState().backendArch;
+      let raw = useRuntimeStore.getState().backendArch;
       if (!raw) raw = await invoke<string>('get_arch');
       const normalized = raw.toLowerCase();
       if (normalized === 'x86_64' || normalized === 'x64' || normalized === 'amd64') {
@@ -177,6 +185,18 @@ async function getArch(): Promise<string> {
   }
 
   return cachedArchPromise;
+}
+
+/**
+ * 校验更新下载 URL 必须为合法 HTTPS 且不包含内嵌凭据
+ */
+function isValidHttpsUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -224,7 +244,7 @@ function getArchAliases(arch: string): string[] {
 
 // 构建 User-Agent 字符串
 async function buildUserAgent(): Promise<string> {
-  const version = typeof __MXU_VERSION__ !== 'undefined' ? __MXU_VERSION__ : 'unknown';
+  const version = getCurrentAppVersion();
   const os = getOS();
   const arch = await getArch();
 
@@ -378,9 +398,13 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
     filesize,
     sha256,
   } = data.data;
-  const checksum = sha256?.replace(/^sha256:/i, '').toLowerCase();
-  const usableUrl = !sha256 || (checksum && /^[a-f0-9]{64}$/.test(checksum)) ? downloadUrl : undefined;
-  if (downloadUrl && !usableUrl) log.warn('Mirror酱下载校验值无效，改用免费线路');
+  const checksum = sha256?.trim().replace(/^sha256:/i, '').toLowerCase();
+  const hasValidChecksum = Boolean(checksum && /^[0-9a-f]{64}$/i.test(checksum));
+  const hasValidUrl = Boolean(downloadUrl && isValidHttpsUrl(downloadUrl));
+  const usableUrl = hasValidUrl && hasValidChecksum ? downloadUrl : undefined;
+  if (downloadUrl && !usableUrl) {
+    log.warn('Mirror酱下载地址或 SHA-256 校验值无效，改用免费线路');
+  }
 
   // 比较版本号判断是否有更新
   const hasUpdate = compareVersions(version_name, currentVersion) > 0;
@@ -402,67 +426,6 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
     filename,
     downloadSource: usableUrl ? 'mirrorchyan' : undefined,
   };
-}
-
-/**
- * 判断是否为非正式版本（不进行自动更新）
- * 非正式版本定义：
- * - 版本号为 "DEBUG_VERSION"
- * - 版本号包含预发布标签，且不是 beta 或 rc（如 v2.0.2-ci.123、v1.0.0-alpha.1）
- */
-export function isDebugVersion(version: string | undefined): boolean {
-  if (!version) return false;
-  if (version === 'DEBUG_VERSION') return true;
-
-  const normalized = version.replace(/^v/i, '');
-
-  // 优先尝试完整解析（保留预发布标签如 -ci.123、-beta.1）
-  const parsed = semver.parse(normalized);
-  if (parsed) {
-    if (parsed.prerelease.length > 0) {
-      const UPDATEABLE_TAGS = ['beta', 'rc'];
-      const isUpdateable = parsed.prerelease.some(
-        (tag) => typeof tag === 'string' && UPDATEABLE_TAGS.includes(tag),
-      );
-      return !isUpdateable;
-    }
-    return false;
-  }
-
-  return false;
-}
-
-/**
- * 比较版本号（使用 semver 库处理预发布版本）
- * @returns 正数表示 v1 > v2，负数表示 v1 < v2，0 表示相等
- */
-function compareVersions(v1: string, v2: string): number {
-  // 移除 v 前缀
-  const normalize = (v: string) => v.replace(/^v/i, '');
-
-  const normalized1 = normalize(v1);
-  const normalized2 = normalize(v2);
-
-  // 优先尝试直接解析为有效的 semver 版本（保留预发布标签如 -beta.1）
-  const valid1 = semver.valid(normalized1);
-  const valid2 = semver.valid(normalized2);
-
-  if (valid1 && valid2) {
-    // 两个都是有效的 semver 版本，直接比较
-    // semver 规范：1.6.0 > 1.6.0-beta.1（正式版大于预发布版）
-    return semver.compare(valid1, valid2);
-  }
-
-  // 如果有一个不是有效的 semver，尝试用 coerce 解析（会丢失预发布标签）
-  const coerced1 = valid1 || semver.coerce(normalized1)?.version;
-  const coerced2 = valid2 || semver.coerce(normalized2)?.version;
-
-  if (coerced1 && coerced2) {
-    return semver.compare(coerced1, coerced2);
-  }
-
-  // 如果 semver 完全无法解析，回退到字符串比较
-  return normalized1.localeCompare(normalized2);
 }
 
 /**
@@ -696,7 +659,7 @@ export async function getGitHubDownloadUrl(
   if (release) {
     // API 请求成功，使用 assets 匹配
     const asset = await matchGitHubAsset(release.assets);
-    if (asset) {
+    if (asset && isValidHttpsUrl(asset.browser_download_url)) {
       log.info(`匹配到 GitHub 下载文件: ${asset.name}`);
       return {
         url: asset.browser_download_url,
@@ -790,6 +753,11 @@ export async function downloadUpdate(
   }
 
   const { url, savePath, totalSize, sha256, onProgress, proxySettings } = options;
+
+  if (!isValidHttpsUrl(url)) {
+    log.error('拒绝非 HTTPS 或无效的更新下载地址');
+    return { success: false };
+  }
 
   log.info(`开始下载更新: ${new URL(url).host}`);
   log.info(`保存路径: ${savePath}`);
@@ -905,11 +873,11 @@ async function checkGitHubUpdate(options: CheckAndDownloadOptions, targetVersion
   });
   const candidates = releases
     .filter(
-      (release) => !release.draft && semver.valid(release.tag_name.replace(/^v/i, ''))
+      (release) => !release.draft && isValidVersion(release.tag_name)
         && !isDebugVersion(release.tag_name)
         && (targetVersion
           ? compareVersions(release.tag_name, targetVersion) === 0
-          : channel !== 'stable' || !semver.prerelease(release.tag_name.replace(/^v/i, ''))),
+          : channel !== 'stable' || !isPrereleaseVersion(release.tag_name)),
     )
     .sort((a, b) => compareVersions(b.tag_name, a.tag_name));
 
@@ -924,6 +892,14 @@ async function checkGitHubUpdate(options: CheckAndDownloadOptions, targetVersion
         && item.size > 0 && item.size < asset.size)
       : undefined;
     const selected = patch || asset;
+    if (!isValidHttpsUrl(selected.browser_download_url)) {
+      log.warn(`跳过非 HTTPS 的 GitHub 资源地址: ${selected.name}`);
+      continue;
+    }
+    const validFullPackage =
+      patch && isValidHttpsUrl(asset.browser_download_url)
+        ? { url: asset.browser_download_url, filename: asset.name, size: asset.size }
+        : undefined;
     if (patch) log.info(`选择增量更新: ${baseVersion} → ${version}，${patch.size} 字节`);
     log.info(`GitHub 更新检查完成: 最新版本=${release.tag_name}, 有更新=${hasUpdate}`);
     return {
@@ -936,7 +912,7 @@ async function checkGitHubUpdate(options: CheckAndDownloadOptions, targetVersion
       channel: release.prerelease ? 'beta' : 'stable',
       updateType: patch ? 'incremental' : 'full',
       downloadSource: 'github',
-      fullPackage: patch ? { url: asset.browser_download_url, filename: asset.name, size: asset.size } : undefined,
+      fullPackage: validFullPackage,
     };
   }
   log.warn('GitHub 未找到适合当前系统和架构的更新包');
@@ -1166,18 +1142,19 @@ async function installUpdatePackage(options: InstallUpdateOptions): Promise<bool
       // A patch alone is not a runnable application. Recover using the full
       // archive, including when the baseline changed after it was downloaded.
       await invoke('cleanup_extract_dir', { extractDir }).catch(() => {});
-      const state = useAppStore.getState();
+      const configState = useConfigStore.getState();
+      const runtimeState = useRuntimeStore.getState();
       let full = options.fullPackage;
       // Mirror酱 uses ordinary archive names for patches. Resolve a complete
       // package only when recovery is needed, without delaying its download.
-      if (!full && state.projectInterface?.github) {
+      if (!full && configState.projectInterface?.github) {
         try {
           full = await getGitHubDownloadUrl({
-            githubUrl: state.projectInterface.github,
+            githubUrl: configState.projectInterface.github,
             targetVersion: newVersion,
-            githubPat: state.mirrorChyanSettings.githubPat || undefined,
-            proxyUrl: state.proxySettings?.url,
-            projectName: state.projectInterface.name,
+            githubPat: configState.mirrorChyanSettings.githubPat || undefined,
+            proxyUrl: configState.proxySettings?.url,
+            projectName: configState.projectInterface.name,
           }) || undefined;
         } catch {
           log.warn('完整更新包查询失败');
@@ -1189,18 +1166,18 @@ async function installUpdatePackage(options: InstallUpdateOptions): Promise<bool
       const fullPath = await getUpdateSavePath(full.filename);
       const result = await downloadUpdate({
         url: full.url, savePath: fullPath, totalSize: full.size,
-        proxySettings: state.proxySettings,
+        proxySettings: configState.proxySettings,
       });
       if (!result.success) throw new Error('完整更新包下载失败，请重新检查更新');
-      state.setDownloadSavePath(result.actualSavePath);
-      if (state.updateInfo) state.setUpdateInfo({
-        ...state.updateInfo, updateType: 'full', fileSize: full.size,
+      runtimeState.setDownloadSavePath(result.actualSavePath);
+      if (runtimeState.updateInfo) runtimeState.setUpdateInfo({
+        ...runtimeState.updateInfo, updateType: 'full', fileSize: full.size,
         filename: full.filename, downloadUrl: full.url, fullPackage: undefined,
         downloadSource: 'github', sha256: undefined,
       });
       savePendingUpdateInfo({
-        versionName: newVersion, releaseNote: state.updateInfo?.releaseNote || '',
-        channel: state.updateInfo?.channel, downloadSavePath: result.actualSavePath,
+        versionName: newVersion, releaseNote: runtimeState.updateInfo?.releaseNote || '',
+        channel: runtimeState.updateInfo?.channel, downloadSavePath: result.actualSavePath,
         fileSize: full.size, updateType: 'full', downloadSource: 'github', timestamp: Date.now(),
       });
       return installUpdatePackage({

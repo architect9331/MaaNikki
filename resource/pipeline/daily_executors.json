@@ -16,7 +16,9 @@
     "expected": ".+",
     "threshold": 0.65,
     "order_by": "Horizontal",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_QuickCount": {
     "recognition": "OCR",
@@ -29,7 +31,9 @@
     "expected": "^\\s*[0-9]+\\s*[/／]\\s*[0-9]+\\s*$",
     "threshold": 0.75,
     "action": "DoNothing",
-    "attach": {}
+    "attach": {},
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_JihuaCount": {
     "recognition": "OCR",
@@ -42,7 +46,9 @@
     "expected": "^[0-9]+(?:\\.0+)?(?:[kK][gG])?$",
     "threshold": 0.8,
     "action": "DoNothing",
-    "attach": {}
+    "attach": {},
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Zhaoxi_DailySettings": {
     "recognition": "DirectHit",
@@ -52,7 +58,9 @@
       "auto_complete": true,
       "allow_energy": true,
       "delete_photo": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_DailySettings": {
     "recognition": "DirectHit",
@@ -61,7 +69,9 @@
     "custom_action_param": {
       "delete_photo": false,
       "chat_text": "1"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Zhaoxi_DailyEnergy": {
     "recognition": "DirectHit",
@@ -69,7 +79,9 @@
     "custom_action": "nikki.daily_config",
     "custom_action_param": {
       "value": true
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Zhaoxi_DailyPhoto": {
     "recognition": "DirectHit",
@@ -77,7 +89,9 @@
     "custom_action": "nikki.daily_config",
     "custom_action_param": {
       "value": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_DailyForceCrystal": {
     "recognition": "DirectHit",
@@ -85,7 +99,9 @@
     "custom_action": "nikki.daily_config",
     "custom_action_param": {
       "value": true
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_DailyPhoto": {
     "recognition": "DirectHit",
@@ -93,7 +109,9 @@
     "custom_action": "nikki.daily_config",
     "custom_action_param": {
       "value": false
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_DailyChatText": {
     "recognition": "DirectHit",
@@ -101,7 +119,9 @@
     "custom_action": "nikki.daily_config",
     "custom_action_param": {
       "value": "1"
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Zhaoxi_DailyLayout": {
     "recognition": "DirectHit",
@@ -136,7 +156,9 @@
         685,
         75
       ]
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_DailyLayout": {
     "recognition": "DirectHit",
@@ -175,7 +197,9 @@
         735,
         65
       ]
-    }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_InspirationTitle": {
     "recognition": "OCR",
@@ -186,7 +210,9 @@
       50
     ],
     "expected": "^每日灵感$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_ZhaoxiTab": {
     "recognition": "OCR",
@@ -197,7 +223,9 @@
       62
     ],
     "expected": "朝夕心愿",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_XinghaiTab": {
     "recognition": "OCR",
@@ -208,7 +236,22 @@
       62
     ],
     "expected": "星海拾光",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_Daily_TopTabs": {
+    "recognition": "OCR",
+    "roi": [
+      460,
+      5,
+      355,
+      62
+    ],
+    "expected": "朝夕心愿|星海拾光",
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_RefreshHint": {
     "recognition": "OCR",
@@ -219,7 +262,9 @@
       42
     ],
     "expected": "每日4点刷新",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Zhaoxi_DailyReady": {
     "recognition": "Custom",
@@ -228,7 +273,9 @@
       "tab": "zhaoxi"
     },
     "action": "DoNothing",
-    "timeout": 4000
+    "timeout": 4000,
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_DailyReady": {
     "recognition": "Custom",
@@ -237,7 +284,9 @@
       "tab": "xinghai"
     },
     "action": "DoNothing",
-    "timeout": 4000
+    "timeout": 4000,
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Zhaoxi_DailyFinished": {
     "recognition": "TemplateMatch",
@@ -249,7 +298,9 @@
     ],
     "template": "game/daily/zhaoxi_finished.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_DailyFinished": {
     "recognition": "TemplateMatch",
@@ -261,30 +312,56 @@
     ],
     "template": "game/daily/xinghai_finished.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_PhotoReady": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_Daily_PhotoTitle", "MaaNikki_Daily_PhotoModeTab"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_Daily_PhotoTitle",
+      "MaaNikki_Daily_PhotoModeTab"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_PhotoTitle": {
     "recognition": "OCR",
-    "roi": [70, 15, 220, 40],
+    "roi": [
+      70,
+      15,
+      220,
+      40
+    ],
     "expected": "大喵相机",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_PhotoModeTab": {
     "recognition": "TemplateMatch",
-    "roi": [520, 18, 150, 52],
+    "roi": [
+      520,
+      18,
+      150,
+      52
+    ],
     "template": "game/daily/camera_mode_tab.png",
     "threshold": 0.85,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_PhotoTaken": {
     "recognition": "Or",
-    "any_of": ["MaaNikki_Daily_PhotoTakenIcon", "MaaNikki_Daily_PhotoDelete"],
-    "action": "DoNothing"
+    "any_of": [
+      "MaaNikki_Daily_PhotoTakenIcon",
+      "MaaNikki_Daily_PhotoDelete"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_PhotoTakenIcon": {
     "recognition": "TemplateMatch",
@@ -296,7 +373,9 @@
     ],
     "template": "game/daily/photo_taken.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_PhotoDelete": {
     "recognition": "TemplateMatch",
@@ -308,7 +387,9 @@
     ],
     "template": "game/daily/photo_delete.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_PhotoDeleteConfirm": {
     "recognition": "TemplateMatch",
@@ -320,7 +401,9 @@
     ],
     "template": "game/daily/photo_delete_confirm.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_ItemSetting": {
     "recognition": "TemplateMatch",
@@ -332,7 +415,9 @@
     ],
     "template": "game/daily/item_setting.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_ItemFinish": {
     "recognition": "TemplateMatch",
@@ -344,7 +429,9 @@
     ],
     "template": "game/daily/item_finish.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_ItemCategory": {
     "recognition": "TemplateMatch",
@@ -356,7 +443,9 @@
     ],
     "template": "game/daily/item_category.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_CantPlace": {
     "recognition": "TemplateMatch",
@@ -368,7 +457,9 @@
     ],
     "template": "game/daily/cant_place.png",
     "threshold": 0.75,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_LanternConfirm": {
     "recognition": "TemplateMatch",
@@ -380,7 +471,9 @@
     ],
     "template": "game/daily/lantern_confirm.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_GroupChat": {
     "recognition": "TemplateMatch",
@@ -392,7 +485,9 @@
     ],
     "template": "game/daily/group_chat.png",
     "threshold": 0.75,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Daily_BottleClose": {
     "recognition": "TemplateMatch",
@@ -404,7 +499,9 @@
     ],
     "template": "game/daily/bottle_close.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_photo": {
     "recognition": "DirectHit",
@@ -412,7 +509,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_place": {
     "recognition": "DirectHit",
@@ -420,7 +519,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_music": {
     "recognition": "DirectHit",
@@ -428,7 +529,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_chat": {
     "recognition": "DirectHit",
@@ -436,7 +539,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_like": {
     "recognition": "DirectHit",
@@ -444,7 +549,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_bottle": {
     "recognition": "DirectHit",
@@ -452,7 +559,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_delivery": {
     "recognition": "DirectHit",
@@ -460,7 +569,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_bottle_photo": {
     "recognition": "DirectHit",
@@ -468,7 +579,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_meteor": {
     "recognition": "DirectHit",
@@ -476,7 +589,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_bell": {
     "recognition": "DirectHit",
@@ -484,7 +599,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_wing_photo": {
     "recognition": "DirectHit",
@@ -492,7 +609,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_bubble": {
     "recognition": "DirectHit",
@@ -500,7 +619,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_animal_three": {
     "recognition": "DirectHit",
@@ -508,7 +629,9 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Xinghai_Selected_animal_one": {
     "recognition": "DirectHit",
@@ -516,6 +639,8 @@
     "custom_action_param": {
       "value": true
     },
-    "action": "Custom"
+    "action": "Custom",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }

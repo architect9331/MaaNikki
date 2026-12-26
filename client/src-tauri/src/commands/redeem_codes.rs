@@ -1,4 +1,4 @@
-//! Sync and list currently available CN redeem codes for the task options UI.
+//! Sync and list currently available CN and Global redeem codes for the task options UI.
 use super::data_update::resolve_data_file;
 use chrono::{FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use regex::Regex;
@@ -10,6 +10,8 @@ use std::time::Duration;
 
 const BILIWIKI_REDEEM_URL: &str = "https://wiki.biligame.com/wxnn/api.php?action=parse&page=%E5%85%91%E6%8D%A2%E7%A0%81%E5%90%88%E9%9B%86&prop=wikitext&format=json";
 const QQBOT_REDEEM_URL: &str = "https://qqbot.maanikki.cn/v1/redeem-codes";
+const CRIMSONWITCH_REDEEM_URL: &str = "https://www.crimsonwitch.com/codes/Infinity_Nikki";
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncedRedeemCode {
@@ -24,7 +26,20 @@ pub struct SyncedRedeemCodesResponse {
     pub codes: Vec<SyncedRedeemCode>,
     pub synced_at: String,
     pub online: bool,
+    pub server: String,
     pub warnings: Vec<String>,
+}
+
+fn normalize_server(server: Option<&str>) -> &'static str {
+    match server.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "global" | "国际服" | "intl" | "overseas" => "global",
+        _ => "cn",
+    }
+}
+
+fn next_f_push_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)"#).unwrap())
 }
 
 fn tz_cn() -> FixedOffset {
@@ -223,7 +238,167 @@ async fn fetch_qqbot(
     Ok((active, expired))
 }
 
-fn load_local_catalog(now_ts: i64) -> (Vec<SyncedRedeemCode>, HashSet<String>) {
+fn translate_global_item_name(raw: &str) -> &str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "diamond" | "diamonds" => "钻石",
+        "bling" | "blings" => "噗灵",
+        "shiny bubbles" | "shiny bubble" => "闪亮泡泡",
+        "threads of purity" | "thread of purity" => "纯真丝线",
+        "energy crystal" | "energy crystals" => "能量结晶",
+        "revelation crystal" | "revelation crystals" => "启示水晶",
+        "resonite crystal" | "resonite crystals" => "共鸣水晶",
+        "flavorful moments" => "浓情食光",
+        _ => raw.trim(),
+    }
+}
+
+fn format_crimsonwitch_rewards(val: Option<&Value>) -> String {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for entry in arr {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let item = obj.get("item").and_then(Value::as_str).unwrap_or("").trim();
+        if item.is_empty() {
+            continue;
+        }
+        let label = translate_global_item_name(item);
+        if let Some(qty) = obj.get("qty").and_then(Value::as_i64) {
+            if qty > 0 {
+                parts.push(format!("{}*{}", label, qty));
+                continue;
+            }
+        }
+        parts.push(label.to_string());
+    }
+    parts.join("+")
+}
+
+fn is_cn_only_region_lock(val: Option<&Value>) -> bool {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return false;
+    };
+    let cleaned: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    !cleaned.is_empty()
+        && cleaned
+            .iter()
+            .all(|r| matches!(r.as_str(), "cn" | "china" | "zh-cn" | "mainland"))
+}
+
+fn extract_crimsonwitch_codes(html: &str) -> Result<Vec<Value>, String> {
+    let mut decoded = String::new();
+    for caps in next_f_push_re().captures_iter(html) {
+        if let Some(lit) = caps.get(1) {
+            if let Ok(chunk) = serde_json::from_str::<String>(lit.as_str()) {
+                decoded.push_str(&chunk);
+            }
+        }
+    }
+    let marker = r#""initialCodes":["#;
+    let Some(idx) = decoded.find(marker) else {
+        return Err("国际服源页面未包含兑换码数据块".to_string());
+    };
+    let arr_slice = &decoded[idx + marker.len() - 1..];
+    let Some(Ok(Value::Array(items))) = serde_json::Deserializer::from_str(arr_slice)
+        .into_iter::<Value>()
+        .next()
+    else {
+        return Err("国际服源兑换码数据解析失败".to_string());
+    };
+    Ok(items)
+}
+
+async fn fetch_crimsonwitch(
+    client: &reqwest::Client,
+    now_ts: i64,
+) -> Result<(Vec<SyncedRedeemCode>, HashSet<String>), String> {
+    let resp = client
+        .get(CRIMSONWITCH_REDEEM_URL)
+        .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
+        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+        .send()
+        .await
+        .map_err(|e| format!("国际服源请求失败：{}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("国际服源返回状态 {}", resp.status().as_u16()));
+    }
+    let html = resp
+        .text()
+        .await
+        .map_err(|e| format!("国际服源读取失败：{}", e))?;
+    let items = extract_crimsonwitch_codes(&html)?;
+
+    let mut active: Vec<SyncedRedeemCode> = Vec::new();
+    let mut expired: HashSet<String> = HashSet::new();
+
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if is_cn_only_region_lock(obj.get("region_locked")) {
+            continue;
+        }
+        let mut codes_in_item: Vec<String> = Vec::new();
+        let primary = obj.get("code").and_then(Value::as_str).unwrap_or("").trim();
+        if !primary.is_empty() && !primary.chars().any(char::is_whitespace) {
+            codes_in_item.push(primary.to_string());
+        }
+        if let Some(variants) = obj.get("code_variants").and_then(Value::as_array) {
+            for var in variants {
+                let v = var.as_str().unwrap_or("").trim();
+                if !v.is_empty() && !v.chars().any(char::is_whitespace) {
+                    codes_in_item.push(v.to_string());
+                }
+            }
+        }
+        if codes_in_item.is_empty() {
+            continue;
+        }
+        if let Some((start_ts, _)) = obj.get("start_date").and_then(parse_expiry_value) {
+            if start_ts > now_ts {
+                continue;
+            }
+        }
+        let reward = format_crimsonwitch_rewards(obj.get("rewards"));
+        let parsed_exp = obj.get("expires").and_then(parse_expiry_value);
+        if let Some((exp_ts, disp)) = parsed_exp {
+            if exp_ts <= now_ts {
+                for code in codes_in_item {
+                    expired.insert(code.to_lowercase());
+                }
+            } else {
+                for code in codes_in_item {
+                    active.push(SyncedRedeemCode {
+                        code,
+                        reward: reward.clone(),
+                        expires_at: Some(disp.clone()),
+                        source: "CrimsonWitch".to_string(),
+                    });
+                }
+            }
+        } else {
+            for code in codes_in_item {
+                active.push(SyncedRedeemCode {
+                    code,
+                    reward: reward.clone(),
+                    expires_at: None,
+                    source: "CrimsonWitch".to_string(),
+                });
+            }
+        }
+    }
+    Ok((active, expired))
+}
+
+fn load_local_catalog(now_ts: i64, server: &str) -> (Vec<SyncedRedeemCode>, HashSet<String>) {
     let mut active: Vec<SyncedRedeemCode> = Vec::new();
     let mut expired: HashSet<String> = HashSet::new();
     let Ok(path) = resolve_data_file("resource/data/redeem_codes.json") else {
@@ -236,7 +411,12 @@ fn load_local_catalog(now_ts: i64) -> (Vec<SyncedRedeemCode>, HashSet<String>) {
     let Ok(root) = serde_json::from_str::<Value>(cleaned) else {
         return (active, expired);
     };
-    if let Some(arr) = root.get("codes").and_then(Value::as_array) {
+    let field = if server == "global" {
+        "global_codes"
+    } else {
+        "codes"
+    };
+    if let Some(arr) = root.get(field).and_then(Value::as_array) {
         for item in arr {
             let Some(obj) = item.as_object() else {
                 continue;
@@ -277,7 +457,11 @@ fn load_local_catalog(now_ts: i64) -> (Vec<SyncedRedeemCode>, HashSet<String>) {
 }
 
 #[tauri::command]
-pub async fn get_synced_redeem_codes(online: bool) -> Result<SyncedRedeemCodesResponse, String> {
+pub async fn get_synced_redeem_codes(
+    online: bool,
+    server: Option<String>,
+) -> Result<SyncedRedeemCodesResponse, String> {
+    let server_key = normalize_server(server.as_deref());
     let now = Utc::now();
     let now_ts = now.timestamp();
     let mut warnings: Vec<String> = Vec::new();
@@ -285,35 +469,47 @@ pub async fn get_synced_redeem_codes(online: bool) -> Result<SyncedRedeemCodesRe
     let mut raw_list: Vec<SyncedRedeemCode> = Vec::new();
 
     if online {
+        let timeout_secs = if server_key == "global" { 8 } else { 5 };
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(timeout_secs))
             .user_agent("MaaNikki/1.0")
             .build()
             .map_err(|e| format!("初始化网络请求失败：{}", e))?;
 
-        let (wiki_res, qqbot_res) = tokio::join!(
-            fetch_biliwiki(&client, now_ts),
-            fetch_qqbot(&client, now_ts),
-        );
+        if server_key == "global" {
+            match fetch_crimsonwitch(&client, now_ts).await {
+                Ok((active, exp)) => {
+                    known_expired.extend(exp);
+                    raw_list.extend(active);
+                }
+                Err(err) => warnings.push(err),
+            }
+        } else {
+            let (wiki_res, qqbot_res) = tokio::join!(
+                fetch_biliwiki(&client, now_ts),
+                fetch_qqbot(&client, now_ts),
+            );
 
-        match wiki_res {
-            Ok((active, exp)) => {
-                known_expired.extend(exp);
-                raw_list.extend(active);
+            match wiki_res {
+                Ok((active, exp)) => {
+                    known_expired.extend(exp);
+                    raw_list.extend(active);
+                }
+                Err(err) => warnings.push(err),
             }
-            Err(err) => warnings.push(err),
-        }
-        match qqbot_res {
-            Ok((active, exp)) => {
-                known_expired.extend(exp);
-                raw_list.extend(active);
+            match qqbot_res {
+                Ok((active, exp)) => {
+                    known_expired.extend(exp);
+                    raw_list.extend(active);
+                }
+                Err(err) => warnings.push(err),
             }
-            Err(err) => warnings.push(err),
         }
     }
 
+    let server_owned = server_key.to_string();
     let (local_active, local_exp) =
-        tauri::async_runtime::spawn_blocking(move || load_local_catalog(now_ts))
+        tauri::async_runtime::spawn_blocking(move || load_local_catalog(now_ts, &server_owned))
             .await
             .map_err(|e| e.to_string())?;
     known_expired.extend(local_exp);
@@ -343,6 +539,7 @@ pub async fn get_synced_redeem_codes(online: bool) -> Result<SyncedRedeemCodesRe
         codes: merged,
         synced_at: now.with_timezone(&tz_cn()).format("%H:%M:%S").to_string(),
         online,
+        server: server_key.to_string(),
         warnings,
     })
 }

@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X, History, RotateCcw, Trash2, Gamepad2, Package, ListChecks } from 'lucide-react';
-import { useAppStore } from '@/stores/appStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useShallow } from 'zustand/react/shallow';
 import type { RecentlyClosedInstance } from '@/types/config';
 import type { ProjectInterface } from '@/types/interface';
 import clsx from 'clsx';
@@ -113,7 +114,18 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
     projectInterface,
     language,
     resolveI18nText,
-  } = useAppStore();
+  } = useConfigStore(
+    useShallow((s) => ({
+      recentlyClosed: s.recentlyClosed,
+      reopenRecentlyClosed: s.reopenRecentlyClosed,
+      removeFromRecentlyClosed: s.removeFromRecentlyClosed,
+      clearRecentlyClosed: s.clearRecentlyClosed,
+      confirmBeforeDelete: s.confirmBeforeDelete,
+      projectInterface: s.projectInterface,
+      language: s.language,
+      resolveI18nText: s.resolveI18nText,
+    })),
+  );
 
   const langKey = getInterfaceLangKey(language);
 

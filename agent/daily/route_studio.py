@@ -126,6 +126,16 @@ def virtual_key(binding):
     return VK_MOUSE.get(binding.code) if binding.kind == "mouse" else binding.code
 
 
+def _write_json_optional_durable(path, data, *, durable: bool = True):
+    if durable:
+        write_json(path, data)
+        return
+    try:
+        write_json(path, data, durable=False)
+    except TypeError:
+        write_json(path, data)
+
+
 def _load_map_checkpoints(map_id: str) -> list[dict]:
     path = RESOURCE / "navigation/checkpoints.json"
     if not path.is_file():
@@ -225,6 +235,7 @@ class RouteRecorder(Runtime):
                 overlay.close()
             if watcher:
                 watcher.finished.set()
+                watcher.join(timeout=0.5)
             self.publish(force=True)
 
     @staticmethod
@@ -509,8 +520,9 @@ class RouteRecorder(Runtime):
         if not force and now-self.published_at < PUBLISH_INTERVAL:
             return
         self.published_at = now
+        is_terminal = force and self.document.get("state") in ("finished", "failed")
         try:
-            write_json(RECORDING_FILE, self.document)
+            _write_json_optional_durable(RECORDING_FILE, self.document, durable=is_terminal)
         except OSError:
             self.log("录制进度保存失败，稍后重试。", detail=True)
 

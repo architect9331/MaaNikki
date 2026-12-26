@@ -5,7 +5,7 @@
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -19,8 +19,12 @@ use maa_framework::controller::Controller;
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 
+use super::app_config::AppConfigState;
 use super::types::{AgentConfig, ControllerInfo, MaaState, TaskConfig};
-use super::utils::{emit_callback_event, get_logs_dir, handle_task_callback, normalize_path};
+use super::utils::{
+    canonical_subpath, emit_callback_event, get_exe_directory, get_logs_dir, handle_task_callback,
+    normalize_path,
+};
 use regex::Regex;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -120,6 +124,72 @@ fn assign_child_to_kill_job(child: &Child) {
     }
 }
 
+/// Agent 输出批处理时间窗口：合并高频逐行日志，降低 Tauri IPC 与 WebSocket 广播频率
+const AGENT_OUTPUT_BATCH_WINDOW: Duration = Duration::from_millis(36);
+/// 单批最大行数阈值：达到后立即 flush，避免高频日志期间出现可见延迟或饥饿
+const AGENT_OUTPUT_BATCH_MAX_LINES: usize = 48;
+
+/// 带用户态缓冲的 Agent 日志文件写入器（延迟打开、批量/定时/错误 flush，避免逐行 syscall）
+struct AgentLogWriter {
+    path: PathBuf,
+    writer: Option<BufWriter<std::fs::File>>,
+    pending_lines: usize,
+    last_flush: Instant,
+}
+
+impl AgentLogWriter {
+    const BUFFER_CAPACITY: usize = 16 * 1024;
+    const FLUSH_LINE_THRESHOLD: usize = 32;
+    const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
+
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            writer: None,
+            pending_lines: 0,
+            last_flush: Instant::now(),
+        }
+    }
+
+    fn write_line(&mut self, stream: &str, line: &str, force_flush: bool) {
+        if self.writer.is_none() {
+            self.writer = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+                .ok()
+                .map(|file| BufWriter::with_capacity(Self::BUFFER_CAPACITY, file));
+        }
+        if let Some(writer) = self.writer.as_mut() {
+            let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
+            let _ = writeln!(writer, "{} [{}] {}", timestamp, stream, line);
+            self.pending_lines += 1;
+            if force_flush
+                || self.pending_lines >= Self::FLUSH_LINE_THRESHOLD
+                || self.last_flush.elapsed() >= Self::FLUSH_INTERVAL
+            {
+                let _ = writer.flush();
+                self.pending_lines = 0;
+                self.last_flush = Instant::now();
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(writer) = self.writer.as_mut() {
+            let _ = writer.flush();
+            self.pending_lines = 0;
+            self.last_flush = Instant::now();
+        }
+    }
+}
+
+impl Drop for AgentLogWriter {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 /// Agent 输出事件载荷
 #[derive(Clone, serde::Serialize)]
 pub struct AgentOutputEvent {
@@ -153,7 +223,7 @@ impl AgentOutputBatcher {
             app,
             instance_id,
             state: Mutex::new(AgentOutputBatchState {
-                lines: Vec::new(),
+                lines: Vec::with_capacity(AGENT_OUTPUT_BATCH_MAX_LINES),
                 first_stream: None,
                 has_mixed_streams: false,
                 flush_deadline: None,
@@ -167,7 +237,7 @@ impl AgentOutputBatcher {
     }
 
     pub(crate) fn enqueue(&self, stream: &str, line: &str) {
-        let mut state = self.inner.state.lock().unwrap();
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
             return;
         }
@@ -178,8 +248,12 @@ impl AgentOutputBatcher {
             Some(existing) if existing != stream => state.has_mixed_streams = true,
             _ => {}
         }
-        state.flush_deadline = Some(Instant::now() + Duration::from_millis(1));
+        let reached_batch_limit = state.lines.len() >= AGENT_OUTPUT_BATCH_MAX_LINES;
         if was_empty {
+            state.flush_deadline = Some(Instant::now() + AGENT_OUTPUT_BATCH_WINDOW);
+            self.inner.notify.notify_one();
+        } else if reached_batch_limit {
+            state.flush_deadline = Some(Instant::now());
             self.inner.notify.notify_one();
         }
     }
@@ -187,15 +261,18 @@ impl AgentOutputBatcher {
     fn flush_loop(inner: Arc<AgentOutputBatcherInner>) {
         loop {
             let payload = {
-                let mut state = inner.state.lock().unwrap();
+                let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
                     if let Some(deadline) = state.flush_deadline {
                         let now = Instant::now();
-                        if deadline > now && !state.closed {
+                        if state.lines.len() < AGENT_OUTPUT_BATCH_MAX_LINES
+                            && deadline > now
+                            && !state.closed
+                        {
                             let (guard, _) = inner
                                 .notify
                                 .wait_timeout(state, deadline.duration_since(now))
-                                .unwrap();
+                                .unwrap_or_else(|e| e.into_inner());
                             state = guard;
                             continue;
                         }
@@ -203,13 +280,11 @@ impl AgentOutputBatcher {
                         if !state.lines.is_empty() {
                             let merged_line = state.lines.join("\n");
                             state.lines.clear();
+                            let first_stream = state.first_stream.take();
                             let stream = if state.has_mixed_streams {
                                 "mixed".to_string()
                             } else {
-                                state
-                                    .first_stream
-                                    .take()
-                                    .unwrap_or_else(|| "stdout".to_string())
+                                first_stream.unwrap_or_else(|| "stdout".to_string())
                             };
                             state.has_mixed_streams = false;
                             break Some((stream, merged_line));
@@ -218,7 +293,10 @@ impl AgentOutputBatcher {
                     if state.closed {
                         return;
                     }
-                    state = inner.notify.wait(state).unwrap();
+                    state = inner
+                        .notify
+                        .wait(state)
+                        .unwrap_or_else(|e| e.into_inner());
                 }
             };
 
@@ -231,7 +309,7 @@ impl AgentOutputBatcher {
 
 impl Drop for AgentOutputBatcher {
     fn drop(&mut self) {
-        let mut state = self.inner.state.lock().unwrap();
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
         self.inner.notify.notify_all();
     }
@@ -266,6 +344,9 @@ static ANSI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07?").unwrap());
 
 fn strip_ansi_escapes(s: &str) -> String {
+    if !s.as_bytes().contains(&0x1b) {
+        return s.to_owned();
+    }
     ANSI_RE.replace_all(s, "").into_owned()
 }
 
@@ -353,6 +434,104 @@ fn unix_venv_python(path: PathBuf) -> PathBuf {
     path
 }
 
+fn is_forbidden_exec_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return true;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "cmd"
+            | "cmd.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "wscript"
+            | "wscript.exe"
+            | "cscript"
+            | "cscript.exe"
+            | "mshta"
+            | "mshta.exe"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "dash"
+            | "csh"
+            | "fish"
+    )
+}
+
+/// 严格解析并约束可执行路径必须位于 `base_path` 规范目录内，禁止裸 shell 命令与目录穿越。
+pub(crate) fn resolve_contained_exec_path(
+    child_exec: &str,
+    base_path: &Path,
+) -> Result<PathBuf, String> {
+    let trimmed = child_exec.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("可执行文件路径为空或包含非法字符".to_string());
+    }
+    if matches!(classify_child_exec(trimmed), ChildExecKind::BareCommand) {
+        return Err(format!("禁止使用裸命令启动子进程: {}", trimmed));
+    }
+    let resolved = resolve_child_exec_path(trimmed, &base_path.to_string_lossy());
+    if is_forbidden_exec_name(&resolved) {
+        return Err(format!("禁止启动命令行解释器: {}", trimmed));
+    }
+    let canon = canonical_subpath(base_path, &resolved)?;
+    if is_forbidden_exec_name(&canon) {
+        return Err(format!("禁止启动命令行解释器: {}", canon.display()));
+    }
+    Ok(canon)
+}
+
+/// 从受信任的 `AppConfigState.project_interface["agent"]` 解析权威 Agent 配置。
+fn authoritative_agent_configs(
+    app_config: &AppConfigState,
+) -> Result<Vec<AgentConfig>, String> {
+    let guard = app_config
+        .project_interface
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(pi) = guard.as_ref() else {
+        return Err("interface.json 尚未加载，无法解析受信任的 Agent 配置".to_string());
+    };
+    let Some(agent_val) = pi.get("agent") else {
+        return Ok(Vec::new());
+    };
+    match agent_val {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::Object(_) => {
+            let cfg: AgentConfig = serde_json::from_value(agent_val.clone())
+                .map_err(|e| format!("解析 interface.json agent 配置失败: {}", e))?;
+            Ok(vec![cfg])
+        }
+        serde_json::Value::Array(items) => {
+            let mut result = Vec::with_capacity(items.len());
+            for item in items {
+                let cfg: AgentConfig = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("解析 interface.json agent 列表项失败: {}", e))?;
+                result.push(cfg);
+            }
+            Ok(result)
+        }
+        _ => Err("interface.json 中的 agent 字段格式无效".to_string()),
+    }
+}
+
+/// 解析受信任的工作目录（始终以 AppConfigState.base_path 为准，忽略外部伪造路径）。
+fn authoritative_base_path(app_config: &AppConfigState) -> Result<PathBuf, String> {
+    let base = app_config
+        .base_path
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !base.trim().is_empty() {
+        Ok(PathBuf::from(base))
+    } else {
+        get_exe_directory()
+    }
+}
+
 fn resolve_child_exec_path_raw(child_exec: &str, cwd: &str) -> PathBuf {
     match classify_child_exec(child_exec) {
         // 空字符串由上层提前校验；这里保守返回原值，避免误拼 cwd。
@@ -438,7 +617,8 @@ async fn start_single_agent(
             ));
         }
 
-        let exec_path = resolve_child_exec_path(child_exec, &cwd);
+        let exec_path = resolve_contained_exec_path(child_exec, Path::new(&cwd))
+            .map_err(|e| format!("Failed to validate agent #{} executable: {}", agent_index, e))?;
 
         info!(
             "[agent#{}] Spawning process: {:?} {:?} in {}",
@@ -528,17 +708,17 @@ async fn start_single_agent(
         #[cfg(windows)]
         assign_child_to_kill_job(&child);
 
-        // agent 日志文件路径（延迟创建：仅在有实际输出时才打开文件）
+        // agent 日志文件路径（延迟创建：仅在有实际输出时才打开文件，经 BufWriter 批量落盘）
         let pid = child.id();
         let log_filename = format!("mxu-agent-{}-{}.log", agent_index, pid);
-        let agent_log_path = Arc::new(get_logs_dir().join(&log_filename));
-        let log_file: Arc<Mutex<Option<std::fs::File>>> = Arc::new(Mutex::new(None));
+        let log_writer = Arc::new(Mutex::new(AgentLogWriter::new(
+            get_logs_dir().join(&log_filename),
+        )));
         let output_batcher = AgentOutputBatcher::new(app.clone(), instance_id.clone());
 
         // 在单独线程中读取 stdout
         if let Some(stdout) = child.stdout.take() {
-            let lf = log_file.clone();
-            let lf_path = agent_log_path.clone();
+            let lw = log_writer.clone();
             let batcher = output_batcher.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stdout);
@@ -550,18 +730,8 @@ async fn start_single_agent(
                         Ok(_) => {
                             let line = String::from_utf8_lossy(&buffer);
                             let clean_line = line.trim_end();
-                            if let Ok(mut guard) = lf.lock() {
-                                if guard.is_none() {
-                                    *guard = OpenOptions::new()
-                                        .create(true)
-                                        .append(true)
-                                        .open(lf_path.as_ref())
-                                        .ok();
-                                }
-                                if let Some(file) = guard.as_mut() {
-                                    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
-                                    let _ = writeln!(file, "{} [stdout] {}", timestamp, clean_line);
-                                }
+                            if let Ok(mut guard) = lw.lock() {
+                                guard.write_line("stdout", clean_line, false);
                             }
                             info!(target: "agent", "[agent#{}][stdout] {}", agent_index, clean_line);
                             batcher.enqueue("stdout", clean_line);
@@ -569,13 +739,15 @@ async fn start_single_agent(
                         Err(_) => break,
                     }
                 }
+                if let Ok(mut guard) = lw.lock() {
+                    guard.flush();
+                }
             });
         }
 
         // Stderr thread
         if let Some(stderr) = child.stderr.take() {
-            let lf = log_file.clone();
-            let lf_path = agent_log_path.clone();
+            let lw = log_writer.clone();
             let batcher = output_batcher.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stderr);
@@ -587,24 +759,17 @@ async fn start_single_agent(
                         Ok(_) => {
                             let line = String::from_utf8_lossy(&buffer);
                             let clean_line = line.trim_end();
-                            if let Ok(mut guard) = lf.lock() {
-                                if guard.is_none() {
-                                    *guard = OpenOptions::new()
-                                        .create(true)
-                                        .append(true)
-                                        .open(lf_path.as_ref())
-                                        .ok();
-                                }
-                                if let Some(file) = guard.as_mut() {
-                                    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
-                                    let _ = writeln!(file, "{} [stderr] {}", timestamp, clean_line);
-                                }
+                            if let Ok(mut guard) = lw.lock() {
+                                guard.write_line("stderr", clean_line, true);
                             }
                             warn!(target: "agent", "[agent#{}][stderr] {}", agent_index, clean_line);
                             batcher.enqueue("stderr", clean_line);
                         }
                         Err(_) => break,
                     }
+                }
+                if let Ok(mut guard) = lw.lock() {
+                    guard.flush();
                 }
             });
         }
@@ -642,6 +807,7 @@ async fn start_single_agent(
 pub async fn start_tasks_impl(
     app: tauri::AppHandle,
     maa_state: &Arc<MaaState>,
+    app_config: &AppConfigState,
     instance_id: String,
     tasks: Vec<TaskConfig>,
     agent_configs: Option<Vec<AgentConfig>>,
@@ -653,10 +819,31 @@ pub async fn start_tasks_impl(
 ) -> Result<Vec<i64>, String> {
     info!("start_tasks_impl called");
 
+    let trusted_base_path = authoritative_base_path(app_config)?;
+    let trusted_cwd = trusted_base_path.to_string_lossy().into_owned();
+    if !cwd.trim().is_empty() && normalize_path(&cwd) != normalize_path(&trusted_cwd) {
+        warn!(
+            "[start_tasks] Ignoring caller-supplied cwd outside authoritative base_path; using trusted base_path"
+        );
+    }
+
+    let caller_requested_agents = agent_configs.as_ref().is_some_and(|v| !v.is_empty());
+    let agent_configs = if caller_requested_agents {
+        let trusted_agents = authoritative_agent_configs(app_config)?;
+        if trusted_agents.is_empty() {
+            return Err("interface.json 未声明任何 Agent，拒绝启动未授权的 Agent 进程".to_string());
+        }
+        Some(trusted_agents)
+    } else {
+        None
+    };
+
+    let cwd = trusted_cwd;
+
     info!("instance_id: {}", instance_id);
     info!("tasks: {:?}", tasks);
-    info!("agent_configs: {:?}", agent_configs);
-    info!("cwd: {}, tcp_compat_mode: {}", cwd, tcp_compat_mode);
+    info!("authoritative agent_configs count: {}", agent_configs.as_ref().map_or(0, Vec::len));
+    info!("tcp_compat_mode: {}", tcp_compat_mode);
 
     let reconnect_config = {
         let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
@@ -772,17 +959,14 @@ pub async fn start_tasks_impl(
             // 添加回调 Sink，用于接收任务状态通知并更新后端 TaskRunState
             debug!("[start_tasks] Adding tasker sink...");
             let app_handle = app.clone();
-            let maa_state_for_sink = Arc::clone(maa_state);
+            let weak_state = Arc::downgrade(maa_state);
             let inst_id_for_sink = instance_id.clone();
             t.add_sink(move |msg, detail| {
+                let Some(state) = weak_state.upgrade() else {
+                    return;
+                };
                 // 先更新后端 TaskRunState（单一真相来源）
-                handle_task_callback(
-                    &maa_state_for_sink,
-                    &app_handle,
-                    &inst_id_for_sink,
-                    msg,
-                    detail,
-                );
+                handle_task_callback(&state, &app_handle, &inst_id_for_sink, msg, detail);
                 // 再转发原始回调到前端
                 emit_callback_event(&app_handle, msg, detail);
             })
@@ -809,6 +993,12 @@ pub async fn start_tasks_impl(
             debug!("[start_tasks] Tasker created and stored");
         } else {
             debug!("[start_tasks] Using existing initialized tasker");
+            // 追加任务可能与前一批共用队列，运行中不能清理。
+            if let Some(tasker) = &instance.tasker {
+                if !tasker.running() && (reset_state || instance.task_ids.is_empty()) {
+                    super::maa_core::clear_tasker_cache(tasker);
+                }
+            }
         }
 
         let t = instance.tasker.as_ref().unwrap().clone();
@@ -1115,6 +1305,7 @@ pub async fn start_tasks_impl(
 pub async fn maa_start_tasks(
     app: tauri::AppHandle,
     state: State<'_, Arc<MaaState>>,
+    app_config: State<'_, Arc<AppConfigState>>,
     instance_id: String,
     tasks: Vec<TaskConfig>,
     agent_configs: Option<Vec<AgentConfig>>,
@@ -1127,6 +1318,7 @@ pub async fn maa_start_tasks(
     start_tasks_impl(
         app,
         &state,
+        &app_config,
         instance_id,
         tasks,
         agent_configs,
@@ -1212,14 +1404,19 @@ pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(
 
 /// 停止所有 Agent 并断开连接 — Tauri invoke 入口，委托给 stop_agent_impl
 #[tauri::command]
-pub fn maa_stop_agent(
+pub async fn maa_stop_agent(
     app: tauri::AppHandle,
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<(), String> {
-    stop_agent_impl(&state, &instance_id)?;
-    super::maa_core::schedule_release_idle_desktop_controller(&app, &state, &instance_id);
-    Ok(())
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        stop_agent_impl(&state, &instance_id)?;
+        super::maa_core::schedule_release_idle_desktop_controller(&app, &state, &instance_id);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(all(test, not(windows)))]

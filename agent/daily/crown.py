@@ -7,7 +7,9 @@ import cv2
 import numpy as np
 
 from account_state import period_key
-from .runtime import Runtime, parameters
+from client_config import node_action_params as parameters
+from .modal_handlers import step_dismiss_reward_input
+from .runtime import Runtime
 from .settings import ROOT
 from adventure_report import try_record_adventure_entry
 
@@ -27,6 +29,8 @@ SHOP_MODAL_UNIT_ROI = [510, 450, 110, 38]
 SHOP_MODAL_LIMIT_ROI = [700, 365, 195, 38]
 SHOP_MODAL_QTY_ROI = [750, 266, 95, 36]
 SHOP_MODAL_TOTAL_ROI = [765, 446, 150, 42]
+# Merged ROI enclosing QTY, LIMIT, UNIT and TOTAL fields on the exchange modal.
+SHOP_MODAL_FIELDS_ROI = [500, 255, 430, 240]
 SHOP_MODAL_MIN_BOX = [678, 271, 28, 28]
 SHOP_MODAL_MINUS_BOX = [717, 271, 28, 28]
 SHOP_MODAL_PLUS_BOX = [849, 271, 28, 28]
@@ -230,14 +234,40 @@ class Crown(Runtime):
             if self.hit("MaaNikki_RewardOverlayReady"):
                 return self.ui.dismiss_reward(include_title=True) is True
             # Alternate skip key with blank-area click so rebound interact keys still dismiss.
-            if attempt % 2 == 1:
-                if not self.action("Click", target=[640, 660]):
-                    return False
-            elif not self.key("skip", 0):
+            if not step_dismiss_reward_input(self, attempt, pause_seconds=0, blank_click_after=0):
                 return False
             if self.ui.wait_page(lambda: not visible(), seconds=2.5, allow_reward=True):
                 return True
         return False
+
+    def _ocr_roi_rows(self, roi, *, image=None):
+        """Run a single OCR pass over `roi` and return [(text, [x, y, w, h])] rows."""
+        res = self.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": ".+"}, image=image)
+        if not res or not res.hit:
+            return []
+        raw_rows = (
+            getattr(res, "filtered_results", None)
+            or getattr(res, "all_results", None)
+            or ([res.best_result] if getattr(res, "best_result", None) is not None else [])
+        )
+        rows = []
+        for item in raw_rows:
+            if item is None:
+                continue
+            text = str(getattr(item, "text", "") or "").strip()
+            box = getattr(item, "box", None)
+            if not text or box is None or len(box) < 4:
+                continue
+            rows.append((text, [int(box[0]), int(box[1]), int(box[2]), int(box[3])]))
+        return rows
+
+    @staticmethod
+    def _match_row_box(rows, pattern):
+        regex = re.compile(pattern) if isinstance(pattern, str) else pattern
+        for text, box in rows:
+            if regex.search(text):
+                return list(box)
+        return None
 
     def challenge_transition(self, *, result_dismissed=False):
         """Follow arena rewards and dialogue until a positive next-state signal."""
@@ -248,10 +278,6 @@ class Crown(Runtime):
         arena_idle_since, arena_idle_frames = None, 0
         roi = self.ui.roi("AreaDialogSelection")
         dialog_roi = self.ui.roi("AreaDialog")
-
-        def option_box(expected):
-            result = self.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": expected})
-            return list(result.box) if result and result.hit else None
 
         def click_choice(box):
             self.require(self.action("Click", target=box), "未能选择继续挑战")
@@ -274,11 +300,11 @@ class Crown(Runtime):
             box = self.asset("ButtonDungeonQuitOK", threshold=.75, method=cv2.TM_CCOEFF_NORMED)
             if box:
                 return box
-            if not self.text(dialog_roi, r"离开|退出"):
+            # Single merged OCR pass on AreaDialog for both prompt text and confirm button.
+            dialog_rows = self._ocr_roi_rows(dialog_roi)
+            if not any(re.search(r"离开|退出", t) for t, _ in dialog_rows):
                 return None
-            confirm = self.recognize("MaaNikki_Daily_OCR", {
-                "roi": dialog_roi, "expected": r"^(?:确认|确定)$"})
-            return list(confirm.box) if confirm and confirm.hit else None
+            return self._match_row_box(dialog_rows, r"^(?:确认|确定)$")
 
         while not self.stopped and time.monotonic() < deadline:
             with self.observe(fresh=True):
@@ -286,15 +312,17 @@ class Crown(Runtime):
                 reward = score_detail or bool(
                     self.hit("MaaNikki_RewardOverlayReady") or self.continue_prompt_visible()
                 )
-                choice = None if reward else option_box("继续挑战|开始挑战")
+                # Single OCR pass over AreaDialogSelection instead of up to 3 separate OCR calls.
+                option_rows = [] if reward else self._ocr_roi_rows(roi)
+                choice = self._match_row_box(option_rows, r"继续挑战|开始挑战")
                 dialogue = not (reward or choice) and self.dialogue_visible()
                 confirm_box = (leave_confirm_box()
                                if leave_requested and not (reward or choice or dialogue)
                                else None)
                 leave = (None if (reward or choice or dialogue or confirm_box)
-                         else option_box("离开赛场"))
+                         else self._match_row_box(option_rows, r"离开赛场"))
                 rechallenge = bool(leave and not (dialogue_seen or result_dismissed)
-                                   and option_box(r"重新挑战"))
+                                   and self._match_row_box(option_rows, r"重新挑战"))
                 settled = not (reward or choice or leave or confirm_box or dialogue)
                 summit = settled and self.hit("MaaNikki_Crown_SummitReady")
                 main_visible = bool(
@@ -336,9 +364,10 @@ class Crown(Runtime):
                 with self.observe(fresh=True):
                     if self.hit("MaaNikki_RewardOverlayReady") or self.continue_prompt_visible():
                         continue
-                    recheck_choice = option_box("继续挑战|开始挑战")
+                    recheck_rows = self._ocr_roi_rows(roi)
+                    recheck_choice = self._match_row_box(recheck_rows, r"继续挑战|开始挑战")
                     recheck_leave = (None if (recheck_choice or self.dialogue_visible())
-                                     else option_box("离开赛场"))
+                                     else self._match_row_box(recheck_rows, r"离开赛场"))
                 if recheck_choice:
                     return click_choice(recheck_choice)
                 if recheck_leave:
@@ -592,25 +621,36 @@ class Crown(Runtime):
             last_confirm_at = time.monotonic()
             deadline = time.monotonic() + 20
             while not self.stopped and time.monotonic() < deadline:
-                if self.wait_asset("ButtonMiraCrownSkipAll", attempts=1, click=True):
+                with self.observe(fresh=True):
+                    skip_box = self.asset("ButtonMiraCrownSkipAll")
+                    reward_ready = False if skip_box else self.hit("MaaNikki_RewardOverlayReady")
+                    continue_vis = False if (skip_box or reward_ready) else self.continue_prompt_visible()
+                if skip_box:
+                    self.action("Click", target=skip_box)
                     confirm_retries = 3
-                if self.hit("MaaNikki_RewardOverlayReady"):
+                    self.pause(0.35)
+                    continue
+                if reward_ready:
                     break
-                if self.continue_prompt_visible():
+                if continue_vis:
                     self.key("interact", 0)
                     dismissed_skip = True
                     break
                 # Recover if a single click on NextStep/ConfirmMatch was swallowed while
                 # the dressing animation was still settling.
                 if confirm_retries < 3 and time.monotonic() - last_confirm_at >= 1.8:
-                    if (self.wait_asset("ButtonMiraCrownConfirmMatch", attempts=1, click=True)
-                            or self.wait_asset("ButtonMiraCrownNextStep", attempts=1, click=True)):
+                    with self.observe(fresh=True):
+                        retry_box = (
+                            self.asset("ButtonMiraCrownConfirmMatch")
+                            or self.asset("ButtonMiraCrownNextStep")
+                        )
+                    if retry_box and self.action("Click", target=retry_box):
                         confirm_retries += 1
                         last_confirm_at = time.monotonic()
                         deadline = max(deadline, time.monotonic() + 15)
                         self.log(f"检测到搭配确认按钮仍在画面中，补充点击确认（{confirm_retries}/3）。", detail=True)
                         continue
-                self.pause(1)
+                self.pause(0.45)
             else:
                 if not self.stopped:
                     self.key("interact", 0)
@@ -670,10 +710,31 @@ class Crown(Runtime):
         if image is None:
             return None
         balance = _parse_int(self.text(SHOP_BALANCE_ROI, image=image))
-        unit_price = _parse_int(self.text(SHOP_MODAL_UNIT_ROI, image=image))
-        limit_ratio = _parse_ratio(self.text(SHOP_MODAL_LIMIT_ROI, image=image))
-        total_cost = _parse_int(self.text(SHOP_MODAL_TOTAL_ROI, image=image))
-        qty = _parse_int(self.text(SHOP_MODAL_QTY_ROI, image=image))
+        # Read all 4 modal fields (QTY, LIMIT, UNIT, TOTAL) in one merged OCR pass
+        # and dispatch by box center, falling back to single-ROI OCR only on misses.
+        rows = self._ocr_roi_rows(SHOP_MODAL_FIELDS_ROI, image=image)
+
+        def _collect_field(sub_roi):
+            rx, ry, rw, rh = sub_roi
+            parts = []
+            for text, box in rows:
+                cx = box[0] + box[2] * 0.5
+                cy = box[1] + box[3] * 0.5
+                if rx - 6 <= cx <= rx + rw + 6 and ry - 6 <= cy <= ry + rh + 6:
+                    parts.append((box[0], text))
+            parts.sort(key=lambda item: item[0])
+            return " ".join(t for _, t in parts)
+
+        unit_price = _parse_int(_collect_field(SHOP_MODAL_UNIT_ROI))
+        if unit_price is None:
+            unit_price = _parse_int(self.text(SHOP_MODAL_UNIT_ROI, image=image))
+        limit_ratio = _parse_ratio(_collect_field(SHOP_MODAL_LIMIT_ROI))
+        if limit_ratio is None:
+            limit_ratio = _parse_ratio(self.text(SHOP_MODAL_LIMIT_ROI, image=image))
+        total_cost = _parse_int(_collect_field(SHOP_MODAL_TOTAL_ROI))
+        if total_cost is None:
+            total_cost = _parse_int(self.text(SHOP_MODAL_TOTAL_ROI, image=image))
+        qty = _parse_int(_collect_field(SHOP_MODAL_QTY_ROI))
         if (
             total_cost is not None
             and unit_price is not None
@@ -682,6 +743,8 @@ class Crown(Runtime):
             and total_cost % unit_price == 0
         ):
             qty = total_cost // unit_price
+        elif qty is None:
+            qty = _parse_int(self.text(SHOP_MODAL_QTY_ROI, image=image))
         return {
             "frame": image,
             "balance": balance,

@@ -3,17 +3,25 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.route_record",
-    "custom_action_param": {"map": ""},
+    "custom_action_param": {
+      "map": ""
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_RouteRun": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.route_run",
-    "custom_action_param": {"file": "", "mode": "full", "start": 0},
+    "custom_action_param": {
+      "file": "",
+      "mode": "full",
+      "start": 0
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_OpenWorldCollect": {
     "recognition": "DirectHit",
@@ -33,7 +41,8 @@
       "insect_harvest_mode": "auto"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Navigation_GingerbreadAbility": {
     "recognition": "TemplateMatch",
@@ -45,7 +54,9 @@
     ],
     "template": "game/ui/IconAbilityGingerbread.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Navigation_FireflyElfAbility": {
     "recognition": "TemplateMatch",
@@ -57,7 +68,9 @@
     ],
     "template": "game/ui/IconAbilityFireflyElf.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Navigation_CleanAnimalAbility": {
     "recognition": "TemplateMatch",
@@ -69,7 +82,9 @@
     ],
     "template": "game/ui/IconAbilityCleanAnimal.png",
     "threshold": 0.7,
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_MinigameBling": {
     "recognition": "DirectHit",
@@ -83,7 +98,8 @@
       "background": true
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_JusenDockFarm": {
     "recognition": "DirectHit",
@@ -98,6 +114,7 @@
       "skill_key": "E"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   }
 }

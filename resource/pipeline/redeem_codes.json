@@ -3,29 +3,54 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.gameplay",
-    "custom_action_param": {"kind": "redeem_codes"},
+    "custom_action_param": {
+      "kind": "redeem_codes"
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
+  },
+  "MaaNikki_RedeemCodes_Server": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.daily_config",
+    "custom_action_param": {
+      "value": "cn"
+    },
+    "post_delay": 0,
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_RedeemCodes_Online": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.daily_config",
-    "custom_action_param": {"value": true},
+    "custom_action_param": {
+      "value": true
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_RedeemCodes_Extra": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.daily_config",
-    "custom_action_param": {"value": ""},
+    "custom_action_param": {
+      "value": ""
+    },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Redeem_FunctionTab": {
     "recognition": "OCR",
-    "roi": [300, 10, 740, 65],
+    "roi": [
+      300,
+      10,
+      740,
+      65
+    ],
     "expected": "^功能$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -33,11 +58,17 @@
       "source": "MaaNikki_GameKeys_SettingsReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Redeem_OtherTab": {
     "recognition": "OCR",
-    "roi": [300, 10, 740, 65],
+    "roi": [
+      300,
+      10,
+      740,
+      65
+    ],
     "expected": "^其他$",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -46,22 +77,40 @@
       "source": "MaaNikki_GameKeys_SettingsReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Redeem_OtherRow": {
     "recognition": "OCR",
-    "roi": [200, 120, 220, 500],
+    "roi": [
+      200,
+      120,
+      220,
+      500
+    ],
     "expected": "^兑换码$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Redeem_OtherReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_GameKeys_SettingsReady", "MaaNikki_Redeem_OtherRow"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_GameKeys_SettingsReady",
+      "MaaNikki_Redeem_OtherRow"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Redeem_OpenModal": {
     "recognition": "OCR",
-    "roi": [680, 120, 260, 500],
+    "roi": [
+      680,
+      120,
+      260,
+      500
+    ],
     "expected": "使用",
     "action": "Custom",
     "custom_action": "nikki.ui_click",
@@ -70,29 +119,56 @@
       "source": "MaaNikki_Redeem_OtherReady"
     },
     "post_delay": 0,
-    "next": []
+    "next": [],
+    "pre_delay": 0
   },
   "MaaNikki_Redeem_ModalTitle": {
     "recognition": "OCR",
-    "roi": [520, 212, 240, 64],
+    "roi": [
+      520,
+      212,
+      240,
+      64
+    ],
     "expected": "^兑换奖励$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Redeem_ModalPlaceholder": {
     "recognition": "OCR",
-    "roi": [430, 318, 370, 50],
+    "roi": [
+      430,
+      318,
+      370,
+      50
+    ],
     "expected": "输入兑换码",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Redeem_ModalUse": {
     "recognition": "OCR",
-    "roi": [540, 440, 200, 56],
+    "roi": [
+      540,
+      440,
+      200,
+      56
+    ],
     "expected": "^使用$",
-    "action": "DoNothing"
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   },
   "MaaNikki_Redeem_ModalReady": {
     "recognition": "And",
-    "all_of": ["MaaNikki_Redeem_ModalTitle", "MaaNikki_Redeem_ModalUse"],
-    "action": "DoNothing"
+    "all_of": [
+      "MaaNikki_Redeem_ModalTitle",
+      "MaaNikki_Redeem_ModalUse"
+    ],
+    "action": "DoNothing",
+    "pre_delay": 0,
+    "post_delay": 0
   }
 }
