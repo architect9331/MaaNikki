@@ -34,8 +34,22 @@ from recognition.shop import (
 )
 
 
-def _rec_result(*, hit: bool = True, box: list[int] | None = None):
-    return SimpleNamespace(hit=hit, box=box)
+def _rec_result(
+    *,
+    hit: bool = True,
+    box: list[int] | None = None,
+    text: str | None = None,
+    items: list[tuple[str, list[int] | None]] | None = None,
+):
+    filtered = None
+    best = None
+    if items is not None:
+        filtered = [SimpleNamespace(text=t, box=b) for t, b in items]
+        best = filtered[0] if filtered else None
+    elif text is not None:
+        best = SimpleNamespace(text=text, box=box)
+        filtered = [best]
+    return SimpleNamespace(hit=hit, box=box, text=text, best_result=best, filtered_results=filtered)
 
 
 class _StubContext:
@@ -76,66 +90,78 @@ class CrownReadyRecognitionTests(unittest.TestCase):
     def test_report_popup_blocks_before_summit_check(self):
         ctx = _StubContext(
             {
-                "MaaNikki_Crown_ReportTitle": _rec_result(hit=True, box=[10, 10, 80, 30]),
-                "MaaNikki_Crown_SummitFeature": _rec_result(hit=True, box=[100, 100, 50, 50]),
+                "MaaNikki_Crown_PopupTitleOCR": _rec_result(
+                    hit=True, items=[("巅峰赛速报", [490, 160, 120, 30])]
+                ),
+                "MaaNikki_Crown_HeaderTitleOCR": _rec_result(
+                    hit=True, items=[("奇迹之冠巅峰赛", [100, 100, 150, 40])]
+                ),
             }
         )
         res = self.rec.analyze(ctx, _make_argv(self.frame))
         self.assertIsNotNone(res)
         self.assertIsNone(res.box)
         self.assertEqual(res.detail, {"blocking": "MaaNikki_Crown_ReportTitle"})
-        self.assertEqual(ctx.calls, ["MaaNikki_Crown_ReportTitle"])
+        self.assertEqual(ctx.calls, ["MaaNikki_Crown_PopupTitleOCR"])
 
     def test_entry_reward_popup_blocks_before_summit_check(self):
         ctx = _StubContext(
             {
-                "MaaNikki_Crown_ReportTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_EntryRewardTitle": _rec_result(hit=True, box=[20, 20, 90, 30]),
-                "MaaNikki_Crown_SummitFeature": _rec_result(hit=True, box=[100, 100, 50, 50]),
+                "MaaNikki_Crown_PopupTitleOCR": _rec_result(
+                    hit=True, items=[("恭喜获得", [500, 170, 110, 30])]
+                ),
+                "MaaNikki_Crown_HeaderTitleOCR": _rec_result(
+                    hit=True, items=[("奇迹之冠巅峰赛", [100, 100, 150, 40])]
+                ),
             }
         )
         res = self.rec.analyze(ctx, _make_argv(self.frame))
         self.assertIsNotNone(res)
         self.assertIsNone(res.box)
         self.assertEqual(res.detail, {"blocking": "MaaNikki_Crown_EntryRewardTitle"})
-        self.assertEqual(
-            ctx.calls,
-            ["MaaNikki_Crown_ReportTitle", "MaaNikki_Crown_EntryRewardTitle"],
-        )
+        self.assertEqual(ctx.calls, ["MaaNikki_Crown_PopupTitleOCR"])
 
     def test_match_title_rejects_even_if_summit_feature_visible(self):
         ctx = _StubContext(
             {
-                "MaaNikki_Crown_ReportTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_EntryRewardTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_MatchTitle": _rec_result(hit=True, box=[50, 20, 120, 40]),
-                "MaaNikki_Crown_SummitFeature": _rec_result(hit=True, box=[200, 200, 60, 60]),
+                "MaaNikki_Crown_PopupTitleOCR": _rec_result(hit=False),
+                "MaaNikki_Crown_HeaderTitleOCR": _rec_result(
+                    hit=True,
+                    items=[
+                        ("奇迹之冠搭配赛", [80, 95, 160, 40]),
+                        ("奇迹之冠巅峰赛", [260, 95, 160, 40]),
+                    ],
+                ),
+                "MaaNikki_Crown_SummitLegacyFeature": _rec_result(hit=True, box=[200, 200, 60, 60]),
             }
         )
         self.assertIsNone(self.rec.analyze(ctx, _make_argv(self.frame)))
-        self.assertNotIn("MaaNikki_Crown_SummitFeature", ctx.calls)
+        self.assertNotIn("MaaNikki_Crown_SummitLegacyFeature", ctx.calls)
 
     def test_summit_feature_passes_when_clear(self):
         ctx = _StubContext(
             {
-                "MaaNikki_Crown_ReportTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_EntryRewardTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_MatchTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_SummitFeature": _rec_result(hit=True, box=(310, 140, 80, 44)),
+                "MaaNikki_Crown_PopupTitleOCR": _rec_result(hit=False),
+                "MaaNikki_Crown_HeaderTitleOCR": _rec_result(
+                    hit=True, items=[("奇迹之冠巅峰赛", [310, 140, 80, 44])]
+                ),
             }
         )
         res = self.rec.analyze(ctx, _make_argv(self.frame))
         self.assertIsNotNone(res)
         self.assertEqual(res.box, [310, 140, 80, 44])
         self.assertEqual(res.detail, {"page": "summit", "entry_popup": False})
+        self.assertEqual(
+            ctx.calls,
+            ["MaaNikki_Crown_PopupTitleOCR", "MaaNikki_Crown_HeaderTitleOCR"],
+        )
 
     def test_missing_summit_feature_returns_none(self):
         ctx = _StubContext(
             {
-                "MaaNikki_Crown_ReportTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_EntryRewardTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_MatchTitle": _rec_result(hit=False),
-                "MaaNikki_Crown_SummitFeature": _rec_result(hit=False),
+                "MaaNikki_Crown_PopupTitleOCR": _rec_result(hit=False),
+                "MaaNikki_Crown_HeaderTitleOCR": _rec_result(hit=False),
+                "MaaNikki_Crown_SummitLegacyFeature": _rec_result(hit=False),
             }
         )
         self.assertIsNone(self.rec.analyze(ctx, _make_argv(self.frame)))
@@ -192,21 +218,31 @@ class DailyTabReadyRecognitionTests(unittest.TestCase):
         frame = self._frame_with_tabs((80, 175, 225), (45, 45, 50))
         ctx = _StubContext(
             {
-                "MaaNikki_Daily_InspirationTitle": _rec_result(hit=True, box=[40, 18, 120, 30]),
-                "MaaNikki_Daily_ZhaoxiTab": _rec_result(hit=True, box=self.zhaoxi_box),
-                "MaaNikki_Daily_XinghaiTab": _rec_result(hit=False),
+                "MaaNikki_Daily_TopTabs": _rec_result(
+                    hit=True, items=[("朝夕心愿", self.zhaoxi_box)]
+                ),
             }
         )
         self.assertIsNone(self.rec.analyze(ctx, _make_argv(frame, {"tab": "zhaoxi"})))
+
+    def test_non_daily_dark_frame_short_circuits_with_zero_ocr(self):
+        dark_frame = np.full((720, 1280, 3), (40, 40, 45), dtype=np.uint8)
+        ctx = _StubContext({})
+        self.assertIsNone(self.rec.analyze(ctx, _make_argv(dark_frame, {"tab": "zhaoxi"})))
+        self.assertEqual(ctx.calls, [])
 
     def test_zhaoxi_and_xinghai_highlight_selection(self):
         gold = (80, 175, 225)
         dark = (45, 45, 50)
         ctx = _StubContext(
             {
-                "MaaNikki_Daily_InspirationTitle": _rec_result(hit=True, box=[40, 18, 120, 30]),
-                "MaaNikki_Daily_ZhaoxiTab": _rec_result(hit=True, box=self.zhaoxi_box),
-                "MaaNikki_Daily_XinghaiTab": _rec_result(hit=True, box=self.xinghai_box),
+                "MaaNikki_Daily_TopTabs": _rec_result(
+                    hit=True,
+                    items=[
+                        ("朝夕心愿", self.zhaoxi_box),
+                        ("星海拾光", self.xinghai_box),
+                    ],
+                ),
             }
         )
 
@@ -214,6 +250,7 @@ class DailyTabReadyRecognitionTests(unittest.TestCase):
         res_z = self.rec.analyze(ctx, _make_argv(z_frame, {"tab": "zhaoxi"}))
         self.assertEqual(res_z.box, self.zhaoxi_box)
         self.assertTrue(res_z.detail["selected"])
+        self.assertEqual(ctx.calls, ["MaaNikki_Daily_TopTabs"])
 
         res_x_wrong = self.rec.analyze(ctx, _make_argv(z_frame, {"tab": "xinghai"}))
         self.assertIsNone(res_x_wrong.box)
@@ -232,8 +269,13 @@ class DailyTabReadyRecognitionTests(unittest.TestCase):
         ctx = _StubContext(
             {
                 "MaaNikki_Daily_InspirationTitle": _rec_result(hit=False),
-                "MaaNikki_Daily_ZhaoxiTab": _rec_result(hit=True, box=self.zhaoxi_box),
-                "MaaNikki_Daily_XinghaiTab": _rec_result(hit=True, box=self.xinghai_box),
+                "MaaNikki_Daily_TopTabs": _rec_result(
+                    hit=True,
+                    items=[
+                        ("朝夕心愿", self.zhaoxi_box),
+                        ("星海拾光", self.xinghai_box),
+                    ],
+                ),
             }
         )
         # Bright gold plate (V=210 >= 120): allowed even without top-left title.
@@ -243,11 +285,10 @@ class DailyTabReadyRecognitionTests(unittest.TestCase):
         self.assertTrue(res_ok.detail["selected"])
         self.assertFalse(res_ok.detail["title_hit"])
 
-        # Dimmed overlay plate (V=105 < 120): rejected when top-left title is missing.
+        # Dimmed overlay plate (V=105 < 120): short-circuited before OCR as non-bright gold.
         dimmed_frame = self._frame_with_tabs((35, 82, 105), (20, 20, 22))
         res_bad = self.rec.analyze(ctx, _make_argv(dimmed_frame, {"tab": "zhaoxi"}))
-        self.assertIsNone(res_bad.box)
-        self.assertFalse(res_bad.detail["selected"])
+        self.assertTrue(res_bad is None or (res_bad.box is None and not res_bad.detail["selected"]))
 
 
 class ShopRecognitionsTests(unittest.TestCase):
@@ -348,8 +389,13 @@ class ShopRecognitionsTests(unittest.TestCase):
         ctx_bad_geom = _StubContext(
             {
                 "MaaNikki_Shop_PageReady": _rec_result(hit=True),
-                "MaaNikki_Shop_SurgeTab": _rec_result(hit=True, box=[155, 200, 95, 24]),
-                "MaaNikki_Shop_QuietTab": _rec_result(hit=True, box=[155, 220, 95, 24]),
+                "MaaNikki_Shop_ResonanceSubTabs": _rec_result(
+                    hit=True,
+                    items=[
+                        ("澎湃浪花兑换", [155, 200, 95, 24]),
+                        ("静谧水滴兑换", [155, 220, 95, 24]),
+                    ],
+                ),
             }
         )
         self.assertIsNone(rec.analyze(ctx_bad_geom, _make_argv(quiet_selected_frame)))
@@ -357,20 +403,36 @@ class ShopRecognitionsTests(unittest.TestCase):
         # Photometric flip (Surge brighter than Quiet) -> rejected before content checks
         ctx_base = {
             "MaaNikki_Shop_PageReady": _rec_result(hit=True),
-            "MaaNikki_Shop_SurgeTab": _rec_result(hit=True, box=surge_box),
-            "MaaNikki_Shop_QuietTab": _rec_result(hit=True, box=quiet_box),
-            "MaaNikki_Shop_SurgeOnlyItems": _rec_result(hit=False),
-            "MaaNikki_Shop_QuietGridAnchor": _rec_result(hit=True),
+            "MaaNikki_Shop_ResonanceSubTabs": _rec_result(
+                hit=True,
+                items=[
+                    ("澎湃浪花兑换", surge_box),
+                    ("静谧水滴兑换", quiet_box),
+                ],
+            ),
+            "MaaNikki_Shop_QuietGridScan": _rec_result(
+                hit=True,
+                items=[("闪亮泡泡", [340, 200, 90, 24])],
+            ),
         }
         ctx_flip = _StubContext(ctx_base)
         res_flip = rec.analyze(ctx_flip, _make_argv(surge_selected_frame))
         self.assertIsNone(res_flip.box)
         self.assertFalse(res_flip.detail["selected"])
-        self.assertNotIn("MaaNikki_Shop_SurgeOnlyItems", ctx_flip.calls)
+        self.assertNotIn("MaaNikki_Shop_QuietGridScan", ctx_flip.calls)
 
         # SurgeOnlyItems blocks even when card photometry matches Quiet
         ctx_surge_only = _StubContext(
-            {**ctx_base, "MaaNikki_Shop_SurgeOnlyItems": _rec_result(hit=True)}
+            {
+                **ctx_base,
+                "MaaNikki_Shop_QuietGridScan": _rec_result(
+                    hit=True,
+                    items=[
+                        ("闪亮泡泡", [340, 200, 90, 24]),
+                        ("慢慢恢复花露", [480, 200, 110, 24]),
+                    ],
+                ),
+            }
         )
         res_blocked = rec.analyze(ctx_surge_only, _make_argv(quiet_selected_frame))
         self.assertIsNone(res_blocked.box)
@@ -378,19 +440,32 @@ class ShopRecognitionsTests(unittest.TestCase):
 
         # Missing QuietGridAnchor rejects
         ctx_no_anchor = _StubContext(
-            {**ctx_base, "MaaNikki_Shop_QuietGridAnchor": _rec_result(hit=False)}
+            {
+                **ctx_base,
+                "MaaNikki_Shop_QuietGridScan": _rec_result(
+                    hit=True, items=[("无关文本", [340, 200, 90, 24])]
+                ),
+            }
         )
         res_missing = rec.analyze(ctx_no_anchor, _make_argv(quiet_selected_frame))
         self.assertIsNone(res_missing.box)
         self.assertEqual(res_missing.detail, {"selected": False, "missing": "quiet_grid_anchor"})
 
-        # All triple-lock checks pass -> returns Quiet box
+        # All triple-lock checks pass -> returns Quiet box using only 3 recognition calls
         ctx_pass = _StubContext(ctx_base)
         res_pass = rec.analyze(ctx_pass, _make_argv(quiet_selected_frame))
         self.assertEqual(res_pass.box, quiet_box)
         self.assertTrue(res_pass.detail["selected"])
         self.assertGreaterEqual(res_pass.detail["body_diff"], 12.0)
         self.assertGreaterEqual(res_pass.detail["label_diff"], 18.0)
+        self.assertEqual(
+            ctx_pass.calls,
+            [
+                "MaaNikki_Shop_PageReady",
+                "MaaNikki_Shop_ResonanceSubTabs",
+                "MaaNikki_Shop_QuietGridScan",
+            ],
+        )
 
 
 if __name__ == "__main__":

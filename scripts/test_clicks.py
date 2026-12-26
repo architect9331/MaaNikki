@@ -596,7 +596,9 @@ class ClickTests(unittest.TestCase):
                             teleporter.confirm_transport({"name": "星实之树"})
                         self.assertEqual(button_clicks, [])
                         rt.ui.map_failure.assert_called_once()
-                self.assertIn(.5, [c.args[0] for c in rt.pause.call_args_list])
+                pauses = [c.args[0] for c in rt.pause.call_args_list]
+                self.assertTrue(any(p in (.12, .25) for p in pauses))
+                self.assertNotIn(.5, pauses)
 
     def test_transport_candidate_retries_only_visible_entry_and_rejects_locked_point(self):
         from navigation.teleport import Teleporter
@@ -920,7 +922,9 @@ class ClickTests(unittest.TestCase):
                 rt = self.dig_runtime(repeat)
                 rt.ui.wait_page.return_value = False
                 self.assertFalse(Gameplay(rt).dig())
-                rt.click_template.assert_called_once_with("MaaNikki_Dig_Gather", attempts=1)
+                rt.click_template.assert_called_once_with(
+                    "MaaNikki_Dig_Gather", attempts=1, wait_seconds=0
+                )
                 rt.ui.skip_reward.assert_not_called()
                 rt.main.assert_called_once()
 

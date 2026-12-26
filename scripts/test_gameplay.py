@@ -69,22 +69,22 @@ class GameplayTests(unittest.TestCase):
         rt = self.score_runtime(clock, [500, 500])
         self.assertEqual(DailyRun.score(rt), 500)
         self.assertEqual(rt.capture.call_count, 2)
-        rt.pause.assert_called_once_with(.4)
-        self.assertAlmostEqual(clock.now, .4)
+        rt.pause.assert_called_once_with(.16)
+        self.assertAlmostEqual(clock.now, .16)
 
     def test_score_change_requires_another_confirming_read(self):
         clock = Clock()
         rt = self.score_runtime(clock, [100, 300, 300])
         self.assertEqual(DailyRun.score(rt), 300)
         self.assertEqual(rt.capture.call_count, 3)
-        self.assertAlmostEqual(clock.now, .8)
+        self.assertAlmostEqual(clock.now, .32)
 
     def test_score_does_not_extend_wait_when_five_reads_disagree(self):
         clock = Clock()
         rt = self.score_runtime(clock, [100, 200, 300, 400, 500])
         self.assertIsNone(DailyRun.score(rt))
         self.assertEqual(rt.capture.call_count, 5)
-        self.assertAlmostEqual(clock.now, 1.6)
+        self.assertAlmostEqual(clock.now, .64)
         self.assertIn("failure_image", rt.score_reads[-1])
 
     def test_unreadable_score_is_not_zero(self):
@@ -101,13 +101,21 @@ class GameplayTests(unittest.TestCase):
         self.assertIsNone(DailyRun.score(rt))
         self.assertEqual(rt.capture.call_count, 1)
 
-    def settled_score_runtime(self, clock, mode):
+    def settled_score_runtime(self, clock, mode, *, animated=True):
         rt = self.score_runtime(clock, [])
         rt.mode = mode
         rt.prefix = "Zhaoxi" if mode == "zhaoxi" else "Xinghai"
         rt.open_page.return_value = True
         rt.open_score_page.side_effect = lambda: DailyRun.open_score_page(rt)
         rt.score.side_effect = lambda: DailyRun.score(rt)
+        frame_counter = [0]
+        def capture():
+            frame_counter[0] += 1
+            if animated and clock.now < 1.5:
+                val = (frame_counter[0] * 40) % 256
+                return np.full((720, 1280, 3), val, dtype=np.uint8)
+            return np.zeros((720, 1280, 3), dtype=np.uint8)
+        rt.capture.side_effect = capture
         def recognize(node, *args, **kwargs):
             if node.endswith("_Score"):
                 item = SimpleNamespace(text="400" if clock.now < 1.5 else "500", score=0.98)
@@ -119,32 +127,46 @@ class GameplayTests(unittest.TestCase):
     def test_both_daily_groups_wait_before_reading_an_animated_old_score(self):
         for mode in ("zhaoxi", "xinghai"):
             clock = Clock()
-            rt = self.settled_score_runtime(clock, mode)
-            self.assertEqual(DailyRun.check_group(rt), 500)
-            self.assertEqual([call.args[0] for call in rt.pause.call_args_list], [1.5, .4])
-            self.assertEqual(rt.capture.call_count, 2)
+            rt = self.settled_score_runtime(clock, mode, animated=True)
+            with patch("action.daily_tasks.time.monotonic", side_effect=lambda: clock.now):
+                self.assertEqual(DailyRun.check_group(rt), 500)
+            pauses = [call.args[0] for call in rt.pause.call_args_list]
+            self.assertEqual(pauses[-1], .16)
+            self.assertTrue(all(p == .15 for p in pauses[:-1]))
+            self.assertGreaterEqual(sum(pauses[:-1]), 1.5 - 1e-6)
             rt.open_page.assert_called_once()
+
+    def test_settled_score_page_exits_early_when_track_is_static(self):
+        clock = Clock()
+        rt = self.settled_score_runtime(clock, "zhaoxi", animated=False)
+        with patch("action.daily_tasks.time.monotonic", side_effect=lambda: clock.now):
+            self.assertTrue(DailyRun.open_score_page(rt))
+        self.assertLess(clock.now, 0.5)
 
     def test_final_energy_review_uses_the_same_score_wait(self):
         clock = Clock()
-        rt = self.settled_score_runtime(clock, "zhaoxi")
+        rt = self.settled_score_runtime(clock, "zhaoxi", animated=True)
         rt.finish.return_value = ("main", True)
         rt.claim.return_value = True
         pending = SimpleNamespace(events=[], scans=[], source_task_id=1,
                                   score=300, energy_remaining=150, upgrade_card=None)
-        self.assertTrue(DailyRun.review_after_energy(rt, pending))
+        with patch("action.daily_tasks.time.monotonic", side_effect=lambda: clock.now):
+            self.assertTrue(DailyRun.review_after_energy(rt, pending))
         self.assertEqual(rt.events[-1]["actual_score"], 500)
-        self.assertEqual([call.args[0] for call in rt.pause.call_args_list], [1.5, .4])
+        pauses = [call.args[0] for call in rt.pause.call_args_list]
+        self.assertEqual(pauses[-1], .16)
+        self.assertTrue(all(p == .15 for p in pauses[:-1]))
+        self.assertGreaterEqual(sum(pauses[:-1]), 1.5 - 1e-6)
         rt.claim.assert_called_once()
 
     def test_cancelled_page_wait_does_not_read_score_or_claim(self):
         clock = Clock()
-        rt = self.settled_score_runtime(clock, "xinghai")
+        rt = self.settled_score_runtime(clock, "xinghai", animated=True)
         rt.pause.side_effect = lambda seconds: setattr(rt, "stopped", True) or False
-        self.assertIsNone(DailyRun.check_group(rt))
-        rt.pause.assert_called_once_with(1.5)
+        with patch("action.daily_tasks.time.monotonic", side_effect=lambda: clock.now):
+            self.assertIsNone(DailyRun.check_group(rt))
+        rt.pause.assert_called_once_with(.15)
         rt.score.assert_not_called()
-        rt.capture.assert_not_called()
         rt.claim.assert_not_called()
 
     def test_standalone_claim_returns_without_animation_wait_when_no_button(self):

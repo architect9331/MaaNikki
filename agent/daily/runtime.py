@@ -115,7 +115,7 @@ class Runtime:
             return session.adapter
         if self.background_mode():
             if self._bg_adapter is None:
-                self._bg_adapter = BackgroundInput(
+                self._bg_adapter = _nav_controller.BackgroundInput(
                     self.controller, lambda: self.stopped, bindings=self.game_keys
                 )
             return self._bg_adapter

@@ -27,7 +27,7 @@ import { isDeveloperTask, ROUTE_TEST_ENTRY } from '@/utils/developerTasks';
 const log = loggers.maa;
 
 function collectInstancePasswordSecrets(instanceId: string): string[] {
-  const { instances, globalOptionValues, projectInterface } = useAppStore.getState();
+  const { instances, globalOptionValues, projectInterface } = useConfigStore.getState();
   const allOptions = projectInterface?.option;
   if (!allOptions) return [];
   const secrets = new Set<string>(collectPasswordPlaintexts(globalOptionValues, allOptions));

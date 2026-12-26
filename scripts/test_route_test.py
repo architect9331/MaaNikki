@@ -54,7 +54,9 @@ class RouteTestChecks(unittest.TestCase):
 
     def test_invalid_files_and_task_actions_are_rejected_before_input(self):
         with tempfile.TemporaryDirectory() as directory:
-            file = Path(directory) / "route.json"
+            routes_dir = Path(directory) / "config" / "routes"
+            routes_dir.mkdir(parents=True)
+            file = routes_dir / "route.json"
             for change in [
                 {"points": [{"x": float("nan"), "y": 2}]},
                 {"points": [{"x": 1, "y": 2, "radius": -1}]},
@@ -64,17 +66,17 @@ class RouteTestChecks(unittest.TestCase):
             ]:
                 file.write_text(json.dumps({**DOCUMENT, **change}), encoding="utf-8")
                 with self.subTest(change=change), self.assertRaises(NavigationError):
-                    test_document(RESOURCE, {"file": str(file)})
+                    test_document(RESOURCE, {"file": str(file)}, allowed_roots=[routes_dir])
             for change in [
                 {"points": [{"x": 1, "y": 2, "action": "macro"}]},
                 {"points": [{"x": 1, "y": 2, "action": "unsupported_action"}]},
             ]:
                 file.write_text(json.dumps({**DOCUMENT, **change}), encoding="utf-8")
                 with self.subTest(full_change=change), self.assertRaises(NavigationError):
-                    test_document(RESOURCE, {"mode": "full", "file": str(file)})
+                    test_document(RESOURCE, {"mode": "full", "file": str(file)}, allowed_roots=[routes_dir])
             for settings in [{"route": "../other"}, {"file": "relative.json"}, {"file": str(file.with_suffix('.exe'))}]:
-                with self.subTest(settings=settings), self.assertRaises(NavigationError):
-                    test_document(RESOURCE, settings)
+                with self.subTest(settings=settings), self.assertRaises((NavigationError, ValueError)):
+                    test_document(RESOURCE, settings, allowed_roots=[routes_dir])
 
     def runner(self):
         context = SimpleNamespace(tasker=SimpleNamespace(controller=Mock(), stopping=False),
@@ -106,7 +108,9 @@ class RouteTestChecks(unittest.TestCase):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
                 rt = self.runner()
                 rt.last_capture = np.full((720, 1280, 3), 255, dtype=np.uint8)
-                file = Path(directory) / "route.json"
+                routes_dir = Path(directory) / "config" / "routes"
+                routes_dir.mkdir(parents=True)
+                file = routes_dir / "route.json"
                 original = copy.deepcopy(DOCUMENT)
                 file.write_text(json.dumps(original), encoding="utf-8")
                 inputs = Mock()
@@ -138,6 +142,7 @@ class RouteTestChecks(unittest.TestCase):
                 rt.background_mode = Mock(return_value=False)
                 with patch.dict(os.environ, {"PI_MAANIKKI_DEV_MODE": "1"}), \
                         patch("daily.route_test.ROOT", Path(directory)), \
+                        patch("daily.route_test.config_dir", side_effect=lambda r: Path(r) / "config"), \
                         patch("daily.route_test.inputs_allowed", return_value=True), \
                         patch("daily.route_test.focus_game"), \
                         patch("daily.route_test.Locator"), \
