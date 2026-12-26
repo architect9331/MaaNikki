@@ -1,6 +1,7 @@
 import { normalizeAgentConfigs } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
+import { autostartQuitController } from '@/utils/autostartQuit';
 import { useAppStore } from '@/stores/appStore';
 
 import { maaService } from './maaService';
@@ -54,6 +55,7 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
 
   const stopPromise = (async () => {
     log.info(`[task-stop#${instanceId}] 停止任务`);
+    autostartQuitController.markStopRequested(instanceId);
 
     try {
       await maaService.stopTask(instanceId);

@@ -45,25 +45,87 @@ pub struct Cli {
     pub instance: Option<String>,
     #[arg(short = 'q', long = "quit-after-run")]
     pub quit_after_run: bool,
+    #[arg(long = "list-instances")]
+    pub list_instances: bool,
+    #[arg(long = "run-report")]
+    pub run_report: Option<std::path::PathBuf>,
+}
+
+#[cfg(windows)]
+fn has_valid_std_handle(to_stderr: bool) -> bool {
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const FILE_TYPE_UNKNOWN: u32 = 0;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> isize;
+        fn GetFileType(h_file: isize) -> u32;
+    }
+
+    let handle_id = if to_stderr {
+        STD_ERROR_HANDLE
+    } else {
+        STD_OUTPUT_HANDLE
+    };
+    unsafe {
+        let handle = GetStdHandle(handle_id);
+        handle != 0 && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN
+    }
+}
+
+fn write_cli_stream(text: &str, to_stderr: bool) {
+    // Windows GUI 子系统在被父进程重定向管道（如 stdout=PIPE）时已拥有有效标准句柄；
+    // 仅在交互终端未重定向时才 AttachConsole，避免覆盖管道句柄导致外部调用收不到输出。
+    #[cfg(windows)]
+    let attached = if has_valid_std_handle(to_stderr) {
+        false
+    } else {
+        winsafe::AttachConsole(winsafe::PidParent::Parent).is_ok()
+    };
+
+    use std::io::Write;
+    if to_stderr {
+        let _ = std::io::stderr().write_all(text.as_bytes());
+        let _ = std::io::stderr().flush();
+    } else {
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        let _ = std::io::stdout().flush();
+    }
+
+    #[cfg(windows)]
+    if attached {
+        let _ = winsafe::FreeConsole();
+    }
+}
+
+fn run_list_instances_cli() -> Result<String, String> {
+    let exe_dir = super::utils::get_exe_directory()?;
+    let data_dir = super::utils::get_app_data_dir()?;
+    let config = super::app_config::read_config_json(&exe_dir, &data_dir)?
+        .unwrap_or_else(|| serde_json::json!({ "instances": [] }));
+    crate::automation_contract::list_instances_json(&config)
 }
 
 pub fn init_cli() -> &'static Cli {
     CLI.get_or_init(|| {
         let cli = Cli::parse();
         if cli.help {
-            #[cfg(windows)]
-            let attach = winsafe::AttachConsole(winsafe::PidParent::Parent);
-
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(get_cli_help_text().as_bytes());
-            let _ = std::io::stdout().flush();
-
-            #[cfg(windows)]
-            if attach.is_ok() {
-                let _ = winsafe::FreeConsole();
-            };
-
+            write_cli_stream(&get_cli_help_text(), false);
             std::process::exit(0);
+        }
+        if cli.list_instances {
+            match run_list_instances_cli() {
+                Ok(json) => {
+                    write_cli_stream(&format!("{json}\n"), false);
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    write_cli_stream(&format!("{err}\n"), true);
+                    std::process::exit(crate::automation_contract::RunOutcome::Failed.exit_code());
+                }
+            }
         }
         cli
     })
@@ -90,6 +152,9 @@ MXU 命令行参数
   -h, --help
       显示本帮助并退出
 
+  --list-instances
+      向 stdout 输出已配置的实例名称 JSON 数组并退出（不启动 GUI）
+
   --autostart
       以开机自启动模式运行，并触发自动执行逻辑
       通常由 MXU 创建的系统自启动任务自动传入
@@ -100,11 +165,23 @@ MXU 命令行参数
       也支持 -i=<实例名> 与 --instance=<实例名> 写法
 
   -q, --quit-after-run
-      当本次启动实际触发自动执行后，在任务完成时自动退出
+      当本次启动触发自动执行后，按标准退出码自动退出
+
+  --run-report <路径>
+      在 --autostart 结束退出前，向指定路径原子写入 RunReport v1 UTF-8 JSON
+      父目录不存在时自动创建
+
+退出码:
+  0    全部任务成功完成 (succeeded)
+  2    主流程跑完，但含至少一个未完成子任务 (partial)
+  1    参数错误、实例无效/重名、启动或预任务失败 (failed)
+  10   存在待安装更新或需重启客户端 (restart_required)
+  130  收到主动停止请求 (cancelled)
 
 示例:
+  {exe_name} --list-instances
   {exe_name} --autostart --instance \"日常任务\"
-  {exe_name} --autostart -i \"日常任务\" --quit-after-run
+  {exe_name} --autostart -i \"日常任务\" --quit-after-run --run-report \"report.json\"
 "
     )
 }
@@ -1409,5 +1486,51 @@ mod security_tests {
         .is_err());
 
         std::fs::remove_dir_all(&base).ok();
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_list_instances_and_autostart_forms() {
+        let list_cli = Cli::try_parse_from(["MaaNikki.exe", "--list-instances"]).unwrap();
+        assert!(list_cli.list_instances);
+        assert!(!list_cli.autostart);
+
+        let spaced = Cli::try_parse_from([
+            "MaaNikki.exe",
+            "--autostart",
+            "--instance",
+            "全套日常",
+            "--quit-after-run",
+            "--run-report",
+            r"D:\tmp\report.json",
+        ])
+        .unwrap();
+        assert!(spaced.autostart);
+        assert_eq!(spaced.instance.as_deref(), Some("全套日常"));
+        assert!(spaced.quit_after_run);
+        assert_eq!(
+            spaced.run_report.as_deref(),
+            Some(std::path::Path::new(r"D:\tmp\report.json"))
+        );
+
+        let equals = Cli::try_parse_from([
+            "MaaNikki.exe",
+            "--autostart",
+            "--instance=全套 日常",
+            "-q",
+            r"--run-report=D:\自动 代理\report.json",
+        ])
+        .unwrap();
+        assert!(equals.autostart);
+        assert_eq!(equals.instance.as_deref(), Some("全套 日常"));
+        assert!(equals.quit_after_run);
+        assert_eq!(
+            equals.run_report.as_deref(),
+            Some(std::path::Path::new(r"D:\自动 代理\report.json"))
+        );
     }
 }
