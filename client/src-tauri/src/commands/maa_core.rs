@@ -366,16 +366,104 @@ fn update_instance_controller(
 // 初始化和版本命令
 // ============================================================================
 
+/// 校验 ADB 可执行文件路径，防止经由 `adb_path` 启动任意脚本或非 ADB 程序。
+fn validate_adb_path(adb_path: &str) -> Result<(), String> {
+    let trimmed = adb_path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("无效的 ADB 路径：不能为空或包含控制字符".to_string());
+    }
+    if trimmed.contains('|') || trimmed.contains('&') || trimmed.contains(';') {
+        return Err("无效的 ADB 路径：包含非法字符".to_string());
+    }
+    let file_name = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "无效的 ADB 路径：无法提取文件名".to_string())?;
+    let lower = file_name.to_ascii_lowercase();
+    if lower.starts_with('-') {
+        return Err("无效的 ADB 可执行文件名".to_string());
+    }
+    const FORBIDDEN_EXTS: &[&str] = &[
+        ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".sh", ".bash",
+        ".zsh", ".py", ".com", ".msi", ".scr", ".hta", ".lnk",
+    ];
+    if FORBIDDEN_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+        return Err(format!("拒绝执行脚本/非 ADB 文件: {}", file_name));
+    }
+    if !lower.contains("adb") {
+        return Err(format!("ADB 路径文件名必须指向 ADB 可执行文件: {}", file_name));
+    }
+    #[cfg(windows)]
+    if lower != "adb" && !lower.ends_with(".exe") {
+        return Err(format!(
+            "Windows 平台 ADB 路径必须为 .exe 可执行文件: {}",
+            file_name
+        ));
+    }
+    Ok(())
+}
+
+/// 校验资源路径经规范化后必须位于应用 exe 目录或应用数据目录之内。
+fn validate_resource_path(raw_path: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("无效的资源路径".to_string());
+    }
+
+    let exe_dir = super::utils::get_exe_directory()?;
+    let data_dir = super::utils::get_app_data_dir()?;
+
+    let candidate = std::path::Path::new(trimmed);
+    let candidate_path = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        exe_dir.join(candidate)
+    };
+
+    let canon_target = std::fs::canonicalize(&candidate_path)
+        .map_err(|e| format!("无法解析资源路径 [{}]: {}", trimmed, e))?;
+
+    let mut allowed = false;
+    for root in [&exe_dir, &data_dir] {
+        if let Ok(canon_root) = std::fs::canonicalize(root) {
+            if canon_target.starts_with(&canon_root) {
+                allowed = true;
+                break;
+            }
+        }
+    }
+
+    if !allowed {
+        return Err(format!("资源路径超出允许的应用目录范围: {}", trimmed));
+    }
+
+    Ok(canon_target)
+}
+
 /// 初始化 MaaFramework
-/// 如果提供 lib_dir 则使用该路径，否则自动从 exe 目录/maafw 加载
+/// 始终严格从应用 `maafw` 目录加载，拒绝指向外部目录的 `lib_dir`。
 #[tauri::command]
 pub fn maa_init(state: State<Arc<MaaState>>, lib_dir: Option<String>) -> Result<String, String> {
-    info!("maa_init called, lib_dir: {:?}", lib_dir);
+    info!("maa_init called");
 
-    let lib_path = lib_dir
-        .filter(|dir| !dir.is_empty())
-        .map(std::path::PathBuf::from);
-    let version = super::maa_library::load(&state, lib_path)?;
+    let trusted_maafw_dir = get_maafw_dir()?;
+    if let Some(dir) = lib_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = std::path::Path::new(dir);
+        let allowed = match (
+            std::fs::canonicalize(&trusted_maafw_dir),
+            std::fs::canonicalize(candidate),
+        ) {
+            (Ok(canon_root), Ok(canon_dir)) => canon_dir.starts_with(&canon_root),
+            _ => normalize_path(dir).starts_with(normalize_path(&trusted_maafw_dir.to_string_lossy())),
+        };
+        if !allowed {
+            warn!("maa_init: rejected untrusted lib_dir outside maafw directory");
+            return Err("lib_dir 超出应用 maafw 目录，已拒绝加载".to_string());
+        }
+    }
+
+    // 始终从受信任的 get_maafw_dir() 加载
+    let version = super::maa_library::load(&state, None)?;
 
     // 初始化 Toolkit
     // 初始化 Toolkit 配置，user_path 指向应用数据目录
@@ -405,12 +493,12 @@ pub fn maa_set_resource_dir(
     state: State<Arc<MaaState>>,
     resource_dir: String,
 ) -> Result<(), String> {
+    let validated = validate_resource_path(&resource_dir)?;
     info!(
-        "maa_set_resource_dir called, resource_dir: {}",
-        resource_dir
+        "maa_set_resource_dir called, resource_dir: {:?}",
+        validated
     );
-    *state.resource_dir.lock().map_err(|e| e.to_string())? =
-        Some(std::path::PathBuf::from(&resource_dir));
+    *state.resource_dir.lock().map_err(|e| e.to_string())? = Some(validated);
     info!("maa_set_resource_dir success");
     Ok(())
 }
@@ -968,6 +1056,7 @@ pub async fn connect_controller_impl(
                 config,
                 ..
             } => {
+                validate_adb_path(adb_path)?;
                 let screencap = screencap_methods.parse::<u64>().map_err(|e| {
                     format!("Invalid screencap_methods '{}': {}", screencap_methods, e)
                 })?;
@@ -1267,11 +1356,16 @@ pub fn load_resource_impl(
         instance.resource = Some(res);
     }
 
+    let mut validated_paths = Vec::with_capacity(paths.len());
+    for path in paths {
+        validated_paths.push(validate_resource_path(path)?);
+    }
+
     let resource = instance.resource.as_ref().unwrap();
     let mut res_ids = Vec::new();
 
-    for path in paths {
-        let normalized = normalize_path(path).to_string_lossy().to_string();
+    for canon_path in validated_paths {
+        let normalized = canon_path.to_string_lossy().to_string();
         match resource.post_bundle(&normalized) {
             Ok(job) => {
                 info!("Posted resource bundle: {} -> id: {}", normalized, job.id);

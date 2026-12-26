@@ -280,8 +280,10 @@ pub async fn apply_project_patch(
     new_version: String,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let extract = std::fs::canonicalize(extract_dir).map_err(|e| e.to_string())?;
-        let target = std::fs::canonicalize(target_dir).map_err(|e| e.to_string())?;
+        let extract = super::update::validate_app_scoped_path(Path::new(&extract_dir))?;
+        let target = super::update::validate_app_scoped_path(Path::new(&target_dir))?;
+        let extract = std::fs::canonicalize(&extract).map_err(|e| e.to_string())?;
+        let target = std::fs::canonicalize(&target).map_err(|e| e.to_string())?;
         apply(&extract, &target, &new_version)
     })
     .await

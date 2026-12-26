@@ -11,6 +11,7 @@ import subprocess
 import sys
 from task_control import TaskStopped, task_time as time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import cv2
@@ -95,13 +96,39 @@ def _normalize_server(value) -> str:
     return "cn"
 
 
+MAX_FETCH_BYTES = 2 * 1024 * 1024
+MAX_REDIRECTS = 3
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, max_redirects: int = MAX_REDIRECTS):
+        self._remaining = max_redirects
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if self._remaining <= 0:
+            raise ValueError("重定向次数超过安全上限")
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        parsed = urllib.parse.urlparse(resolved)
+        if parsed.scheme.lower() != "https" or not parsed.netloc:
+            raise ValueError("拒绝非 HTTPS 重定向目标")
+        self._remaining -= 1
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 def _fetch_text(url: str, *, timeout: float = 4.5, user_agent: str = "MaaNikki/1.0", accept: str = "application/json") -> str:
+    parsed = urllib.parse.urlparse(str(url or ""))
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise ValueError("仅允许通过 HTTPS 请求远程兑换码源")
     req = urllib.request.Request(
         url,
         headers={"User-Agent": user_agent, "Accept": accept},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", "replace")
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
+        data = resp.read(MAX_FETCH_BYTES + 1)
+        if len(data) > MAX_FETCH_BYTES:
+            raise ValueError(f"远程响应体超过 {MAX_FETCH_BYTES} 字节安全上限")
+        return data.decode("utf-8", "replace")
 
 
 def _fetch_json(url: str, timeout: float = 4.5) -> dict:

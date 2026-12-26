@@ -14,7 +14,7 @@ import type {
   InstanceRuntimeInfo,
 } from '@/types/maa';
 import { loggers } from '@/utils/logger';
-import { redactSecretsInText } from '@/utils/passwordOptionValues';
+import { collectPasswordPlaintexts, redactSecretsInText } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
 import i18n from '@/i18n';
 import { apiDelete, apiGet, apiPost, apiPut, getApiBase } from '@/utils/backendApi';
@@ -24,6 +24,22 @@ import { isUpdateInstalledPendingRestart } from '@/services/updateService';
 import { isDeveloperTask, ROUTE_TEST_ENTRY } from '@/utils/developerTasks';
 
 const log = loggers.maa;
+
+function collectInstancePasswordSecrets(instanceId: string): string[] {
+  const { instances, globalOptionValues, projectInterface } = useAppStore.getState();
+  const allOptions = projectInterface?.option;
+  if (!allOptions) return [];
+  const secrets = new Set<string>(collectPasswordPlaintexts(globalOptionValues, allOptions));
+  const inst = instances.find((i) => i.id === instanceId);
+  if (inst) {
+    for (const task of inst.selectedTasks) {
+      for (const secret of collectPasswordPlaintexts(task.optionValues, allOptions)) {
+        secrets.add(secret);
+      }
+    }
+  }
+  return [...secrets];
+}
 
 /** 任务尚未提交至后端即被前置守卫拒绝（如已有任务运行或启动中）。 */
 export class TaskStartRejectedError extends Error {
@@ -414,13 +430,14 @@ export const maaService = {
     if (entry === ROUTE_TEST_ENTRY || isDeveloperTask(projectInterface?.task.find((def) => def.entry === entry))) {
       throw new Error('开发者任务请在停止当前任务后，通过任务列表启动。');
     }
+    const redactSecrets = collectInstancePasswordSecrets(instanceId);
     log.info(
       '运行任务, 实例:',
       instanceId,
       ', 入口:',
       entry,
       ', pipelineOverride:',
-      pipelineOverride,
+      redactSecretsInText(pipelineOverride, redactSecrets),
     );
     if (!isTauri()) {
       const result = await apiPost<{ taskIds: number[] }>(
@@ -468,13 +485,14 @@ export const maaService = {
     taskId: number,
     pipelineOverride: string,
   ): Promise<boolean> {
+    const redactSecrets = collectInstancePasswordSecrets(instanceId);
     log.info(
       '覆盖 Pipeline, 实例:',
       instanceId,
       ', taskId:',
       taskId,
       ', override:',
-      pipelineOverride,
+      redactSecretsInText(pipelineOverride, redactSecrets),
     );
     const success = isTauri()
       ? await invoke<boolean>('maa_override_pipeline', {

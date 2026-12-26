@@ -19,8 +19,12 @@ use maa_framework::controller::Controller;
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 
+use super::app_config::AppConfigState;
 use super::types::{AgentConfig, ControllerInfo, MaaState, TaskConfig};
-use super::utils::{emit_callback_event, get_logs_dir, handle_task_callback, normalize_path};
+use super::utils::{
+    canonical_subpath, emit_callback_event, get_exe_directory, get_logs_dir, handle_task_callback,
+    normalize_path,
+};
 use regex::Regex;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -167,7 +171,7 @@ impl AgentOutputBatcher {
     }
 
     pub(crate) fn enqueue(&self, stream: &str, line: &str) {
-        let mut state = self.inner.state.lock().unwrap();
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
             return;
         }
@@ -187,7 +191,7 @@ impl AgentOutputBatcher {
     fn flush_loop(inner: Arc<AgentOutputBatcherInner>) {
         loop {
             let payload = {
-                let mut state = inner.state.lock().unwrap();
+                let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
                     if let Some(deadline) = state.flush_deadline {
                         let now = Instant::now();
@@ -195,7 +199,7 @@ impl AgentOutputBatcher {
                             let (guard, _) = inner
                                 .notify
                                 .wait_timeout(state, deadline.duration_since(now))
-                                .unwrap();
+                                .unwrap_or_else(|e| e.into_inner());
                             state = guard;
                             continue;
                         }
@@ -218,7 +222,10 @@ impl AgentOutputBatcher {
                     if state.closed {
                         return;
                     }
-                    state = inner.notify.wait(state).unwrap();
+                    state = inner
+                        .notify
+                        .wait(state)
+                        .unwrap_or_else(|e| e.into_inner());
                 }
             };
 
@@ -231,7 +238,7 @@ impl AgentOutputBatcher {
 
 impl Drop for AgentOutputBatcher {
     fn drop(&mut self) {
-        let mut state = self.inner.state.lock().unwrap();
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
         self.inner.notify.notify_all();
     }
@@ -353,6 +360,104 @@ fn unix_venv_python(path: PathBuf) -> PathBuf {
     path
 }
 
+fn is_forbidden_exec_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return true;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "cmd"
+            | "cmd.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "wscript"
+            | "wscript.exe"
+            | "cscript"
+            | "cscript.exe"
+            | "mshta"
+            | "mshta.exe"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "dash"
+            | "csh"
+            | "fish"
+    )
+}
+
+/// 严格解析并约束可执行路径必须位于 `base_path` 规范目录内，禁止裸 shell 命令与目录穿越。
+pub(crate) fn resolve_contained_exec_path(
+    child_exec: &str,
+    base_path: &Path,
+) -> Result<PathBuf, String> {
+    let trimmed = child_exec.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("可执行文件路径为空或包含非法字符".to_string());
+    }
+    if matches!(classify_child_exec(trimmed), ChildExecKind::BareCommand) {
+        return Err(format!("禁止使用裸命令启动子进程: {}", trimmed));
+    }
+    let resolved = resolve_child_exec_path(trimmed, &base_path.to_string_lossy());
+    if is_forbidden_exec_name(&resolved) {
+        return Err(format!("禁止启动命令行解释器: {}", trimmed));
+    }
+    let canon = canonical_subpath(base_path, &resolved)?;
+    if is_forbidden_exec_name(&canon) {
+        return Err(format!("禁止启动命令行解释器: {}", canon.display()));
+    }
+    Ok(canon)
+}
+
+/// 从受信任的 `AppConfigState.project_interface["agent"]` 解析权威 Agent 配置。
+fn authoritative_agent_configs(
+    app_config: &AppConfigState,
+) -> Result<Vec<AgentConfig>, String> {
+    let guard = app_config
+        .project_interface
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(pi) = guard.as_ref() else {
+        return Err("interface.json 尚未加载，无法解析受信任的 Agent 配置".to_string());
+    };
+    let Some(agent_val) = pi.get("agent") else {
+        return Ok(Vec::new());
+    };
+    match agent_val {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::Object(_) => {
+            let cfg: AgentConfig = serde_json::from_value(agent_val.clone())
+                .map_err(|e| format!("解析 interface.json agent 配置失败: {}", e))?;
+            Ok(vec![cfg])
+        }
+        serde_json::Value::Array(items) => {
+            let mut result = Vec::with_capacity(items.len());
+            for item in items {
+                let cfg: AgentConfig = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("解析 interface.json agent 列表项失败: {}", e))?;
+                result.push(cfg);
+            }
+            Ok(result)
+        }
+        _ => Err("interface.json 中的 agent 字段格式无效".to_string()),
+    }
+}
+
+/// 解析受信任的工作目录（始终以 AppConfigState.base_path 为准，忽略外部伪造路径）。
+fn authoritative_base_path(app_config: &AppConfigState) -> Result<PathBuf, String> {
+    let base = app_config
+        .base_path
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !base.trim().is_empty() {
+        Ok(PathBuf::from(base))
+    } else {
+        get_exe_directory()
+    }
+}
+
 fn resolve_child_exec_path_raw(child_exec: &str, cwd: &str) -> PathBuf {
     match classify_child_exec(child_exec) {
         // 空字符串由上层提前校验；这里保守返回原值，避免误拼 cwd。
@@ -438,7 +543,8 @@ async fn start_single_agent(
             ));
         }
 
-        let exec_path = resolve_child_exec_path(child_exec, &cwd);
+        let exec_path = resolve_contained_exec_path(child_exec, Path::new(&cwd))
+            .map_err(|e| format!("Failed to validate agent #{} executable: {}", agent_index, e))?;
 
         info!(
             "[agent#{}] Spawning process: {:?} {:?} in {}",
@@ -642,6 +748,7 @@ async fn start_single_agent(
 pub async fn start_tasks_impl(
     app: tauri::AppHandle,
     maa_state: &Arc<MaaState>,
+    app_config: &AppConfigState,
     instance_id: String,
     tasks: Vec<TaskConfig>,
     agent_configs: Option<Vec<AgentConfig>>,
@@ -653,10 +760,31 @@ pub async fn start_tasks_impl(
 ) -> Result<Vec<i64>, String> {
     info!("start_tasks_impl called");
 
+    let trusted_base_path = authoritative_base_path(app_config)?;
+    let trusted_cwd = trusted_base_path.to_string_lossy().into_owned();
+    if !cwd.trim().is_empty() && normalize_path(&cwd) != normalize_path(&trusted_cwd) {
+        warn!(
+            "[start_tasks] Ignoring caller-supplied cwd outside authoritative base_path; using trusted base_path"
+        );
+    }
+
+    let caller_requested_agents = agent_configs.as_ref().is_some_and(|v| !v.is_empty());
+    let agent_configs = if caller_requested_agents {
+        let trusted_agents = authoritative_agent_configs(app_config)?;
+        if trusted_agents.is_empty() {
+            return Err("interface.json 未声明任何 Agent，拒绝启动未授权的 Agent 进程".to_string());
+        }
+        Some(trusted_agents)
+    } else {
+        None
+    };
+
+    let cwd = trusted_cwd;
+
     info!("instance_id: {}", instance_id);
     info!("tasks: {:?}", tasks);
-    info!("agent_configs: {:?}", agent_configs);
-    info!("cwd: {}, tcp_compat_mode: {}", cwd, tcp_compat_mode);
+    info!("authoritative agent_configs count: {}", agent_configs.as_ref().map_or(0, Vec::len));
+    info!("tcp_compat_mode: {}", tcp_compat_mode);
 
     let reconnect_config = {
         let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
@@ -1118,6 +1246,7 @@ pub async fn start_tasks_impl(
 pub async fn maa_start_tasks(
     app: tauri::AppHandle,
     state: State<'_, Arc<MaaState>>,
+    app_config: State<'_, Arc<AppConfigState>>,
     instance_id: String,
     tasks: Vec<TaskConfig>,
     agent_configs: Option<Vec<AgentConfig>>,
@@ -1130,6 +1259,7 @@ pub async fn maa_start_tasks(
     start_tasks_impl(
         app,
         &state,
+        &app_config,
         instance_id,
         tasks,
         agent_configs,

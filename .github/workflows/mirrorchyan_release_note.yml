@@ -17,8 +17,9 @@ jobs:
   mirrorchyan:
     if: ${{ github.repository_owner == 'architect9331' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: MirrorChyan/release-note-action@v1
+      - uses: MirrorChyan/release-note-action@5bf59f3b46948f2cfd10d55996110834c33cdee0 # v1
         with:
           mirrorchyan_rid: MaaNikki
           version_name: ${{ inputs.tag || github.event.release.tag_name }}

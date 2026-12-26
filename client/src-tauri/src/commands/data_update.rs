@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Notify;
 
 use super::app_config::AppConfigState;
+use super::redaction::{redact_text, redact_url_for_log};
 use super::types::MaaState;
 use super::update_mirrors;
 use super::utils::{
@@ -372,10 +373,12 @@ pub fn resolve_overlay_file(rel_path: &str) -> Option<PathBuf> {
 }
 
 pub fn resolve_data_file(rel_path: &str) -> Result<PathBuf, String> {
-    if let Some(overlay) = resolve_overlay_file(rel_path) {
+    let norm = safe_manifest_rel_path(rel_path)
+        .ok_or_else(|| format!("非法数据文件路径: {rel_path}"))?;
+    if let Some(overlay) = resolve_overlay_file(&norm) {
         return Ok(overlay);
     }
-    Ok(get_exe_directory()?.join(rel_path))
+    Ok(get_exe_directory()?.join(norm))
 }
 
 fn is_runtime_busy(maa_state: &MaaState) -> bool {
@@ -390,15 +393,19 @@ fn is_runtime_busy(maa_state: &MaaState) -> bool {
 fn build_client(proxy_url: Option<&str>, timeout_secs: u64) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(build_user_agent())
+        .https_only(true)
+        .redirect(update_mirrors::https_safe_redirect_policy())
         .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(timeout_secs))
         .no_proxy();
     if let Some(proxy) = proxy_url.filter(|s| !s.trim().is_empty()) {
-        let reqwest_proxy =
-            reqwest::Proxy::all(proxy.trim()).map_err(|e| format!("代理配置无效: {e}"))?;
+        let reqwest_proxy = reqwest::Proxy::all(proxy.trim())
+            .map_err(|e| format!("代理配置无效: {}", redact_text(&e.to_string())))?;
         builder = builder.proxy(reqwest_proxy);
     }
-    builder.build().map_err(|e| e.to_string())
+    builder
+        .build()
+        .map_err(|e| redact_text(&e.to_string()))
 }
 
 fn mirror_urls(raw_github_url: &str) -> Vec<(String, bool)> {
@@ -465,6 +472,54 @@ fn validate_manifest(manifest: &DataManifest) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_SIGNATURE_BYTES: usize = 4 * 1024;
+
+async fn fetch_optional_signature(
+    client: &reqwest::Client,
+    sig_url: &str,
+    github_pat: Option<&str>,
+    is_direct: bool,
+) -> Option<Vec<u8>> {
+    if update_mirrors::validate_download_url(sig_url, false).is_err() {
+        return None;
+    }
+    let mut req = client.get(sig_url);
+    if is_direct {
+        if let Some(pat) = github_pat.filter(|s| !s.trim().is_empty()) {
+            req = req.header(AUTHORIZATION, format!("Bearer {}", pat.trim()));
+        }
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    if resp.content_length().unwrap_or(0) > MAX_SIGNATURE_BYTES as u64 {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    (bytes.len() <= MAX_SIGNATURE_BYTES && !bytes.is_empty()).then(|| bytes.to_vec())
+}
+
+fn verify_manifest_bytes_signature(
+    manifest_bytes: &[u8],
+    sig_bytes: Option<&[u8]>,
+    is_direct: bool,
+    source_url: &str,
+) -> Result<(), String> {
+    if let Some(pubkey) = update_mirrors::configured_release_pubkey() {
+        let sig = sig_bytes.ok_or_else(|| "数据清单缺少 Ed25519 签名文件 (.sig)".to_string())?;
+        update_mirrors::verify_ed25519_signature(manifest_bytes, sig, &pubkey)?;
+        return Ok(());
+    }
+    if !is_direct {
+        warn!(
+            "[data-update] 当前构建未嵌入发布公钥，无法对第三方镜像清单执行 Ed25519 验签（建议优先直连 raw.githubusercontent.com）: {}",
+            redact_url_for_log(source_url)
+        );
+    }
+    Ok(())
+}
+
 async fn fetch_manifest(
     github_pat: Option<&str>,
     proxy_url: Option<&str>,
@@ -474,6 +529,10 @@ async fn fetch_manifest(
 
     let mut last_err = String::new();
     for (url, is_direct) in &candidates {
+        if let Err(e) = update_mirrors::validate_download_url(url, false) {
+            last_err = e;
+            continue;
+        }
         let client = match build_client(if *is_direct { proxy_url } else { None }, 12) {
             Ok(c) => c,
             Err(e) => {
@@ -490,23 +549,53 @@ async fn fetch_manifest(
         match req.send().await {
             Ok(resp) if resp.status().is_success() => match resp.bytes().await {
                 Ok(bytes) if bytes.len() <= MAX_MANIFEST_BYTES => {
+                    let sig_url = format!("{url}.sig");
+                    let sig_bytes =
+                        fetch_optional_signature(&client, &sig_url, github_pat, *is_direct).await;
+                    if let Err(sig_err) =
+                        verify_manifest_bytes_signature(&bytes, sig_bytes.as_deref(), *is_direct, url)
+                    {
+                        warn!(
+                            "[data-update] Manifest signature rejected from {}: {}",
+                            redact_url_for_log(url),
+                            sig_err
+                        );
+                        last_err = format!("{}: {}", redact_url_for_log(url), sig_err);
+                        continue;
+                    }
                     match serde_json::from_slice::<DataManifest>(&bytes) {
                         Ok(manifest) => match validate_manifest(&manifest) {
                             Ok(()) => return Ok(manifest),
                             Err(reason) => {
-                                warn!("[data-update] Manifest rejected from {url}: {reason}");
-                                last_err = format!("{url}: 清单校验未通过 ({reason})");
+                                warn!(
+                                    "[data-update] Manifest rejected from {}: {}",
+                                    redact_url_for_log(url),
+                                    reason
+                                );
+                                last_err = format!(
+                                    "{}: 清单校验未通过 ({reason})",
+                                    redact_url_for_log(url)
+                                );
                             }
                         },
                         Err(e) => {
-                            last_err = format!("{url}: 清单解析失败 ({e})");
+                            last_err = format!(
+                                "{}: 清单解析失败 ({e})",
+                                redact_url_for_log(url)
+                            );
                         }
                     }
                 }
-                _ => last_err = format!("{url}: 响应体积异常"),
+                _ => last_err = format!("{}: 响应体积异常", redact_url_for_log(url)),
             },
-            Ok(resp) => last_err = format!("{url}: HTTP {}", resp.status()),
-            Err(e) => last_err = format!("{url}: {e}"),
+            Ok(resp) => last_err = format!("{}: HTTP {}", redact_url_for_log(url), resp.status()),
+            Err(e) => {
+                last_err = format!(
+                    "{}: {}",
+                    redact_url_for_log(url),
+                    e.without_url()
+                )
+            }
         }
     }
 
@@ -514,6 +603,9 @@ async fn fetch_manifest(
     let api_url = format!("https://api.github.com/repos/{DATA_REPO}/releases/latest");
     candidates = mirror_urls(&api_url);
     for (url, is_direct) in &candidates {
+        if update_mirrors::validate_download_url(url, false).is_err() {
+            continue;
+        }
         let Ok(client) = build_client(if *is_direct { proxy_url } else { None }, 12) else {
             continue;
         };
@@ -532,20 +624,49 @@ async fn fetch_manifest(
         let Ok(rel) = resp.json::<Value>().await else {
             continue;
         };
-        let Some(asset_url) = rel["assets"]
-            .as_array()
-            .and_then(|arr| {
-                arr.iter().find(|a| {
-                    a["name"]
-                        .as_str()
-                        .is_some_and(|n| n.ends_with("-manifest.json"))
-                })
+        let Some(assets) = rel["assets"].as_array() else {
+            continue;
+        };
+        let Some((manifest_name, asset_url)) = assets
+            .iter()
+            .find_map(|a| {
+                let name = a["name"].as_str()?;
+                if !name.ends_with("-manifest.json") {
+                    return None;
+                }
+                let dl = a["browser_download_url"].as_str()?;
+                Some((name, dl))
             })
-            .and_then(|a| a["browser_download_url"].as_str())
         else {
             continue;
         };
-        for (dl_url, dl_direct) in mirror_urls(asset_url) {
+        if let Err(err) = update_mirrors::validate_download_url(asset_url, false) {
+            warn!(
+                "[data-update] Rejected manifest asset URL {}: {}",
+                redact_url_for_log(asset_url),
+                err
+            );
+            continue;
+        }
+        let sig_asset_name = format!("{manifest_name}.sig");
+        let sig_asset_url = assets.iter().find_map(|a| {
+            let name = a["name"].as_str()?;
+            if name != sig_asset_name {
+                return None;
+            }
+            let dl = a["browser_download_url"].as_str()?;
+            update_mirrors::validate_download_url(dl, false)
+                .ok()
+                .map(|_| dl)
+        });
+        let sig_candidates: Vec<(String, bool)> = sig_asset_url
+            .map(mirror_urls)
+            .unwrap_or_default();
+
+        for (dl_idx, (dl_url, dl_direct)) in mirror_urls(asset_url).into_iter().enumerate() {
+            if update_mirrors::validate_download_url(&dl_url, false).is_err() {
+                continue;
+            }
             let Ok(dl_client) = build_client(if dl_direct { proxy_url } else { None }, 12) else {
                 continue;
             };
@@ -557,6 +678,27 @@ async fn fetch_manifest(
             }
             if let Ok(bytes) = dl_resp.bytes().await {
                 if bytes.len() <= MAX_MANIFEST_BYTES {
+                    let sig_bytes = if let Some((sig_dl_url, sig_direct)) = sig_candidates.get(dl_idx) {
+                        fetch_optional_signature(&dl_client, sig_dl_url, github_pat, *sig_direct).await
+                    } else if let Some(raw_sig) = sig_asset_url {
+                        fetch_optional_signature(&dl_client, raw_sig, github_pat, true).await
+                    } else {
+                        None
+                    };
+                    if let Err(sig_err) = verify_manifest_bytes_signature(
+                        &bytes,
+                        sig_bytes.as_deref(),
+                        dl_direct,
+                        &dl_url,
+                    ) {
+                        warn!(
+                            "[data-update] Release manifest signature rejected from {}: {}",
+                            redact_url_for_log(&dl_url),
+                            sig_err
+                        );
+                        last_err = format!("{}: {}", redact_url_for_log(&dl_url), sig_err);
+                        continue;
+                    }
                     if let Ok(manifest) = serde_json::from_slice::<DataManifest>(&bytes) {
                         if validate_manifest(&manifest).is_ok() {
                             return Ok(manifest);
@@ -614,6 +756,7 @@ async fn download_bundle_archive(
         "https://github.com/{DATA_REPO}/releases/download/{}/{}",
         bundle.tag, bundle.asset
     );
+    update_mirrors::validate_download_url(&raw_url, false)?;
     let want_hash = bundle.sha256.to_ascii_lowercase();
     if dest_zip.is_file() {
         if let Ok((sz, digest)) = sha256_file(dest_zip) {
@@ -629,6 +772,10 @@ async fn download_bundle_archive(
     let mut last_err = String::new();
 
     for (url, is_direct) in mirror_urls(&raw_url) {
+        if let Err(e) = update_mirrors::validate_download_url(&url, false) {
+            last_err = e;
+            continue;
+        }
         let Ok(client) = build_client(if is_direct { proxy_url } else { None }, 90) else {
             continue;
         };
@@ -819,24 +966,68 @@ fn cleanup_unused_slots(overlay_root: &Path, keep_slot: &str) {
     }
 }
 
+fn resolve_optional_secret(raw: Option<String>, key_id: &str) -> Option<String> {
+    let value = raw?;
+    if value.starts_with("dpapi:v1:") || value.starts_with("keychain:v1:") {
+        match crate::commands::secret_store::unprotect_value(key_id, &value) {
+            Ok(plain) => {
+                let trimmed = plain.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            }
+            Err(err) => {
+                warn!(
+                    "[data-update] Failed to unprotect configured secret ({}): {}",
+                    key_id, err
+                );
+                None
+            }
+        }
+    } else {
+        Some(value)
+    }
+}
+
 fn read_network_settings(app_config: &AppConfigState) -> (Option<String>, Option<String>) {
+    let scope = app_config
+        .project_interface
+        .lock()
+        .ok()
+        .and_then(|pi| {
+            pi.as_ref()
+                .and_then(|v| v.get("name"))
+                .and_then(|n| n.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "default".to_string());
+
     let Ok(cfg) = app_config.config.lock() else {
         return (None, None);
     };
     let settings = cfg.get("settings");
-    let proxy = settings
+    let raw_proxy = settings
         .and_then(|s| s.get("proxy"))
         .and_then(|p| p.get("url"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let pat = settings
-        .and_then(|s| s.get("githubPat"))
+    let raw_pat = settings
+        .and_then(|s| s.get("mirrorChyan"))
+        .and_then(|m| m.get("githubPat"))
         .and_then(|v| v.as_str())
+        .or_else(|| settings.and_then(|s| s.get("githubPat")).and_then(|v| v.as_str()))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+
+    let proxy = resolve_optional_secret(raw_proxy, &format!("proxy:{scope}"));
+    let pat = resolve_optional_secret(raw_pat, &format!("githubPat:{scope}"));
     (pat, proxy)
 }
 

@@ -355,10 +355,15 @@ pub fn capture_library_load_failure(
         fingerprint: Cow::Owned(vec![Cow::Borrowed("mxu-framework-load-failure")]),
         ..Default::default()
     };
-    event.extra.insert("loader.error".to_string(), error.into());
+    let mut redacted_diagnostics = diagnostics.clone();
+    scrub_json_value(&mut redacted_diagnostics);
+    event.extra.insert(
+        "loader.error".to_string(),
+        crate::commands::redaction::redact_text(error).into(),
+    );
     event
         .extra
-        .insert("loader.diagnostics".to_string(), diagnostics.clone().into());
+        .insert("loader.diagnostics".to_string(), redacted_diagnostics.into());
     if let Some(category) = diagnostics["category"].as_str() {
         event
             .tags
@@ -367,7 +372,7 @@ pub fn capture_library_load_failure(
     if let Some(path) = path {
         event.extra.insert(
             "library.path".to_string(),
-            path.to_string_lossy().into_owned().into(),
+            crate::commands::redaction::redact_text(&path.to_string_lossy()).into(),
         );
     }
     sentry::capture_event(event);
@@ -697,6 +702,7 @@ fn do_init(config: &TelemetryInitConfig) {
         .traces_sample_rate(traces_sample_rate)
         // 任务失败日志走 Sentry Logs；截图附件使用独立采样率。
         .enable_logs(true)
+        .before_send(scrub_event_before_send)
         .before_send_log(preserve_diagnostic_log_trace_id)
         // 隐私：不采集用户 IP、请求头等 PII
         .send_default_pii(false)
@@ -2367,10 +2373,62 @@ fn capture_route_telemetry_logs(
     }
 }
 
+fn scrub_json_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            let scrubbed = crate::commands::redaction::redact_text(text);
+            if scrubbed != *text {
+                *text = scrubbed;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                scrub_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for entry in map.values_mut() {
+                scrub_json_value(entry);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 统一遥测事件出站脱敏：在发送至 Sentry 前擦除凭据、Token、Webhook/代理账密与本机用户名路径。
+fn scrub_event_before_send(
+    mut event: sentry::protocol::Event<'static>,
+) -> Option<sentry::protocol::Event<'static>> {
+    if let Some(message) = event.message.as_mut() {
+        *message = crate::commands::redaction::redact_text(message);
+    }
+    for value in event.extra.values_mut() {
+        scrub_json_value(value);
+    }
+    for value in event.tags.values_mut() {
+        *value = crate::commands::redaction::redact_text(value);
+    }
+    for breadcrumb in &mut event.breadcrumbs.values {
+        if let Some(message) = breadcrumb.message.as_mut() {
+            *message = crate::commands::redaction::redact_text(message);
+        }
+        for value in breadcrumb.data.values_mut() {
+            scrub_json_value(value);
+        }
+    }
+    for exception in &mut event.exception.values {
+        if let Some(value) = exception.value.as_mut() {
+            *value = crate::commands::redaction::redact_text(value);
+        }
+    }
+    Some(event)
+}
+
 /// `Scope::apply_to_log` in `sentry-core` unconditionally overwrites `log.trace_id`
 /// with the active scope's span or propagation context. Diagnostic logs are sent from
 /// the detached failure worker after the task span has closed, so restore the run's
 /// recorded `trace.id` attribute before queueing the log record.
+/// Also scrubs `log.body` and string attribute values through the unified redactor.
 fn preserve_diagnostic_log_trace_id(
     mut log: sentry::protocol::Log,
 ) -> Option<sentry::protocol::Log> {
@@ -2381,6 +2439,10 @@ fn preserve_diagnostic_log_trace_id(
         .and_then(|value| value.parse::<sentry::protocol::TraceId>().ok())
     {
         log.trace_id = Some(trace_id);
+    }
+    log.body = crate::commands::redaction::redact_text(&log.body);
+    for attribute in log.attributes.values_mut() {
+        scrub_json_value(&mut attribute.0);
     }
     Some(log)
 }

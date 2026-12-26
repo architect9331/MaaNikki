@@ -180,6 +180,18 @@ async function getArch(): Promise<string> {
 }
 
 /**
+ * 校验更新下载 URL 必须为合法 HTTPS 且不包含内嵌凭据
+ */
+function isValidHttpsUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 从 URL 中提取文件名
  * 支持格式：
  * - 普通 URL: https://example.com/path/to/file.exe
@@ -378,9 +390,13 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
     filesize,
     sha256,
   } = data.data;
-  const checksum = sha256?.replace(/^sha256:/i, '').toLowerCase();
-  const usableUrl = !sha256 || (checksum && /^[a-f0-9]{64}$/.test(checksum)) ? downloadUrl : undefined;
-  if (downloadUrl && !usableUrl) log.warn('Mirror酱下载校验值无效，改用免费线路');
+  const checksum = sha256?.trim().replace(/^sha256:/i, '').toLowerCase();
+  const hasValidChecksum = Boolean(checksum && /^[0-9a-f]{64}$/i.test(checksum));
+  const hasValidUrl = Boolean(downloadUrl && isValidHttpsUrl(downloadUrl));
+  const usableUrl = hasValidUrl && hasValidChecksum ? downloadUrl : undefined;
+  if (downloadUrl && !usableUrl) {
+    log.warn('Mirror酱下载地址或 SHA-256 校验值无效，改用免费线路');
+  }
 
   // 比较版本号判断是否有更新
   const hasUpdate = compareVersions(version_name, currentVersion) > 0;
@@ -696,7 +712,7 @@ export async function getGitHubDownloadUrl(
   if (release) {
     // API 请求成功，使用 assets 匹配
     const asset = await matchGitHubAsset(release.assets);
-    if (asset) {
+    if (asset && isValidHttpsUrl(asset.browser_download_url)) {
       log.info(`匹配到 GitHub 下载文件: ${asset.name}`);
       return {
         url: asset.browser_download_url,
@@ -790,6 +806,11 @@ export async function downloadUpdate(
   }
 
   const { url, savePath, totalSize, sha256, onProgress, proxySettings } = options;
+
+  if (!isValidHttpsUrl(url)) {
+    log.error('拒绝非 HTTPS 或无效的更新下载地址');
+    return { success: false };
+  }
 
   log.info(`开始下载更新: ${new URL(url).host}`);
   log.info(`保存路径: ${savePath}`);
@@ -924,6 +945,14 @@ async function checkGitHubUpdate(options: CheckAndDownloadOptions, targetVersion
         && item.size > 0 && item.size < asset.size)
       : undefined;
     const selected = patch || asset;
+    if (!isValidHttpsUrl(selected.browser_download_url)) {
+      log.warn(`跳过非 HTTPS 的 GitHub 资源地址: ${selected.name}`);
+      continue;
+    }
+    const validFullPackage =
+      patch && isValidHttpsUrl(asset.browser_download_url)
+        ? { url: asset.browser_download_url, filename: asset.name, size: asset.size }
+        : undefined;
     if (patch) log.info(`选择增量更新: ${baseVersion} → ${version}，${patch.size} 字节`);
     log.info(`GitHub 更新检查完成: 最新版本=${release.tag_name}, 有更新=${hasUpdate}`);
     return {
@@ -936,7 +965,7 @@ async function checkGitHubUpdate(options: CheckAndDownloadOptions, targetVersion
       channel: release.prerelease ? 'beta' : 'stable',
       updateType: patch ? 'incremental' : 'full',
       downloadSource: 'github',
-      fullPackage: patch ? { url: asset.browser_download_url, filename: asset.name, size: asset.size } : undefined,
+      fullPackage: validFullPackage,
     };
   }
   log.warn('GitHub 未找到适合当前系统和架构的更新包');

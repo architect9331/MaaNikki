@@ -32,6 +32,10 @@ const MAX_EXPORTS_TO_KEEP: usize = 5;
 const DEBUG_DIR: &str = "debug";
 /// 日志导出产物目录名，与 `debug/` 同级，避免下次导出把上次的产物扫进去。
 const DEBUG_EXPORTS_DIR: &str = "debug_exports";
+/// Tauri 本地文件读取大小上限（32 MiB）。
+const MAX_LOCAL_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// HTTP `/api/local-file` 公开静态资源大小上限（16 MiB）。
+const MAX_PUBLIC_WEB_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 struct ExportEntry {
@@ -132,6 +136,121 @@ fn deflated_size(reader: &mut impl io::Read) -> io::Result<u64> {
     Ok(encoder.total_out())
 }
 
+/// 流式逐行脱敏文本日志并计算 deflate 后的字节数，避免大日志一次性读入内存。
+fn deflated_redacted_text_size(reader: &mut impl BufRead) -> io::Result<u64> {
+    use flate2::write::DeflateEncoder;
+    use flate2::Compression;
+
+    let mut encoder = DeflateEncoder::new(io::sink(), Compression::default());
+    let mut line_buf = Vec::new();
+    loop {
+        line_buf.clear();
+        let n = reader.read_until(b'\n', &mut line_buf)?;
+        if n == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&line_buf);
+        let cleaned = super::redaction::redact_text(&text);
+        encoder.write_all(cleaned.as_bytes())?;
+    }
+    encoder.try_finish()?;
+    Ok(encoder.total_out())
+}
+
+/// 流式逐行脱敏文本日志并直接写入 zip 条目。
+fn write_redacted_text_to_zip<W: Write + Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    reader: &mut impl BufRead,
+    archive_name: &str,
+    options: zip::write::SimpleFileOptions,
+) -> io::Result<()> {
+    zip.start_file(archive_name, options)
+        .map_err(io::Error::other)?;
+    let mut line_buf = Vec::new();
+    loop {
+        line_buf.clear();
+        let n = reader.read_until(b'\n', &mut line_buf)?;
+        if n == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&line_buf);
+        let cleaned = super::redaction::redact_text(&text);
+        zip.write_all(cleaned.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// 读取并脱敏导出包中的 JSON 文件（先结构化脱敏密钥字段，再执行文本脱敏）。
+fn prepare_redacted_json(path: &Path) -> io::Result<Vec<u8>> {
+    let raw = std::fs::read(path)?;
+    let text = String::from_utf8_lossy(&raw);
+    let cleaned = match serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+    {
+        Ok(mut val) => {
+            super::redaction::redact_config_json(&mut val);
+            serde_json::to_string_pretty(&val)
+                .unwrap_or_else(|_| super::redaction::redact_text(&text))
+        }
+        Err(_) => super::redaction::redact_text(&text),
+    };
+    Ok(cleaned.into_bytes())
+}
+
+/// 清洗日志导出目录/压缩包名称片段，仅保留 `[A-Za-z0-9._-]` 并禁止路径穿越。
+fn sanitize_export_label(raw: &str, fallback: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(64));
+    let mut prev_dot = false;
+    for ch in raw.chars() {
+        if out.len() >= 64 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+            prev_dot = false;
+        } else if ch == '.' {
+            if !prev_dot {
+                out.push('.');
+                prev_dot = true;
+            }
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '.' || c == '-');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 导出日志时排除的敏感配置条目（严禁打包 `config/map-mask/` 登录凭据/UID 及原始密钥文件）。
+fn is_excluded_export_entry(archive_name: &str) -> bool {
+    let lower = archive_name.replace('\\', "/").to_ascii_lowercase();
+    if lower == "config/map-mask"
+        || lower.starts_with("config/map-mask/")
+        || lower.contains("/map-mask/")
+    {
+        return true;
+    }
+    if lower.starts_with("config/") {
+        let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+        if file_name.ends_with(".dat")
+            || file_name.ends_with(".key")
+            || file_name.ends_with(".pem")
+            || file_name.ends_with(".pfx")
+            || file_name.ends_with(".p12")
+            || file_name.ends_with(".cookie")
+            || file_name.ends_with(".token")
+            || file_name.contains("login")
+            || file_name.contains("credential")
+            || file_name.contains("secret")
+            || file_name.contains("pearpal_session")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// 从 `start` 打开日志，并跳到下一行开头，避免结尾片段以半行开始。
 fn open_log_tail(path: &Path, start: u64) -> io::Result<io::BufReader<std::fs::File>> {
     let mut file = std::fs::File::open(path)?;
@@ -224,7 +343,7 @@ impl<W: Write + Seek> BudgetedZip<W> {
         let mut options = self.options;
 
         if is_image_file(path) {
-            // 图片已压缩，先用原始大小排除放不下的，免得逐张解码 PNG。
+            // 图片已压缩，先用原始大小排除放不下的，免得逐张解码。
             let Ok(raw_size) = path.metadata().map(|m| m.len()) else {
                 return AddOutcome::Failed;
             };
@@ -233,24 +352,74 @@ impl<W: Write + Seek> BudgetedZip<W> {
                     compressed: raw_size,
                 };
             }
-            if has_extension(path, &["png"]) {
-                let sanitized = std::fs::read(path)
-                    .map_err(|error| error.to_string())
-                    .and_then(|bytes| super::diagnostic_images::sanitize_png(&bytes));
-                match sanitized {
-                    Ok(bytes) if bytes.len() as u64 > available => {
-                        return AddOutcome::TooLarge {
-                            compressed: bytes.len() as u64,
-                        };
-                    }
-                    Ok(bytes) => prepared = Some(bytes),
-                    Err(error) => {
-                        log::warn!("跳过无法处理的诊断截图 {}: {}", entry.archive_name, error);
-                        return AddOutcome::Failed;
-                    }
+            // 所有诊断截图（PNG/JPG/JPEG）均必须经脱敏打码；失败时 fail-closed 丢弃，绝不导出原图。
+            let sanitized = std::fs::read(path)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| super::diagnostic_images::sanitize_image(&bytes));
+            match sanitized {
+                Ok(bytes) if bytes.len() as u64 > available => {
+                    return AddOutcome::TooLarge {
+                        compressed: bytes.len() as u64,
+                    };
+                }
+                Ok(bytes) => prepared = Some(bytes),
+                Err(error) => {
+                    log::warn!("跳过无法脱敏处理的诊断截图 {}: {}", entry.archive_name, error);
+                    return AddOutcome::Failed;
                 }
             }
             options = options.compression_method(zip::CompressionMethod::Stored);
+        } else if has_extension(path, &["json", "jsonc"]) {
+            let Ok(redacted) = prepare_redacted_json(path) else {
+                log::warn!("无法读取或脱敏 JSON 文件 {:?}", path);
+                return AddOutcome::Failed;
+            };
+            let mut cursor = io::Cursor::new(&redacted);
+            match deflated_size(&mut cursor) {
+                Ok(compressed) if compressed > available => {
+                    return AddOutcome::TooLarge { compressed };
+                }
+                Ok(_) => prepared = Some(redacted),
+                Err(error) => {
+                    log::warn!("无法压缩脱敏后的 JSON 文件 {:?}: {}", path, error);
+                    return AddOutcome::Failed;
+                }
+            }
+        } else if has_extension(path, &["log", "txt"]) {
+            let measured = std::fs::File::open(path)
+                .map(io::BufReader::new)
+                .and_then(|mut reader| deflated_redacted_text_size(&mut reader));
+            match measured {
+                Ok(compressed) if compressed > available => {
+                    return AddOutcome::TooLarge { compressed };
+                }
+                Ok(_) => {
+                    let written = std::fs::File::open(path)
+                        .map(io::BufReader::new)
+                        .and_then(|mut reader| {
+                            write_redacted_text_to_zip(
+                                &mut self.zip,
+                                &mut reader,
+                                &entry.archive_name,
+                                options,
+                            )
+                        });
+                    return match written {
+                        Ok(()) => {
+                            self.record_added(&entry.archive_name);
+                            AddOutcome::Added
+                        }
+                        Err(error) => {
+                            log::warn!("写入脱敏日志失败 {}: {}", entry.archive_name, error);
+                            AddOutcome::Failed
+                        }
+                    };
+                }
+                Err(error) => {
+                    log::warn!("无法读取日志文件 {:?}: {}", path, error);
+                    return AddOutcome::Failed;
+                }
+            }
         } else {
             let measured = std::fs::File::open(path).and_then(|mut file| deflated_size(&mut file));
             match measured {
@@ -322,16 +491,14 @@ impl<W: Write + Seek> BudgetedZip<W> {
         let mut keep = scale_bytes(raw_size, target, compressed);
         for _ in 0..3 {
             let start = raw_size.saturating_sub(keep);
-            let measured = deflated_size(&mut open_log_tail(&entry.source_path, start)?)?;
+            let measured =
+                deflated_redacted_text_size(&mut open_log_tail(&entry.source_path, start)?)?;
             if measured > available {
                 keep = scale_bytes(keep, target, measured);
                 continue;
             }
             let mut reader = open_log_tail(&entry.source_path, start)?;
-            self.zip
-                .start_file(tail_name.as_str(), self.options)
-                .map_err(io::Error::other)?;
-            io::copy(&mut reader, &mut self.zip)?;
+            write_redacted_text_to_zip(&mut self.zip, &mut reader, tail_name.as_str(), self.options)?;
             self.record_added(&tail_name);
             self.truncated.push(format!(
                 "{} keeps the last {} of {} bytes",
@@ -385,6 +552,9 @@ fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<Exp
 
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            }
             if path.is_dir() {
                 stack.push(path);
                 continue;
@@ -527,8 +697,53 @@ fn collect_recent_collection_files(data_dir: &Path) -> Result<Vec<ExportEntry>, 
     Ok(files)
 }
 
+/// 验证候选路径在词法与规范符号链接解析后均位于 `root` 之内。
+fn ensure_contained_within_root(
+    root: &Path,
+    candidate: &Path,
+    display_name: &str,
+) -> Result<PathBuf, String> {
+    let norm_root = normalize_path(&root.to_string_lossy());
+    let norm_candidate = normalize_path(&candidate.to_string_lossy());
+    if !norm_candidate.starts_with(&norm_root) {
+        return Err(format!("非法文件路径: {}", display_name));
+    }
+
+    if let Ok(canon_root) = std::fs::canonicalize(&norm_root) {
+        if norm_candidate.exists() || norm_candidate.is_symlink() {
+            let canon_target = std::fs::canonicalize(&norm_candidate)
+                .map_err(|_| format!("非法文件路径: {}", display_name))?;
+            if !canon_target.starts_with(&canon_root) {
+                return Err(format!("非法文件路径（符号链接越界）: {}", display_name));
+            }
+            return Ok(canon_target);
+        }
+        // 目标尚不存在（如 local_file_exists）：检查最近已存在祖先目录，防止通过符号链接目录逃逸。
+        let mut cursor = norm_candidate.parent();
+        while let Some(ancestor) = cursor {
+            if ancestor.exists() || ancestor.is_symlink() {
+                let canon_ancestor = std::fs::canonicalize(ancestor)
+                    .map_err(|_| format!("非法文件路径: {}", display_name))?;
+                if !canon_ancestor.starts_with(&canon_root) {
+                    return Err(format!("非法文件路径（符号链接越界）: {}", display_name));
+                }
+                break;
+            }
+            cursor = ancestor.parent();
+        }
+    }
+
+    Ok(norm_candidate)
+}
+
 pub fn resolve_local_file_path(filename: &str) -> Result<PathBuf, String> {
+    if filename.contains('\0') {
+        return Err(format!("非法文件路径: {}", filename));
+    }
     if let Some(overlay) = super::data_update::resolve_overlay_file(filename) {
+        if let Some(slot_dir) = super::data_update::active_slot_dir() {
+            return ensure_contained_within_root(&slot_dir, &overlay, filename);
+        }
         return Ok(overlay);
     }
     // macOS keeps user config outside the read-only app bundle; the agent writes
@@ -536,19 +751,98 @@ pub fn resolve_local_file_path(filename: &str) -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     if let Some(rest) = filename.replace('\\', "/").strip_prefix("config/") {
         let config_dir = get_app_data_dir()?.join("config");
-        let file_path = normalize_path(&config_dir.join(rest).to_string_lossy());
-        if !file_path.starts_with(&config_dir) {
-            return Err(format!("非法文件路径: {}", filename));
-        }
-        return Ok(file_path);
+        return ensure_contained_within_root(&config_dir, &config_dir.join(rest), filename);
     }
     let exe_dir = get_exe_directory()?;
-    let file_path = normalize_path(&exe_dir.join(filename).to_string_lossy());
-    // 防止路径穿越，确保仍在 exe 目录下
-    if !file_path.starts_with(&exe_dir) {
-        return Err(format!("非法文件路径: {}", filename));
+    ensure_contained_within_root(&exe_dir, &exe_dir.join(filename), filename)
+}
+
+/// 校验 HTTP `/api/local-file` 的相对路径是否属于允许公开读取的静态资源。
+///
+/// 显式拒绝 `config/`、`debug/`、`logs/`、`cache/`、`maafw/`、`python/`、`agent/` 与可执行文件/DLL，
+/// 仅放行公开资源目录或 `interface*.json(c)` 中的图片/文档/文本资源。
+fn validate_public_web_relative_path(filename: &str) -> Result<String, String> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control())
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.contains(':')
+    {
+        return Err("非法资源路径".to_string());
     }
-    Ok(file_path)
+
+    let normalized = trimmed.replace('\\', "/");
+    let segments: Vec<&str> = normalized
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    if segments.is_empty() || segments.contains(&"..") {
+        return Err("非法资源路径".to_string());
+    }
+
+    let first_lower = segments[0].to_ascii_lowercase();
+    const DENIED_TOP_DIRS: &[&str] = &[
+        "config",
+        "debug",
+        "debug_exports",
+        "logs",
+        "cache",
+        "maafw",
+        "python",
+        "agent",
+        ".git",
+    ];
+    if DENIED_TOP_DIRS.contains(&first_lower.as_str()) {
+        return Err("禁止访问敏感目录".to_string());
+    }
+
+    let file_name_lower = segments.last().unwrap().to_ascii_lowercase();
+    let ext = file_name_lower
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .unwrap_or("");
+    const ALLOWED_EXTS: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "json", "jsonc", "md", "txt",
+        "html", "htm", "css", "woff", "woff2", "ttf",
+    ];
+    if !ALLOWED_EXTS.contains(&ext) {
+        return Err("禁止访问该文件类型".to_string());
+    }
+
+    if segments.len() == 1 {
+        let is_interface_or_translation = (file_name_lower.starts_with("interface")
+            && (ext == "json" || ext == "jsonc"))
+            || ext == "md"
+            || ext == "txt";
+        if !is_interface_or_translation {
+            return Err("禁止访问根目录下的非公开文件".to_string());
+        }
+    } else {
+        const ALLOWED_TOP_DIRS: &[&str] = &[
+            "resource", "docs", "assets", "i18n", "locales", "options", "tasks", "guide", "guides",
+        ];
+        if !ALLOWED_TOP_DIRS.contains(&first_lower.as_str()) {
+            return Err("路径不在允许的公开资源目录内".to_string());
+        }
+    }
+
+    Ok(segments.join("/"))
+}
+
+/// 解析 HTTP `/api/local-file` 请求的公开静态资源路径（含目录白名单、符号链接约束与 16 MiB 上限）。
+pub fn resolve_public_web_file_path(filename: &str) -> Result<PathBuf, String> {
+    let clean_rel = validate_public_web_relative_path(filename)?;
+    let resolved = resolve_local_file_path(&clean_rel)?;
+    let meta = std::fs::metadata(&resolved).map_err(|_| "文件不存在".to_string())?;
+    if !meta.is_file() {
+        return Err("目标不是常规文件".to_string());
+    }
+    if meta.len() > MAX_PUBLIC_WEB_FILE_BYTES {
+        return Err("文件超过 16 MiB 限制".to_string());
+    }
+    Ok(resolved)
 }
 
 /// 读取 exe 同目录下的文本文件
@@ -556,6 +850,12 @@ pub fn resolve_local_file_path(filename: &str) -> Result<PathBuf, String> {
 pub fn read_local_file(filename: String) -> Result<String, String> {
     let file_path = resolve_local_file_path(&filename)?;
     debug!("Reading local file: {:?}", file_path);
+
+    let meta = std::fs::metadata(&file_path)
+        .map_err(|e| format!("读取文件失败 [{}]: {}", file_path.display(), e))?;
+    if meta.len() > MAX_LOCAL_FILE_BYTES {
+        return Err(format!("文件超过 32 MiB 限制 [{}]", filename));
+    }
 
     std::fs::read_to_string(&file_path)
         .map_err(|e| format!("读取文件失败 [{}]: {}", file_path.display(), e))
@@ -568,6 +868,12 @@ pub fn read_local_file_base64(filename: String) -> Result<String, String> {
 
     let file_path = resolve_local_file_path(&filename)?;
     debug!("Reading local file (base64): {:?}", file_path);
+
+    let meta = std::fs::metadata(&file_path)
+        .map_err(|e| format!("读取文件失败 [{}]: {}", file_path.display(), e))?;
+    if meta.len() > MAX_LOCAL_FILE_BYTES {
+        return Err(format!("文件超过 32 MiB 限制 [{}]", filename));
+    }
 
     let data = std::fs::read(&file_path)
         .map_err(|e| format!("读取文件失败 [{}]: {}", file_path.display(), e))?;
@@ -777,26 +1083,58 @@ pub fn check_exe_path() -> Option<String> {
     None
 }
 
-/// 为文件设置可执行权限（仅 Unix 系统）
-/// Windows 上此命令不做任何操作
+/// 校验 `set_executable` 的目标文件：拒绝符号链接，且规范路径必须位于允许的应用目录内。
+fn validate_executable_target(file_path: &Path, allowed_roots: &[PathBuf]) -> Result<PathBuf, String> {
+    let sym_meta = std::fs::symlink_metadata(file_path)
+        .map_err(|e| format!("无法获取文件元数据 [{}]: {}", file_path.display(), e))?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+        return Err("拒绝为符号链接或非常规文件设置可执行权限".to_string());
+    }
+    let canon = std::fs::canonicalize(file_path)
+        .map_err(|e| format!("无法解析文件路径 [{}]: {}", file_path.display(), e))?;
+    let contained = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canon_root| canon.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !contained {
+        return Err("目标文件超出应用允许目录，拒绝修改执行权限".to_string());
+    }
+    Ok(canon)
+}
+
+/// 为文件设置可执行权限（仅 Unix 系统；仅授予所有者执行位 `0o100`）
+/// Windows 上此命令仍执行路径校验但不修改 POSIX 权限位
 #[tauri::command]
 pub fn set_executable(file_path: String) -> Result<(), String> {
+    let mut allowed_roots = Vec::new();
+    if let Ok(data_dir) = get_app_data_dir() {
+        allowed_roots.push(data_dir.join("cache"));
+    }
+    if let Ok(exe_dir) = get_exe_directory() {
+        allowed_roots.push(exe_dir);
+    }
+    let validated = validate_executable_target(Path::new(&file_path), &allowed_roots)?;
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(&file_path)
-            .map_err(|e| format!("无法获取文件元数据 [{}]: {}", file_path, e))?;
+        let metadata = std::fs::metadata(&validated)
+            .map_err(|e| format!("无法获取文件元数据 [{}]: {}", validated.display(), e))?;
         let mut permissions = metadata.permissions();
-        // 添加可执行权限 (owner, group, others)
-        let mode = permissions.mode() | 0o111;
+        // 仅添加当前用户（owner）可执行权限，避免放宽 group/others
+        let mode = permissions.mode() | 0o100;
         permissions.set_mode(mode);
-        std::fs::set_permissions(&file_path, permissions)
-            .map_err(|e| format!("无法设置执行权限 [{}]: {}", file_path, e))?;
-        log::info!("Set executable permission: {}", file_path);
+        std::fs::set_permissions(&validated, permissions)
+            .map_err(|e| format!("无法设置执行权限 [{}]: {}", validated.display(), e))?;
+        log::info!(
+            "Set owner executable permission: {}",
+            super::redaction::redact_text(&validated.to_string_lossy())
+        );
     }
     #[cfg(not(unix))]
     {
-        let _ = file_path; // 避免未使用警告
+        let _ = validated; // 避免未使用警告
     }
     Ok(())
 }
@@ -875,8 +1213,11 @@ fn export_logs_blocking(
 
     let now = chrono::Local::now();
     let date_str = now.format("%Y%m%d-%H%M%S");
-    let name = project_name.unwrap_or_else(|| "mxu".to_string());
-    let version = project_version.unwrap_or_default();
+    let name = sanitize_export_label(project_name.as_deref().unwrap_or("mxu"), "mxu");
+    let version = project_version
+        .as_deref()
+        .map(|v| sanitize_export_label(v, ""))
+        .unwrap_or_default();
     let dir_name = if version.is_empty() {
         format!("{}-logs-{}", name, date_str)
     } else {
@@ -885,6 +1226,11 @@ fn export_logs_blocking(
     // 产物放在 debug_exports/ 下而不是 debug/，避免下次导出把上次的产物扫进去。
     let exports_root = data_dir.join(DEBUG_EXPORTS_DIR);
     let out_dir = exports_root.join(&dir_name);
+    if !normalize_path(&out_dir.to_string_lossy())
+        .starts_with(normalize_path(&exports_root.to_string_lossy()))
+    {
+        return Err("导出目录名称非法".to_string());
+    }
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("创建导出目录失败 [{}]: {}", out_dir.display(), e))?;
 
@@ -941,7 +1287,12 @@ fn export_logs_blocking(
     sort_newest_first(&mut images);
 
     // 配置从小到大：小文件先进，账号存档这类大文件放不下时不挤占其它配置。
-    let mut context = collect_files_recursively(&data_dir.join("config"), "config")?;
+    // 严禁打包 config/map-mask/（含 login.dat 与 status.json UID）及其他凭据文件。
+    let mut context: Vec<ExportEntry> =
+        collect_files_recursively(&data_dir.join("config"), "config")?
+            .into_iter()
+            .filter(|entry| !is_excluded_export_entry(&entry.archive_name))
+            .collect();
     context.sort_by_key(|entry| entry.source_path.metadata().map_or(u64::MAX, |m| m.len()));
     context.extend(other_logs);
 
@@ -1134,4 +1485,76 @@ fn parse_export_timestamp(dir_name: &str) -> Option<String> {
     }
     // 形状校验通过 ⇒ 全是 ASCII，from_utf8 必然成功
     Some(std::str::from_utf8(tail).ok()?.to_string())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn export_label_sanitization_strips_traversal_and_separators() {
+        assert_eq!(sanitize_export_label("MaaNikki", "mxu"), "MaaNikki");
+        assert_eq!(sanitize_export_label("../../evil\\name", "mxu"), "evilname");
+        assert_eq!(sanitize_export_label("v2.7.1-beta_1", ""), "v2.7.1-beta_1");
+        assert_eq!(sanitize_export_label("...", "mxu"), "mxu");
+        assert_eq!(sanitize_export_label("///", "mxu"), "mxu");
+    }
+
+    #[test]
+    fn excluded_export_entries_block_map_mask_and_secret_files() {
+        assert!(is_excluded_export_entry("config/map-mask/login.dat"));
+        assert!(is_excluded_export_entry("config/map-mask/status.json"));
+        assert!(is_excluded_export_entry("config/pearpal_session.json"));
+        assert!(is_excluded_export_entry("config/auth.token"));
+        assert!(!is_excluded_export_entry("config/mxu-MaaNikki.json"));
+        assert!(!is_excluded_export_entry("debug/maafw.log"));
+    }
+
+    #[test]
+    fn public_web_relative_path_enforces_allowlist_and_denylist() {
+        assert!(validate_public_web_relative_path("resource/icon.png").is_ok());
+        assert!(validate_public_web_relative_path("docs/guide.md").is_ok());
+        assert!(validate_public_web_relative_path("interface.json").is_ok());
+
+        for denied in [
+            "config/mxu-MaaNikki.json",
+            "config/map-mask/login.dat",
+            "debug/maafw.log",
+            "logs/daily/run.log",
+            "cache/vc_redist.x64.exe",
+            "maafw/MaaFramework.dll",
+            "python/python.exe",
+            "agent/main.py",
+            "../secret.json",
+            "resource/../../config/mxu.json",
+            "resource/evil.exe",
+            "C:\\Windows\\win.ini",
+            "/etc/passwd",
+        ] {
+            assert!(
+                validate_public_web_relative_path(denied).is_err(),
+                "expected public web path to be denied: {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_executable_target_requires_allowed_root() {
+        let base = std::env::temp_dir().join(format!("mxu-setexec-{}", std::process::id()));
+        let cache = base.join("cache");
+        let outside = base.join("other");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let ok_file = cache.join("installer.bin");
+        let bad_file = outside.join("installer.bin");
+        std::fs::write(&ok_file, b"bin").unwrap();
+        std::fs::write(&bad_file, b"bin").unwrap();
+
+        let roots = vec![cache.clone()];
+        assert!(validate_executable_target(&ok_file, &roots).is_ok());
+        assert!(validate_executable_target(&bad_file, &roots).is_err());
+
+        std::fs::remove_dir_all(&base).ok();
+    }
 }

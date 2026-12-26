@@ -8,6 +8,7 @@ import ctypes
 from copy import deepcopy
 from datetime import datetime
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -122,29 +123,69 @@ def build_trial_suggestions(waypoints: list[dict], start_offset: int = 0) -> lis
     return suggestions
 
 
-def read_test_document(resource: Path, settings: dict):
+_LOGGER = logging.getLogger(__name__)
+
+
+def _default_allowed_route_roots(resource: Path) -> list[Path]:
+    return [
+        (config_dir(ROOT) / "routes").resolve(),
+        (ROOT / "resource" / "routes").resolve(),
+        (resource / "routes").resolve(),
+    ]
+
+
+def _ensure_allowed_route_path(path: Path, allowed_roots: list[Path]) -> Path:
+    if path.is_symlink():
+        raise ValueError(f"路线文件路径不允许符号链接：{path}")
+    resolved = path.resolve()
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise ValueError(f"路线文件路径超出允许目录范围：{path}")
+    return resolved
+
+
+def _resolve_route_file_path(resource: Path, filename: str, *, allowed_roots=None) -> Path:
+    if not isinstance(filename, str) or not filename.strip():
+        raise NavigationError("路线文件路径无效。")
+    raw_name = filename.strip()
+    raw_path = Path(raw_name).expanduser()
+    roots = (
+        [Path(r).resolve() for r in allowed_roots]
+        if allowed_roots is not None
+        else _default_allowed_route_roots(resource)
+    )
+    path = raw_path if raw_path.is_absolute() else (ROOT / raw_path)
+    is_bare_filename = (
+        not raw_path.is_absolute()
+        and ".." not in raw_path.parts
+        and raw_path.name == raw_name
+    )
+    if is_bare_filename and not path.is_file() and path.suffix.lower() == ".json":
+        for candidate in (
+            config_dir(ROOT) / "routes" / path.name,
+            resource / "routes/collections" / path.name,
+            resource / "routes/aoe" / path.name,
+            resource / "routes/gingerbread" / path.name,
+            resource / "routes/daily" / path.name,
+        ):
+            if candidate.is_file():
+                path = candidate
+                break
+    return _ensure_allowed_route_path(path, roots)
+
+
+def read_test_document(resource: Path, settings: dict, *, allowed_roots=None):
     """Read a single file snapshot, including optional collection manifests."""
     filename, name = settings.get("file", ""), settings.get("route", "")
     if isinstance(filename, str) and not name and re.fullmatch(r"[a-zA-Z0-9_-]+", filename.strip()):
         name = filename.strip()
         filename = ""
+    roots = (
+        [Path(r).resolve() for r in allowed_roots]
+        if allowed_roots is not None
+        else _default_allowed_route_roots(resource)
+    )
     if filename:
-        if not isinstance(filename, str):
-            raise NavigationError("路线文件路径无效。")
-        path = Path(filename).expanduser()
-        if not path.is_absolute():
-            path = ROOT / path
-        if not path.is_file() and path.suffix.lower() == ".json":
-            for candidate in (
-                config_dir(ROOT) / "routes" / path.name,
-                resource / "routes/collections" / path.name,
-                resource / "routes/aoe" / path.name,
-                resource / "routes/gingerbread" / path.name,
-                resource / "routes/daily" / path.name,
-            ):
-                if candidate.is_file():
-                    path = candidate
-                    break
+        path = _resolve_route_file_path(resource, filename, allowed_roots=roots)
     else:
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
             raise NavigationError("请先选择要运行的路线。")
@@ -157,6 +198,7 @@ def read_test_document(resource: Path, settings: dict):
             path = resource / "routes" / "gingerbread" / (name+".json")
         if not path.is_file():
             path = config_dir(ROOT) / "routes" / (name+".json")
+        path = _ensure_allowed_route_path(path, roots)
     if path.suffix.lower() != ".json" or not path.is_file() or path.stat().st_size > 1024*1024:
         raise NavigationError("路线文件不存在、不是 JSON 或超过 1 MB。")
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -238,7 +280,7 @@ def from_point(document, start):
     return document
 
 
-def test_document(resource: Path, settings: dict, *, document=None):
+def test_document(resource: Path, settings: dict, *, document=None, allowed_roots=None):
     """Validate one fixed snapshot before connecting or sending input."""
     mode = settings.get("mode", "movement")
     if mode not in {"movement", "home", "bottle", "full"}:
@@ -246,7 +288,7 @@ def test_document(resource: Path, settings: dict, *, document=None):
     home = mode == "home"
     bottle = mode == "bottle"
     if document is None:
-        document = read_test_document(resource, settings)
+        document = read_test_document(resource, settings, allowed_roots=allowed_roots)
     if not isinstance(document, dict) or not isinstance(document.get("points"), list):
         raise NavigationError("路线必须包含 points 点位列表。")
     if not isinstance(document.get("id"), str) or not document["id"].strip():
@@ -456,8 +498,11 @@ class RouteTest(Runtime):
             status = "已拾取" if value["success"] else "未确认拾取"
             self.progress_message = f"漂流瓶点位 {label}：{status}，继续下一个点位。"
         if self.directory:
-            with (self.directory / "events.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps({"time": time.time(), **value}, ensure_ascii=False)+"\n")
+            try:
+                with (self.directory / "events.jsonl").open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"time": time.time(), **value}, ensure_ascii=False)+"\n")
+            except OSError as exc:
+                _LOGGER.warning("写入路线事件日志失败：%s", exc)
         if value.get("type") == "waypoint" and self.collection_entry is None:
             self.progress_message = f"{self.label}：已到达第 {value['index']+1} 点，共 {value['total']+1} 点。"
         # UI log callbacks can block on a pipeline RPC. Defer them while
@@ -582,10 +627,14 @@ class RouteTest(Runtime):
             if name in names:
                 raise NavigationError("路线合集中存在重复路线："+name)
             entry_file = entry.get("file", "")
-            if not entry_file and not self.dev_only:
+            if entry_file:
+                if not isinstance(entry_file, str):
+                    raise ValueError(f"合集第 {index} 条路线文件路径无效。")
+                entry_file = str(_resolve_route_file_path(RESOURCE, entry_file))
+            elif not self.dev_only:
                 user_candidate = config_dir(ROOT) / "routes" / f"{name}.json"
                 if user_candidate.is_file():
-                    entry_file = str(user_candidate)
+                    entry_file = str(_ensure_allowed_route_path(user_candidate, _default_allowed_route_roots(RESOURCE)))
             child_settings = {"file": entry_file, "mode": mode} if entry_file else {"route": name, "mode": mode}
             model, spec = test_document(RESOURCE, child_settings)
             if self.dev_only and (model.map_id != "starsea" or not model.document.get("teleport")):

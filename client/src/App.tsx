@@ -71,7 +71,7 @@ async function getGlobalShortcut() {
   return _globalShortcutModule;
 }
 import { loggers } from '@/utils/logger';
-import { setBackendPort, getApiBase, apiGet } from '@/utils/backendApi';
+import { setBackendPort, getApiBase, apiGet, getWebAuthHeaders } from '@/utils/backendApi';
 import { getAllLogsFromBackend, type LogEntryDto } from '@/utils/logStdout';
 import { cleanupExpiredLogs } from '@/utils/logRetention';
 import { useMaaCallbackLogger, useMaaAgentLogger } from '@/utils/useMaaCallbackLogger';
@@ -1387,24 +1387,20 @@ function App() {
         // Tauri 环境：取消防抖、立即同步触发保存
         flushSaveConfig();
       } else {
-        // 浏览器环境：优先用 sendBeacon，失败时回退 keepalive fetch
+        // 浏览器环境：使用携带鉴权头的 keepalive fetch（替代无法附加 Authorization 头的 sendBeacon）
         const config = flushConfig();
         if (!config) return;
         const payload = JSON.stringify(config);
         const url = `${getApiBase()}/config`;
-        const blob = new Blob([payload], { type: 'application/json' });
         markSelfSave();
-        const sent = navigator.sendBeacon?.(url, blob) ?? false;
-        if (!sent) {
-          void fetch(url, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: payload,
-            keepalive: true,
-          }).catch(() => {
-            // 页面即将关闭，此处无法可靠恢复，静默忽略即可
-          });
-        }
+        void fetch(url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', ...getWebAuthHeaders() },
+          body: payload,
+          keepalive: true,
+        }).catch(() => {
+          // 页面即将关闭，此处无法可靠恢复，静默忽略即可
+        });
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);

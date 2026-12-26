@@ -1,6 +1,9 @@
 // Stores aggregates under a random server-issued reporter ID. Request IPs are never written.
-const MAX_BODY = 64 * 1024;
-const MAX_ROWS = 500;
+const MAX_BODY = 65536;
+const MAX_ROWS = 100;
+const MAX_TOTAL_ROWS = 200;
+const MAX_BATCHES_PER_DAY = 24;
+const RATE_LIMIT_WINDOW_SEC = 24 * 3600;
 const MIN_SUMMARY_TTL_SEC = 6 * 3600;
 const MAX_SUMMARY_TTL_SEC = 24 * 3600;
 const DAILY_SUMMARY_READ_BUDGET = 400_000;
@@ -8,31 +11,123 @@ const REFRESH_LEASE_SEC = 300;
 const MEM_SUMMARY_TTL_SEC = 1800;
 const STALE_SERVE_TTL_SEC = 60;
 const SUMMARY_CACHE_URL = 'https://stats.maanikki.cn/__cache/v2/summary';
+const ID_TOKEN_RE = /^[A-Za-z0-9._-]{1,32}$/;
+const CTRL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 let memSummary = { payload: '', expiresAt: 0 };
 let summaryInFlight = null;
+let rateLimitTableReady = false;
 
-const text = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit;
+const text = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit && !CTRL_CHAR_RE.test(value);
 const count = (value, limit) => Number.isInteger(value) && value > 0 && value <= limit;
 const nowSec = () => Math.floor(Date.now() / 1000);
 
+async function readJsonBodyBounded(request, maxBytes) {
+  const ct = String(request.headers.get('content-type') || '').trim().toLowerCase();
+  if (!ct.startsWith('application/json')) {
+    return { error: new Response('unsupported media type', { status: 415 }) };
+  }
+  const clHeader = request.headers.get('content-length');
+  if (clHeader !== null) {
+    const contentLength = Number(clHeader);
+    if (!Number.isFinite(contentLength) || contentLength < 0) {
+      return { error: new Response('invalid content-length', { status: 400 }) };
+    }
+    if (contentLength > maxBytes) {
+      return { error: new Response('too large', { status: 413 }) };
+    }
+  }
+  const reader = request.body?.getReader();
+  if (!reader) {
+    return { error: new Response('missing body', { status: 400 }) };
+  }
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return { error: new Response('too large', { status: 413 }) };
+    }
+    chunks.push(value);
+  }
+  if (total === 0) {
+    return { error: new Response('invalid json', { status: 400 }) };
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(merged);
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { error: new Response('invalid json', { status: 400 }) };
+    }
+    return { body: parsed };
+  } catch {
+    return { error: new Response('invalid json', { status: 400 }) };
+  }
+}
+
+async function ensureRateLimitTable(env) {
+  if (rateLimitTableReady) return;
+  await env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL)',
+  ).run();
+  rateLimitTableReady = true;
+}
+
+async function consumeDailyRateLimit(env, key, limit = MAX_BATCHES_PER_DAY) {
+  await ensureRateLimitTable(env);
+  const now = nowSec();
+  const row = await env.DB.prepare('SELECT count, reset_at FROM rate_limits WHERE key = ?').bind(key).first();
+  let current = 0;
+  let resetAt = now + RATE_LIMIT_WINDOW_SEC;
+  if (row && Number(row.reset_at) > now) {
+    current = Number(row.count) || 0;
+    resetAt = Number(row.reset_at);
+  }
+  if (current >= limit) return false;
+  await env.DB.prepare(
+    'INSERT INTO rate_limits (key, count, reset_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET count = excluded.count, reset_at = excluded.reset_at',
+  ).bind(key, current + 1, resetAt).run();
+  return true;
+}
+
+async function hashIpBucket(request) {
+  const ip = String(request.headers.get('cf-connecting-ip') || '').trim();
+  if (!ip) return '';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`stats-rl:${ip}`));
+  return Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 function validate(body) {
-  if (body?.schema !== 1 || !/^[0-9a-f]{32}$/.test(body.batch ?? '') || !text(body.catalog, 32) || !text(body.app, 32)) return false;
+  if (
+    body?.schema !== 1
+    || !/^[0-9a-f]{32}$/.test(body.batch ?? '')
+    || typeof body.catalog !== 'string' || !ID_TOKEN_RE.test(body.catalog)
+    || typeof body.app !== 'string' || !ID_TOKEN_RE.test(body.app)
+  ) return false;
   if (!Array.isArray(body.rolls) || !Array.isArray(body.bling) || body.rolls.length > MAX_ROWS || body.bling.length > MAX_ROWS) return false;
   const dig = body.dig ?? [];
   const prefs = body.prefs ?? [];
   if (!Array.isArray(dig) || !Array.isArray(prefs) || dig.length > MAX_ROWS || prefs.length > MAX_ROWS) return false;
-  return body.rolls.every((row) => Array.isArray(row) && row.length === 4 && text(row[0], 32) && text(row[1], 8) && text(row[2], 8) && count(row[3], 10000))
-    && body.bling.every((row) => Array.isArray(row) && row.length === 2 && count(row[0], 10000) && count(row[1], 100000000))
-    && dig.every((row) => Array.isArray(row) && row.length === 2 && text(row[0], 32) && count(row[1], 10000))
+  const totalRows = body.rolls.length + body.bling.length + dig.length + prefs.length;
+  if (totalRows === 0 || totalRows > MAX_TOTAL_ROWS) return false;
+  return body.rolls.every((row) => Array.isArray(row) && row.length === 4 && text(row[0], 32) && text(row[1], 8) && text(row[2], 8) && count(row[3], 500))
+    && body.bling.every((row) => Array.isArray(row) && row.length === 2 && count(row[0], 10000) && count(row[1], 5_000_000))
+    && dig.every((row) => Array.isArray(row) && row.length === 2 && text(row[0], 32) && count(row[1], 500))
     && prefs.every((row) => Array.isArray(row) && row.length === 2 && text(row[0], 64) && text(row[1], 64));
 }
 
 async function report(request, env) {
-  const raw = await request.text();
-  if (raw.length > MAX_BODY) return new Response('too large', { status: 413 });
-  let body;
-  try { body = JSON.parse(raw); } catch { return new Response('invalid json', { status: 400 }); }
+  const { body, error } = await readJsonBodyBounded(request, MAX_BODY);
+  if (error) return error;
   if (!validate(body)) return new Response('invalid report', { status: 400 });
   const day = new Date().toISOString().slice(0, 10);
   // Unknown or absent IDs get a new one, so clients cannot choose their identity.
@@ -40,6 +135,13 @@ async function report(request, env) {
   const known = claimed && await env.DB.prepare('SELECT id FROM reporters WHERE id = ?').bind(claimed).first();
   const reporter = known ? claimed : crypto.randomUUID().replaceAll('-', '');
   const headers = known ? {} : { 'X-MaaNikki-Set-ID': reporter };
+  const ipHash = await hashIpBucket(request);
+  if (ipHash) {
+    const ipAllowed = await consumeDailyRateLimit(env, `ip:${ipHash}`, MAX_BATCHES_PER_DAY * 2);
+    if (!ipAllowed) return new Response('too many requests', { status: 429 });
+  }
+  const reporterAllowed = await consumeDailyRateLimit(env, `rep:${reporter}`, MAX_BATCHES_PER_DAY);
+  if (!reporterAllowed) return new Response('too many requests', { status: 429, headers });
   if (!known) await env.DB.prepare('INSERT INTO reporters (id, day) VALUES (?, ?)').bind(reporter, day).run();
   const first = await env.DB.prepare('INSERT OR IGNORE INTO batches (id, day) VALUES (?, ?)').bind(body.batch, day).run();
   if (!first.meta.changes) return new Response(null, { status: 204, headers });
