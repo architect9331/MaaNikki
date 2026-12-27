@@ -40,6 +40,8 @@ GRID_SCROLL_TARGET = [620, 360]
 
 MAX_LEVEL = 10
 RENEWED_LEVEL = 11
+_LEVEL_CENTER_Y = 140
+_LEVEL_LINE_TOLERANCE = 8
 _NUMERIC_LEVEL_LABEL = re.compile(r"(?:等级|LV|级)[.:：]?\d{1,2}", re.I)
 
 REJUV_SCROLL_PROFILE = ScrollProfile(
@@ -81,13 +83,20 @@ def _level_text(fragments: list[tuple[int, float, str]]) -> str:
         return ""
     # Y is relative to the card top. Prefer a complete label over a stray
     # digit, even when OCR gives both boxes equally high confidence.
-    ordered = sorted(fragments, key=lambda f: abs(f[1] - 140))
+    ordered = sorted(fragments, key=lambda f: abs(f[1] - _LEVEL_CENTER_Y))
     for _, _, label in ordered:
         if _NUMERIC_LEVEL_LABEL.fullmatch(label) or label.upper() in ("MAX", "МАХ"):
             return label
     # OCR can also split a real label into e.g. "等级", "1", "0".
     anchor = next((y for _, y, t in ordered if re.search(r"级|LV", t, re.I)), ordered[0][1])
-    return "".join(t for _, y, t in sorted(fragments, key=lambda f: f[0]) if abs(y - anchor) <= 8)
+    line = "".join(
+        t for _, y, t in sorted(fragments, key=lambda f: f[0])
+        if abs(y - anchor) <= _LEVEL_LINE_TOLERANCE
+    )
+    # An isolated digit above the label can come from the artwork alone.
+    if line.isdecimal() and anchor < _LEVEL_CENTER_Y - _LEVEL_LINE_TOLERANCE:
+        return ""
+    return line
 
 
 def detect_rejuv_rows(frame: np.ndarray, grid_top: int = GRID_TOP, grid_bottom: int | None = None) -> list[int]:
@@ -254,6 +263,32 @@ def read_single_ocr(
     return rt.text(roi, image=frame).strip()
 
 
+def _read_single_level(rt, frame: np.ndarray, bx: int, by: int) -> int | None:
+    """Keep the OCR boxes for both retries so we can select the same line as in band OCR."""
+    top, scale, pad = 118, 2, 10
+    roi = [bx + 18, by + top, 114, 36]
+    enlarged = ocr_upscaled_roi(
+        rt, frame, roi, expected=r"(?:MAX|等级\d+|\d+)", threshold=0.55, scale=scale, pad=pad,
+    )
+    for upscaled in (True, False):
+        result = enlarged if upscaled else rt.recognize(
+            "MaaNikki_Daily_OCR", {"roi": roi, "expected": ".+"}, image=frame,
+        )
+        fragments = []
+        for item in extract_ocr_items(result):
+            x, y, _, h = item.box
+            cy = y + h / 2
+            # The enlarged image uses padded crop coordinates, the original uses screen coordinates.
+            card_y = top + (cy - pad) / scale if upscaled else cy - by
+            text = re.sub(r"\s+", "", item.text or "")
+            if text:
+                fragments.append((x, card_y, text))
+        level = parse_rejuv_level(_level_text(fragments))
+        if level is not None:
+            return level
+    return None
+
+
 def retry_unmatched_card_ocr(
     rt,
     frame: np.ndarray,
@@ -368,10 +403,7 @@ def batch_read_rows_ocr(
             if renewed:
                 lv = RENEWED_LEVEL
             elif lv is None:
-                lv_raw = read_single_ocr(
-                    rt, frame, [bx + 18, by + 118, 114, 36], r"(?:MAX|等级\d+|\d+)", threshold=0.55
-                )
-                lv = parse_rejuv_level(lv_raw)
+                lv = _read_single_level(rt, frame, bx, by)
             nm = name_by_cell.get((by, col), "")
             if not clean_clothing_name(nm):
                 nm = read_single_ocr(rt, frame, [bx - 4, by + 193, 158, 34], ".+", threshold=0.45)

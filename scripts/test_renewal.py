@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -55,6 +55,44 @@ class LevelTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(self.read([(label, 52, 140)], star=True), (11, True))
         self.assertEqual(self.read([("MAX", 52, 140)]), (10, False))
+
+    def read_with_retry(self, band, enlarged, original=()):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        x, y = reader.FIRST_X, 345
+
+        def result(items):
+            return SimpleNamespace(hit=bool(items), filtered_results=[
+                SimpleNamespace(text=text, box=box) for text, box in items
+            ])
+
+        band_items = [("测试服装", [x + 52, y + 200, 55, 16]), *band]
+        rt = SimpleNamespace(
+            recognize=Mock(side_effect=[result(band_items), result(enlarged), result(original)]),
+            text=lambda *_args, **_kwargs: " ".join(t for t, _ in original),
+        )
+        _, level, renewed, _ = reader.batch_read_rows_ocr(rt, frame, [(y, [0])])[y, 0]
+        self.assertFalse(renewed)
+        return level
+
+    def test_enlarged_level_retry_ignores_artwork_digits(self):
+        # 2x crop with 10px padding: these centers map to card y=140 and y=123.
+        boxes = [("等级0", [76, 36, 84, 36]), ("2", [118, 10, 14, 20])]
+        self.assertEqual(self.read_with_retry([], boxes), 0)
+        split = [("5", [118, 10, 14, 20]), ("10", [130, 38, 34, 32]), ("等级", [76, 36, 52, 36])]
+        self.assertEqual(self.read_with_retry([], split), 10)
+
+    def test_original_level_retry_uses_full_frame_coordinates(self):
+        boxes = [("等级0", [224, 476, 42, 18]), ("1", [252, 463, 8, 10])]
+        self.assertEqual(self.read_with_retry([], [], boxes), 0)
+        self.assertEqual(self.read_with_retry([], [], [("5", [240, 476, 10, 18])]), 5)
+
+    def test_stray_digit_above_level_is_not_a_level_by_itself(self):
+        noise = [("2", [252, 463, 8, 10])]
+        enlarged_noise = [("2", [118, 10, 14, 20])]
+        self.assertEqual(self.read_with_retry(noise, [("MAX", [83, 38, 77, 31])]), 10)
+        self.assertIsNone(self.read_with_retry([], enlarged_noise, noise))
+        self.assertEqual(self.read_with_retry([], enlarged_noise, [("等级0", [224, 476, 42, 18])]), 0)
+        self.assertEqual(self.read_with_retry([], [("0", [118, 36, 14, 36])]), 0)
 
 
 class BlankTailTests(unittest.TestCase):
