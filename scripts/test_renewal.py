@@ -42,6 +42,18 @@ class LevelTests(unittest.TestCase):
         ]), (10, False))
         self.assertEqual(self.read([("5", 60, 140)]), (5, False))
 
+    def test_numeric_label_overrides_hover_highlight(self):
+        for label, expected in [("等级0", 0), ("等级 5", 5), ("Lv.1", 1)]:
+            with self.subTest(label=label):
+                self.assertEqual(self.read([(label, 52, 140)], star=True), (expected, False))
+        self.assertEqual(self.read([("等级", 52, 140), ("0", 80, 139)], star=True), (0, False))
+
+    def test_max_or_unreliable_text_does_not_veto_a_star(self):
+        for label in ("MAX", "МАХ", "0", "等级99", ""):
+            with self.subTest(label=label):
+                self.assertEqual(self.read([(label, 52, 140)], star=True), (11, True))
+        self.assertEqual(self.read([("MAX", 52, 140)]), (10, False))
+
 
 if __name__ == "__main__":
     unittest.main()

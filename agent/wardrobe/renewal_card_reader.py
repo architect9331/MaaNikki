@@ -40,6 +40,7 @@ GRID_SCROLL_TARGET = [620, 360]
 
 MAX_LEVEL = 10
 RENEWED_LEVEL = 11
+_NUMERIC_LEVEL_LABEL = re.compile(r"(?:等级|LV|级)[.:：]?\d{1,2}", re.I)
 
 REJUV_SCROLL_PROFILE = ScrollProfile(
     target=(620, 360),
@@ -81,9 +82,9 @@ def _level_text(fragments: list[tuple[int, float, str]]) -> str:
     # Y is relative to the card top. Prefer a complete label over a stray
     # digit, even when OCR gives both boxes equally high confidence.
     ordered = sorted(fragments, key=lambda f: abs(f[1] - 140))
-    for _, _, text in ordered:
-        if re.fullmatch(r"(?:等级|LV|级)[.:：]?\d{1,2}|MAX|МАХ", re.sub(r"\s+", "", text), re.I):
-            return text
+    for _, _, label in ordered:
+        if _NUMERIC_LEVEL_LABEL.fullmatch(label) or label.upper() in ("MAX", "МАХ"):
+            return label
     # OCR can also split a real label into e.g. "等级", "1", "0".
     anchor = next((y for _, y, t in ordered if re.search(r"级|LV", t, re.I)), ordered[0][1])
     return "".join(t for _, y, t in sorted(fragments, key=lambda f: f[0]) if abs(y - anchor) <= 8)
@@ -291,7 +292,7 @@ def batch_read_rows_ocr(
     """Read (name_raw, level, renewed, style_major) for active columns using <=480px OCR bands."""
     if not rows:
         return {}
-    level_by_cell: dict[tuple[int, int], int | None] = {}
+    level_by_cell: dict[tuple[int, int], tuple[int | None, bool]] = {}
     name_by_cell: dict[tuple[int, int], str] = {}
     style_by_cell: dict[tuple[int, int], int | None] = {}
 
@@ -324,7 +325,7 @@ def batch_read_rows_ocr(
             if not txt:
                 continue
             if matched_by + 112 <= cy <= matched_by + 158:
-                lv_frags.setdefault((matched_by, col), []).append((ix, cy - matched_by, txt))
+                lv_frags.setdefault((matched_by, col), []).append((ix, cy - matched_by, re.sub(r"\s+", "", txt)))
             elif matched_by + 164 <= cy < matched_by + 192:
                 style_frags.setdefault((matched_by, col), []).append((ix, txt))
             elif matched_by + 192 <= cy <= matched_by + 232:
@@ -333,7 +334,9 @@ def batch_read_rows_ocr(
         for by, cols in chunk:
             for col in cols:
                 lv_txt = _level_text(lv_frags.get((by, col), []))
-                level_by_cell[(by, col)] = parse_rejuv_level(lv_txt)
+                lv = parse_rejuv_level(lv_txt)
+                explicit = lv is not None and _NUMERIC_LEVEL_LABEL.fullmatch(lv_txt) is not None
+                level_by_cell[(by, col)] = (lv, explicit)
                 st_txt = "".join(t for _, t in sorted(style_frags.get((by, col), []), key=lambda p: p[0]))
                 style_by_cell[(by, col)] = parse_style_major(st_txt)
                 nm_txt = "".join(t for _, t in sorted(name_frags.get((by, col), []), key=lambda p: p[0]))
@@ -343,9 +346,13 @@ def batch_read_rows_ocr(
     for by, cols in rows:
         for col in cols:
             bx = FIRST_X + col * COL_PITCH
-            renewed = has_renewed_star(frame, bx, by)
-            lv = RENEWED_LEVEL if renewed else level_by_cell.get((by, col))
-            if lv is None:
+            # Hover highlights can look like a star. A complete numeric label
+            # rules it out, but MAX, a bare digit or missing OCR do not.
+            lv, explicit = level_by_cell[(by, col)]
+            renewed = not explicit and has_renewed_star(frame, bx, by)
+            if renewed:
+                lv = RENEWED_LEVEL
+            elif lv is None:
                 lv_raw = read_single_ocr(
                     rt, frame, [bx + 18, by + 118, 114, 36], r"(?:MAX|等级\d+|\d+)", threshold=0.55
                 )
