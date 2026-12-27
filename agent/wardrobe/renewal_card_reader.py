@@ -74,6 +74,21 @@ def parse_rejuv_level(text: str) -> int | None:
     return None
 
 
+def _level_text(fragments: list[tuple[int, float, str]]) -> str:
+    """Read one line of level text, ignoring digits in the artwork above it."""
+    if not fragments:
+        return ""
+    # Y is relative to the card top. Prefer a complete label over a stray
+    # digit, even when OCR gives both boxes equally high confidence.
+    ordered = sorted(fragments, key=lambda f: abs(f[1] - 140))
+    for _, _, text in ordered:
+        if re.fullmatch(r"(?:等级|LV|级)[.:：]?\d{1,2}|MAX|МАХ", re.sub(r"\s+", "", text), re.I):
+            return text
+    # OCR can also split a real label into e.g. "等级", "1", "0".
+    anchor = next((y for _, y, t in ordered if re.search(r"级|LV", t, re.I)), ordered[0][1])
+    return "".join(t for _, y, t in sorted(fragments, key=lambda f: f[0]) if abs(y - anchor) <= 8)
+
+
 def detect_rejuv_rows(frame: np.ndarray, grid_top: int = GRID_TOP, grid_bottom: int | None = None) -> list[int]:
     """Detect all complete visible card row top Y coordinates in 服装焕新."""
     if frame is None:
@@ -291,7 +306,7 @@ def batch_read_rows_ocr(
         }, image=frame)
         items = extract_ocr_items(res)
 
-        lv_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
+        lv_frags: dict[tuple[int, int], list[tuple[int, float, str]]] = {}
         style_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
         name_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
         for item in items:
@@ -309,7 +324,7 @@ def batch_read_rows_ocr(
             if not txt:
                 continue
             if matched_by + 112 <= cy <= matched_by + 158:
-                lv_frags.setdefault((matched_by, col), []).append((ix, txt))
+                lv_frags.setdefault((matched_by, col), []).append((ix, cy - matched_by, txt))
             elif matched_by + 164 <= cy < matched_by + 192:
                 style_frags.setdefault((matched_by, col), []).append((ix, txt))
             elif matched_by + 192 <= cy <= matched_by + 232:
@@ -317,7 +332,7 @@ def batch_read_rows_ocr(
 
         for by, cols in chunk:
             for col in cols:
-                lv_txt = "".join(t for _, t in sorted(lv_frags.get((by, col), []), key=lambda p: p[0]))
+                lv_txt = _level_text(lv_frags.get((by, col), []))
                 level_by_cell[(by, col)] = parse_rejuv_level(lv_txt)
                 st_txt = "".join(t for _, t in sorted(style_frags.get((by, col), []), key=lambda p: p[0]))
                 style_by_cell[(by, col)] = parse_style_major(st_txt)
