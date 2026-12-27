@@ -32,9 +32,7 @@ SOURCE_FILES = ("interface.json", ".gitignore", ".gitattributes", ".node-version
 RUNTIME_DIRS = ("agent", "ai", "resource", "tasks", "options")
 GENERATED_DIRS = {"node_modules", "target", "dist", "__pycache__", ".git", "schemas", ".cloudflare", ".wrangler"}
 GENERATED_SUFFIXES = {".pyc", ".pyo", ".pdb"}
-EXCLUDED_SOURCE_PREFIXES = (
-    ("scripts", "stats_worker"),
-)
+EXCLUDED_SOURCE_PREFIXES: tuple[tuple[str, ...], ...] = ()
 LOCAL_HELPER_PATTERNS = (
     "AGENTS*.md", "CLAUDE*.md", "GEMINI*.md", "SKILL.md",
     ".agents", ".codex", ".claude", ".gemini", ".cursor", ".windsurf",
