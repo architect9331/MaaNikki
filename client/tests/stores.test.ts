@@ -1,55 +1,6 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import { registerHooks } from 'node:module';
-import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const SRC_DIR = path.resolve(import.meta.dirname, '..', 'src');
-
-// 注册测试专用加载钩子：
-// 1. 解析 `@/` 路径别名与无扩展名 `.ts`/`.tsx` 导入
-// 2. 在裸 Node 测试环境下为 Vite 的 `import.meta.env` 提供安全默认值
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith('@/')) {
-      const base = path.resolve(SRC_DIR, specifier.slice(2));
-      const candidates = [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts')];
-      for (const candidate of candidates) {
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          return { url: pathToFileURL(candidate).href, shortCircuit: true };
-        }
-      }
-    }
-    if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL) {
-      const parentDir = path.dirname(fileURLToPath(context.parentURL));
-      const base = path.resolve(parentDir, specifier);
-      const candidates = [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts')];
-      for (const candidate of candidates) {
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          return { url: pathToFileURL(candidate).href, shortCircuit: true };
-        }
-      }
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    const result = nextLoad(url, context);
-    if (url.startsWith('file:') && url.includes('/src/') && result.source != null) {
-      const text =
-        typeof result.source === 'string'
-          ? result.source
-          : Buffer.from(result.source as Uint8Array).toString('utf8');
-      if (text.includes('import.meta.env')) {
-        return {
-          ...result,
-          source: text.replaceAll('import.meta.env', '({ DEV: false, PROD: true })'),
-        };
-      }
-    }
-    return result;
-  },
-});
+import './srcLoader.ts';
 
 const { useLogStore, registerLogLimitProvider } = await import('../src/stores/logStore.ts');
 const {

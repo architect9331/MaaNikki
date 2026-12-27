@@ -913,7 +913,6 @@ export async function startTasksForInstance(
           deviceName: resolved.deviceName,
           targetType: resolved.targetType,
           maxAttempts: 3,
-          useStateChangedFallback: true,
           syncConnectionStatus: true,
           logPrefix: `实例 ${targetInstance.name}`,
           onBeforeRetry: async (retry) => {

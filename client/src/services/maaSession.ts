@@ -24,11 +24,9 @@ import {
   getDesktopWindowFilters,
 } from '@/utils/controller';
 import { loggers } from '@/utils/logger';
-import { isTauri } from '@/utils/paths';
 import { buildPiEnvVars } from '@/utils/piEnv';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { maaService } from './maaService';
-import { onStateChanged } from './wsService';
 
 const log = loggers.maa;
 
@@ -86,8 +84,6 @@ export interface ConnectControllerOptions {
   targetType: 'device' | 'window';
   /** 连接超时毫秒数，默认 30000 */
   timeoutMs?: number;
-  /** 是否同时监听 state-changed 兜底（适用于可能出现回调竞态的长连接重试场景） */
-  useStateChangedFallback?: boolean;
   /** 失败重试次数（默认 1，即不重试） */
   maxAttempts?: number;
   /** 重试前钩子（可做取消检查、日志与延迟） */
@@ -98,116 +94,13 @@ export interface ConnectControllerOptions {
   logPrefix?: string;
 }
 
-async function waitControllerViaCallbackAndState(
-  instanceId: string,
-  config: ControllerConfig,
-  deviceName: string,
-  targetType: 'device' | 'window',
-  timeoutMs: number,
-  logPrefix?: string,
-): Promise<boolean> {
-  const collectedCallbacks: Array<{ message: string; details: { ctrl_id?: number } }> = [];
-  const unsubscribe = await maaService.onCallback((message, details) => {
-    if (message === 'Controller.Action.Succeeded' || message === 'Controller.Action.Failed') {
-      collectedCallbacks.push({ message, details });
-    }
-  });
-
-  let ctrlId: number;
-  try {
-    ctrlId = await maaService.connectController(instanceId, config);
-  } catch (err) {
-    unsubscribe();
-    throw err;
-  }
-
-  useRuntimeStore.getState().registerCtrlIdName(instanceId, ctrlId, deviceName, targetType);
-
-  return new Promise<boolean>((resolve) => {
-    let resolved = false;
-    let unlistenCb: (() => void) | undefined;
-    let unlistenState: (() => void) | undefined;
-
-    const cleanup = () => {
-      clearTimeout(timeout);
-      unsubscribe();
-      unlistenCb?.();
-      unlistenState?.();
-    };
-
-    const handleSuccess = () => {
-      if (resolved) return;
-      resolved = true;
-      cleanup();
-      resolve(true);
-    };
-
-    const handleFailure = () => {
-      if (resolved) return;
-      resolved = true;
-      cleanup();
-      resolve(false);
-    };
-
-    const timeout = setTimeout(() => {
-      if (!resolved) {
-        log.warn(`${logPrefix ? `${logPrefix}: ` : ''}连接超时`);
-        handleFailure();
-      }
-    }, timeoutMs);
-
-    const match = collectedCallbacks.find((cb) => cb.details.ctrl_id === ctrlId);
-    if (match) {
-      if (match.message === 'Controller.Action.Succeeded') handleSuccess();
-      else handleFailure();
-      return;
-    }
-
-    maaService
-      .onCallback((message, details) => {
-        if (resolved || details.ctrl_id !== ctrlId) return;
-        if (message === 'Controller.Action.Succeeded') handleSuccess();
-        else if (message === 'Controller.Action.Failed') handleFailure();
-      })
-      .then((cb) => {
-        if (!resolved) unlistenCb = cb;
-        else cb();
-      })
-      .catch((err) => {
-        log.error(`${logPrefix ? `${logPrefix}: ` : ''}注册 maa-callback 监听失败:`, err);
-        handleFailure();
-      });
-
-    const handleStateChanged = (changedInstanceId: string, kind: string) => {
-      if (resolved) return;
-      if (changedInstanceId === instanceId && kind === 'connected') {
-        log.info(`${logPrefix ? `${logPrefix}: ` : ''}通过 state-changed 兜底判定连接成功`);
-        handleSuccess();
-      }
-    };
-
-    if (isTauri()) {
-      import('@tauri-apps/api/event')
-        .then(({ listen }) =>
-          listen<{ instance_id: string; kind: string }>('state-changed', (event) =>
-            handleStateChanged(event.payload.instance_id, event.payload.kind),
-          ),
-        )
-        .then((dispose) => {
-          if (resolved) dispose();
-          else unlistenState = dispose;
-        })
-        .catch((err) => {
-          log.warn('注册 state-changed 监听失败:', err);
-        });
-    } else {
-      unlistenState = onStateChanged(handleStateChanged);
-    }
-  });
-}
-
 /**
  * 统一控制器连接并等待回调完成。
+ *
+ * 连接结果只以 maa-callback 为准，由常驻的全局监听器接收并缓存：回调可能早于
+ * connectController 返回，也可能晚于它，两种情况都能收到（提前到达的结果缓存 30 秒）。
+ * 不要用 state-changed 的 connected 判定成功：它只表示连接命令已正常返回，
+ * 此时连接可能尚未完成，也可能已经失败。
  */
 export async function connectControllerWithWait(
   options: ConnectControllerOptions,
@@ -218,12 +111,13 @@ export async function connectControllerWithWait(
     deviceName,
     targetType,
     timeoutMs = 30000,
-    useStateChangedFallback = false,
     maxAttempts = 1,
     onBeforeRetry,
     syncConnectionStatus = false,
     logPrefix,
   } = options;
+
+  await startGlobalCallbackListener();
 
   let connected = false;
   for (let attempt = 0; attempt < maxAttempts && !connected; attempt++) {
@@ -231,19 +125,11 @@ export async function connectControllerWithWait(
       await onBeforeRetry?.(attempt);
     }
 
-    if (useStateChangedFallback) {
-      connected = await waitControllerViaCallbackAndState(
-        instanceId,
-        config,
-        deviceName,
-        targetType,
-        timeoutMs,
-        logPrefix,
-      );
-    } else {
-      const ctrlId = await maaService.connectController(instanceId, config);
-      useRuntimeStore.getState().registerCtrlIdName(instanceId, ctrlId, deviceName, targetType);
-      connected = (await waitForCtrlResult(ctrlId, timeoutMs)) === 'succeeded';
+    const ctrlId = await maaService.connectController(instanceId, config);
+    useRuntimeStore.getState().registerCtrlIdName(instanceId, ctrlId, deviceName, targetType);
+    connected = (await waitForCtrlResult(ctrlId, timeoutMs)) === 'succeeded';
+    if (!connected) {
+      log.warn(`${logPrefix ? `${logPrefix}: ` : ''}连接未成功, ctrl_id: ${ctrlId}`);
     }
   }
 

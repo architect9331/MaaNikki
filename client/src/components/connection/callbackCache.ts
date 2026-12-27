@@ -91,6 +91,7 @@ function waitForCachedCallbackResult(
       if (settled) return;
       settled = true;
       cleanup();
+      log.warn(`等待回调结果超时: id=${id}, timeout=${timeoutMs}ms`);
       resolve('failed'); // 超时视为失败
     }, timeoutMs);
   });
