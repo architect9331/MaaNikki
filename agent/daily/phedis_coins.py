@@ -60,8 +60,10 @@ class PhedisCoins:
 
     def run(self):
         phase = self._phase()
-        sell = phase in ("sell", "all_sell")
-        if phase == "all_sell":
+        # 旧版本的 sell / all_sell 只预览，不能让保存的配置升级后自动成交。
+        submit = phase in ("sell_tumblers", "all_sell_tumblers")
+        home = submit or phase in ("sell", "all_sell")
+        if phase in ("all_sell", "all_sell_tumblers"):
             phase = "all"
         results = []
         if phase in ("lamp", "collect", "all") and not self.rt.stopped:
@@ -70,20 +72,22 @@ class PhedisCoins:
             results.append(self._fishing())
         if phase in ("spend", "all") and not self.rt.stopped:
             results.append(self._spend())
-        if sell and not self.rt.stopped:
+        if home and not self.rt.stopped:
             if not all(results):
                 self.rt.log("前序阶段未完成，跳过家园出售。")
                 return False
             from .phedis_sell import TumblerSale
-            results.append(TumblerSale(self.rt).run())
+            results.append(TumblerSale(self.rt).run(submit=submit))
         return bool(results) and all(results)
 
     def _phase(self):
-        raw = parameters(self.rt.context, "MaaNikki_Phedis_Phase").get("value", "all")
+        raw = parameters(self.rt.context, "MaaNikki_Phedis_Phase").get("value", "collect")
         value = str(raw or "").strip().lower()
-        # 兼容旧配置：collect＝金灯+钓鱼，both＝现在的多段全跑。
+        # 旧版 both 和 all 都不包含实际出售。
         value = {"both": "all"}.get(value, value)
-        return value if value in ("lamp", "fishing", "spend", "collect", "all", "sell", "all_sell") else "all"
+        phases = ("lamp", "fishing", "spend", "collect", "all", "sell", "all_sell",
+                  "sell_tumblers", "all_sell_tumblers")
+        return value if value in phases else "collect"
 
     def _number(self, node, default, minimum, maximum):
         raw = parameters(self.rt.context, node).get("value", default)
@@ -160,6 +164,13 @@ class PhedisCoins:
         lamp_index = candidates[-1]
         lamp = points[lamp_index]
         center_x, center_y = float(lamp["x"]), float(lamp["y"])
+        # 即使不跑拾币圈，也要在最后一次位置微调结束后朝灯交互。
+        if circles and lamp.get("params", {}).get("key") == "interact":
+            diameters = [ends for pair in circles if (ends := PhedisCoins._circle_ends(pair))]
+            if diameters:
+                lamp["params"]["face_target"] = [
+                    sum(a[i] + b[i] for a, b in diameters) / (2 * len(diameters)) for i in (0, 1)
+                ]
         # 用户自己录了金灯后的关键点（哪怕只有一个）就不再补同心圆。
         recorded = [point for point in points[lamp_index + 1:teleport] if isinstance(point, dict)]
         at = lamp_index + 1
@@ -306,15 +317,9 @@ class PhedisCoins:
     def _fishing(self):
         return self._run_route("水池钓鱼", "fishing")
 
-    def _collect(self):
-        # 兼容旧配置：金灯 + 钓鱼，不进商店。
-        return self._lamp() and not self.rt.stopped and self._fishing()
-
-    def _spend(self, already_there=False):
-        if not already_there:
-            # 单独运行时走裁剪后的路线：只到托佩，不碰金灯和钓点。
-            if not self._run_route("前往托佩", "spend"):
-                return False
+    def _spend(self):
+        if not self._run_route("前往托佩", "spend"):
+            return False
         if not self._open_shop():
             self.rt.diagnostic("phedis_shop", "未识别到托佩商店页面")
             return False
@@ -329,6 +334,9 @@ class PhedisCoins:
                 self.rt.log("购买件数无效，取消购买。")
                 return False
         if limit == 0:
+            if not self.rt.ui.wait_page("MaaNikki_Phedis_ToyShop", seconds=3):
+                self.rt.log("未确认进入托佩商店。")
+                return False
             self.rt.log("最多购买件数为 0，本次只到商店不购买。")
             return True
         stock = self._wait_stock()
@@ -392,20 +400,21 @@ class PhedisCoins:
 
     def _wait_stock(self, before=None):
         previous = None
-        dismissed = set()
-        for _ in range(16):
+        attempts = {}
+        for poll in range(16):
             if self.rt.stopped:
                 break
             frame = self.rt.capture()
             layer = self._reward_layer(frame)
             if layer:
-                # New items may show both the furniture preview and a separate
-                # reward card. Only dismiss each recognized layer once.
-                if before is not None and layer not in dismissed:
-                    self.rt.log(f"托佩商店：关闭奖励层（空白区域{layer}）。", detail=True)
+                # 新家具可能连弹两层。动画期间点击会被吞，间隔至少一秒，
+                # 仅在当前帧仍识别到奖励时重试空白处，绝不重试购买。
+                count, last = attempts.get(layer, (0, -4))
+                if before is not None and count < 3 and poll - last >= 4:
+                    self.rt.log(f"托佩商店：关闭奖励层（空白区域{layer}，第 {count + 1} 次）。", detail=True)
                     if not self.rt.action("Click", target=[480, 520]):
                         break
-                    dismissed.add(layer)
+                    attempts[layer] = (count + 1, poll)
                 current = None
             else:
                 current = self._stock(frame)

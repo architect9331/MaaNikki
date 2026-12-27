@@ -13,7 +13,7 @@
     "action": "Custom",
     "custom_action": "nikki.feature_settings",
     "custom_action_param": {
-      "value": "all"
+      "value": "collect"
     }
   },
   "MaaNikki_Phedis_LampDelay": {

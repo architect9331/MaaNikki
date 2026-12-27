@@ -77,10 +77,18 @@ class TumblerSale:
                 attempts=2, seconds=6,
             ):
                 raise NavigationError("未能打开园宝收购。")
-        if self._gain(self.rt.capture()) != 0:
+        frame = self.rt.capture()
+        if self._gain(frame) != 0:
             raise NavigationError("未确认出售清单为空，请先清空清单。")
+        # 只在家园收购页检查周额度，不影响在大世界收集和购买。
+        progress = self._text(frame, [940, 462, 286, 46]).replace(",", "")
+        quota = re.search(r"(\d+)[/／](\d+)$", progress)
+        if quota and int(quota[1]) == int(quota[2]) > 0:
+            self.rt.log("园宝本周收购已达上限，保留不倒翁，跳过出售。")
+            return False
         if not self.ui.click_box([215, 104]) or not self.rt.pause(.5):
             raise NavigationError("未能选中家具类目。")
+        return True
 
     def _gain(self, frame):
         if not self._page(frame):
@@ -257,7 +265,7 @@ class TumblerSale:
         stage = "确认后未检测到预期收益稳定增加" if adjusted else "未确认选择材料弹窗"
         raise NavigationError(f"第 {count} 种「{name}」{stage}，请检查清单容量。已保留清单，未出售。")
 
-    def _preview(self):
+    def _select(self):
         frame = self._grid_frame()
         if self._gain(frame) != 0 or not self._cart_matches(frame, 0):
             raise NavigationError("已有物品在出售清单中。")
@@ -308,15 +316,56 @@ class TumblerSale:
             frame = below
         else:
             raise NavigationError("未找到家具列表底部。")
-        self.rt.log(f"扫描完成，共加入 {len(seen)} 种，测试模式不出售。")
-        return True
+        return len(seen), gain, generation
 
-    def run(self):
+    def _submit(self, count, gain, generation):
+        frame = self._grid_frame()
+        if (self.rt.stopped or self.rt._focus_generation != generation or count <= 0 or gain <= 0
+                or self._gain(frame) != gain or not self._cart_matches(frame, count)):
+            raise NavigationError("出售清单或预期收益发生变化，未点击出售。")
+        button = self._button(frame, [1040, 593, 180, 53], r"^出\s*售$")
+        if not button:
+            raise NavigationError("未识别到右下角出售按钮，已保留清单。")
+        self.rt.log(f"已核对 {count} 种不倒翁，预期获得 {gain} 星实，提交出售。")
+        # 成交不可逆。只提交一次，后续仅关闭明确识别的奖励并检查清单。
+        self._click(button, generation)
+        empty_frames = 0
+        dismissed = False
+        for _ in range(16):
+            if self.rt.stopped or self.rt._focus_generation != generation:
+                break
+            frame = self.rt.capture()
+            reward = self.rt.recognize("MaaNikki_RewardOverlayReady", image=frame) if frame is not None else None
+            if reward and reward.hit:
+                empty_frames = 0
+                if not dismissed:
+                    self._click([640, 620], generation)
+                    dismissed = True
+            elif frame is not None and self._gain(frame) == 0 and self._cart_matches(frame, 0):
+                empty_frames += 1
+                if empty_frames >= 2:
+                    self.rt.log(f"出售清单已清空，已出售 {count} 种不倒翁。")
+                    return self.rt.main()
+            else:
+                empty_frames = 0
+            if not self.rt.pause(.3):
+                break
+        raise NavigationError("已点击出售，未能确认清单清空，请核对游戏内结果，不会重复提交。")
+
+    def run(self, *, submit=False):
         try:
-            self._open()
-            return self._preview()
+            if not self._open():
+                return self.rt.main()
+            count, gain, generation = self._select()
+            if not count:
+                self.rt.log("未找到可出售的不倒翁，跳过出售。")
+                return self.rt.main() if submit else True
+            if not submit:
+                self.rt.log(f"扫描完成，共加入 {count} 种，测试模式不出售。")
+                return True
+            return self._submit(count, gain, generation)
         except NavigationError as error:
             if not self.rt.stopped:
-                self.rt.log(f"不倒翁扫描停止：{error}")
+                self.rt.log(f"不倒翁收购流程停止：{error}")
                 self.rt.diagnostic("phedis_sell", str(error))
             return False

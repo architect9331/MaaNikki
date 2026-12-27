@@ -774,13 +774,22 @@ class RouteActions:
             key_name = point.params["key"]
             heading = (point.params or {}).get("facing_heading")
             key_uses_mouse = self.rt.game_keys.get(key_name).kind == "mouse"
-            needs_fg = key_uses_mouse or (heading is not None and key_name == "attack")
+            target = point.params.get("face_target") if key_name == "interact" else None
+            needs_fg = key_uses_mouse or target is not None or (heading is not None and key_name == "attack")
             scope = (
-                self.rt.foreground_task("执行鼠标按键动作" if key_uses_mouse else "调整攻击朝向并执行按键动作")
+                self.rt.foreground_task("执行鼠标按键动作" if key_uses_mouse else "调整朝向并执行按键动作")
                 if needs_fg else nullcontext()
             )
             with scope:
-                if heading is not None and key_name == "attack":
+                if target is not None:
+                    # 以停稳后的实际位置为准，避免最后一步回调使角色背对交互点。
+                    pose = self.navigator.locator.previous if self.navigator is not None else None
+                    if (pose is None or not isinstance(target, (list, tuple)) or len(target) != 2
+                            or not all(type(v) in (int, float) and math.isfinite(v) for v in target)):
+                        raise NavigationError("无法确认交互点朝向。")
+                    heading = math.degrees(math.atan2(target[0] - pose.x, pose.y - target[1])) % 360
+                    self.navigator.face_heading(heading, tolerance=10)
+                elif heading is not None and key_name == "attack":
                     if self.navigator is None:
                         raise NavigationError("指定攻击朝向需要路线导航器。")
                     self.navigator.face_heading(heading, tolerance=10)
@@ -886,6 +895,9 @@ class RouteActions:
             raise NavigationError("点位动作未确认成功，已停止本项。")
         if not main_ok:
             raise NavigationError("动作后未能回到可移动主界面。")
+        if kind == "fishing_coin" and self.fishing.materials.get("菲狄斯金币", 0) >= 3:
+            self.rt.log("已成功钓获菲狄斯金币 3 次，结束钓鱼。")
+            return "done"
         if self.executor != "crystal" and self.quota is not None and self.count >= self.quota:
             return "done"
         return "continue"

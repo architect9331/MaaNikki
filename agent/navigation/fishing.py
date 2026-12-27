@@ -558,8 +558,8 @@ class Fishing:
             return None
         self.actions.event({"type": self.event_prefix+"_prompts_ended", "main": returned,
                             "last_state": getattr(self.last_known_state, "name", None)})
-        if returned and (reeling or self.kind == "coin"):
-            # 普通鱼获可能只在 HUD 上有一行提示；金币钓获则完全没有鱼名重量。
+        if returned and reeling:
+            # 缺少领取提示时，只有确认过收线才计入钓获，避免中途脱钩被计数。
             self.record_material()
             return FishingResult.SUCCESS
         # In assist mode the player owns the game: another page or a withdrawn

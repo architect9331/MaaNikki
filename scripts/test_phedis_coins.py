@@ -173,11 +173,16 @@ class TumblerSaleTests(unittest.TestCase):
             for phase in ("sell", "all", "all_sell"):
                 task._phase = Mock(return_value=phase)
                 self.assertTrue(task.run())
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual([c.kwargs["submit"] for c in run.call_args_list], [False, False])
             self.assertEqual(task._spend.call_count, 2)
+            for phase in ("sell_tumblers", "all_sell_tumblers"):
+                task._phase = Mock(return_value=phase)
+                self.assertTrue(task.run())
+                run.assert_called_with(submit=True)
+            self.assertEqual(task._spend.call_count, 3)
             task._spend.return_value = False
             self.assertFalse(task.run())
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 4)
 
     def test_templates_cover_all_catalogue_cards(self):
         import numpy as np
@@ -226,6 +231,63 @@ class TumblerSaleTests(unittest.TestCase):
         self.assertFalse(self.task.run())
         self.rt.ui.click_box.assert_not_called()
 
+    def _ready_sale(self):
+        self.task._open = Mock()
+        self.task._select = Mock(return_value=(9, 53009, 3))
+        self.task._grid_frame = Mock()
+        self.task._gain = Mock(side_effect=[53009, 0, 0])
+        self.task._cart_matches = Mock(return_value=True)
+        self.task._button = Mock(return_value=[1100, 607, 52, 24])
+        self.rt.recognize.return_value = None
+        self.rt.main.return_value = True
+
+    def test_sale_once_after_scan_and_verify_empty(self):
+        self._ready_sale()
+        self.assertTrue(self.task.run(submit=True))
+        self.rt.ui.click_box.assert_called_once_with([1100, 607, 52, 24], focus_generation=3)
+        self.assertEqual([c.args[1] for c in self.task._cart_matches.call_args_list], [9, 0, 0])
+        self.rt.main.assert_called_once()
+
+    def test_empty_scan_skips_sale(self):
+        self._ready_sale()
+        self.task._select.return_value = (0, 0, 3)
+        self.assertTrue(self.task.run(submit=True))
+        self.rt.ui.click_box.assert_not_called()
+
+    def test_sale_aborts_on_changed_cart_focus_or_missing_button(self):
+        for reason in ("gain", "slots", "focus", "button"):
+            with self.subTest(reason=reason):
+                self._ready_sale()
+                self.rt._focus_generation = 3
+                if reason == "gain":
+                    self.task._gain.side_effect = [53100]
+                elif reason == "slots":
+                    self.task._cart_matches.return_value = False
+                elif reason == "focus":
+                    self.rt._focus_generation = 4
+                else:
+                    self.task._button.return_value = None
+                self.assertFalse(self.task.run(submit=True))
+                self.rt.ui.click_box.assert_not_called()
+
+    def test_unconfirmed_sale_never_resubmits(self):
+        self._ready_sale()
+        self.task._gain = Mock(return_value=53009)
+        self.assertFalse(self.task.run(submit=True))
+        self.rt.ui.click_box.assert_called_once()
+        self.rt.main.assert_not_called()
+
+    def test_weekly_limit_skips_only_sale(self):
+        self.task._page = Mock(return_value=True)
+        self.task._gain = Mock(return_value=0)
+        self.rt.text.return_value = "本周售卖已获得：600,000 / 600,000"
+        self.rt.main.return_value = True
+        self.assertTrue(self.task.run(submit=True))
+        self.rt.ui.click_box.assert_not_called()
+        self.rt.text.return_value = "本周售卖已获得：64856/600000"
+        self.assertTrue(self.task._open())
+        self.rt.ui.click_box.assert_called_once()
+
     def test_four_rows_of_travel(self):
         import numpy as np
         image = np.random.default_rng(1).integers(0, 256, (1200, 1280, 3), dtype=np.uint8)
@@ -240,7 +302,7 @@ class TumblerSaleTests(unittest.TestCase):
         self.task._hover = Mock(return_value="不倒翁·开心蘑")
         self.task._add = Mock(return_value=5170)
         with patch.object(sell, "candidates", side_effect=[[], [(342, 358)], [(342, 171)]]):
-            self.assertTrue(self.task._preview())
+            self.assertEqual(self.task._select(), (1, 5170, 3))
         self.assertEqual([c.args[1] for c in self.task._advance.call_args_list], [297, 187, 396])
         self.task._add.assert_called_once_with((342, 171), 3, 0, "不倒翁·开心蘑", 1)
 
@@ -253,7 +315,8 @@ class TumblerSaleTests(unittest.TestCase):
         self.task._hover = Mock(side_effect=lambda point, gen: str(point))
         self.task._add = Mock(side_effect=range(1, 10))
         with patch.object(sell, "candidates", side_effect=[[(x, 171) for x in range(8)], [(156, 270)]]):
-            self.assertTrue(self.task._preview())
+            self.task._open = Mock()
+            self.assertTrue(self.task.run())
         self.assertEqual([c.args[-1] for c in self.task._add.call_args_list], list(range(1, 10)))
         self.assertEqual(self.task._hover.call_count, 9)
         self.rt.ui.click_box.assert_not_called()
@@ -371,7 +434,7 @@ class PhedisCoinsTests(unittest.TestCase):
                 self.calls.append("fishing")
                 return True
 
-            def _spend(self, already_there=False):
+            def _spend(self):
                 self.calls.append("spend")
                 return True
 
@@ -396,14 +459,25 @@ class PhedisCoinsTests(unittest.TestCase):
     def test_phase_option_keeps_sale_opt_in(self):
         document = json.loads((ROOT / "tasks/PhedisCoins.json").read_text(encoding="utf-8"))
         option = document["option"]["PhedisPhase"]
-        self.assertEqual(option["default_case"], "All")
-        self.assertEqual([case["name"] for case in option["cases"]],
-                         ["Lamp", "Fishing", "Spend", "All", "Sell", "AllSell"])
+        self.assertEqual(option["default_case"], "Collect")
+        self.assertFalse(document["task"][0]["default_check"])
+        self.assertEqual(document["task"][0]["option"], ["PhedisPhase"])
+        lamps = ["PhedisLampDelay", "PhedisLampLaps"]
+        buy = ["PhedisBuyMode"]
+        cases = option["cases"]
+        self.assertEqual([c.get("option", []) for c in cases], [lamps, buy, [], lamps + buy])
         values = [case["pipeline_override"]["MaaNikki_Phedis_Phase"]["custom_action_param"]["value"]
-                  for case in option["cases"]]
-        self.assertEqual(values, ["lamp", "fishing", "spend", "all", "sell", "all_sell"])
+                  for case in cases]
+        self.assertEqual(values, ["collect", "spend", "sell_tumblers", "all_sell_tumblers"])
         pipeline = json.loads((ROOT / "resource/pipeline/phedis_coins.json").read_text(encoding="utf-8"))
-        self.assertEqual(pipeline["MaaNikki_Phedis_Phase"]["custom_action_param"]["value"], "all")
+        self.assertEqual(pipeline["MaaNikki_Phedis_Phase"]["custom_action_param"]["value"], "collect")
+        imports = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))["import"]
+        self.assertEqual(imports.index("tasks/PhedisCoins.json") + 1, imports.index("tasks/Home.json"))
+
+    def test_unknown_mode_does_not_spend_or_sell(self):
+        for params in ({}, {"value": "obsolete"}):
+            with patch("daily.phedis_coins.parameters", return_value=params):
+                self.assertEqual(PhedisCoins(Mock())._phase(), "collect")
 
     def _phase_route(self, phase):
         return PhedisCoins._route_document(2, 6, 16, phase=phase)
@@ -523,6 +597,50 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertEqual([p["params"]["cast_count"] for p in points if p.get("action") == "fishing_coin"],
                          [1, 1, 1])
 
+    def _coin_actions(self):
+        from contextlib import nullcontext
+        from navigation.daily_route import RouteActions
+        actions = RouteActions.__new__(RouteActions)
+        actions.inputs = Mock()
+        actions.rt = Mock()
+        actions.rt.foreground_task.return_value = nullcontext()
+        actions.rt.ui.revived = False
+        actions.rt.recognize.return_value = None
+        actions.navigator = Mock()
+        actions.event = Mock()
+        actions.executor = "navigation"
+        actions.quota = None
+        actions.count = actions.successes = actions.attempts = 0
+        return actions
+
+    def test_lamp_turn_after_final_adjustment_even_without_laps(self):
+        from daily.route_test import test_document
+        doc = PhedisCoins._route_document(0, 6, 0, phase="lamp")
+        model, _ = test_document(ROOT / "resource", {"mode": "full"}, document=doc)
+        point = next(p for p in model.points if p.action == "key")
+        actions = self._coin_actions()
+        actions.navigator.locator.previous = Mock(x=4277.175, y=3916.925)
+        order = []
+        actions.navigator.face_heading.side_effect = lambda angle, tolerance: order.append(angle)
+        actions.inputs.hold.side_effect = lambda key, duration: order.append(key)
+        self.assertEqual(actions(point), "continue")
+        self.assertEqual(len(order), 2)
+        self.assertAlmostEqual(order[0], 98.4, delta=.2)
+        self.assertEqual(order[1], "interact")
+
+    def test_only_three_successful_coin_catches_end_fishing(self):
+        from daily.route_test import test_document
+        doc = self._phase_route("fishing")
+        model, _ = test_document(ROOT / "resource", {"mode": "full"}, document=doc)
+        point = next(p for p in model.points if p.action == "fishing_coin")
+        actions = self._coin_actions()
+        actions.count_materials = (doc["material"],)
+        actions.fishing = Mock()
+        for count in (0, 1, 2, 2, 3):
+            actions.fishing.materials = {"菲狄斯金币": count}
+            self.assertEqual(actions(point), "done" if count == 3 else "continue")
+            self.assertEqual(actions.count, count)
+
     def test_lamp_key_checks_no_response_after_press(self):
         """金灯按 F 后 2 秒仍显示“交互”即判定今日已领，跳过本段等待与绕圈。"""
         points = PhedisCoins._route_document(2, 6, 16)["points"]
@@ -593,13 +711,14 @@ class PhedisCoinsTests(unittest.TestCase):
     def shop(self, mode, count, states):
         rt = FakeRT(FakeUI())
         task = PhedisCoins(rt)
+        task._run_route = Mock(return_value=True)
         task._open_shop = Mock(return_value=True)
         task._buy_slot = Mock(return_value=True)
         task._ocr = Mock(return_value=[])
         task._stock = Mock(side_effect=chain((v for v in states for _ in range(2)), repeat(states[-1])))
         settings = {"MaaNikki_Phedis_BuyMode": mode, "MaaNikki_Phedis_BuyCount": count}
         with patch("daily.phedis_coins.parameters", side_effect=lambda _, key: {"value": settings[key]}):
-            result = task._spend(already_there=True)
+            result = task._spend()
         self.assertTrue(all(c.args == (FIRST_SLOT,) for c in task._buy_slot.call_args_list))
         return result, task._buy_slot.call_count
 
@@ -609,6 +728,18 @@ class PhedisCoinsTests(unittest.TestCase):
         task._ocr = Mock(return_value=[FakeResult(True, "/ 空白区域继续")])
         self.assertTrue(task._buy_slot(FIRST_SLOT))
         self.assertEqual(rt.clicks.count(list(DIALOG_BUY)), 1)
+
+    def test_zero_count_requires_shop_before_full_run_can_sell(self):
+        rt = FakeRT(FakeUI(shop=False, keys_required=7))
+        task = PhedisCoins(rt)
+        task._run_route = Mock(return_value=True)
+        task._phase = Mock(return_value="all_sell_tumblers")
+        settings = {"MaaNikki_Phedis_BuyMode": "count", "MaaNikki_Phedis_BuyCount": 0}
+        with patch("daily.phedis_coins.parameters", side_effect=lambda _, key: {"value": settings[key]}), \
+                patch.object(sell.TumblerSale, "run") as run:
+            self.assertFalse(task.run())
+            run.assert_not_called()
+        self.assertFalse(rt.clicks)
 
     def test_invalid_buy_settings_do_not_buy(self):
         self.assertEqual(self.shop("count", -1, [None]), (False, 0))
@@ -689,13 +820,34 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertEqual(rt.clicks, [[480, 520], [480, 520]])
         self.assertEqual(task._stock.call_count, 2)
 
+    def test_new_item_overlay_ignores_first_continue_click(self):
+        rt = FakeRT(FakeUI())
+        task = PhedisCoins(rt)
+        task._reward_layer = Mock(side_effect=["返回"] + ["继续"] * 5 + [None, None])
+        task._stock = Mock(return_value=Stock(False, 292, 10))
+        self.assertEqual(task._wait_stock(Stock(False, 302, 10)), Stock(False, 292, 10))
+        self.assertEqual(rt.clicks, [[480, 520]] * 3)
+        self.assertEqual(task._stock.call_count, 2)
+
     def test_reward_title_fallback_and_no_repurchase(self):
         rt = FakeRT(FakeUI())
         task = PhedisCoins(rt)
         task._ocr = Mock(side_effect=lambda _, roi, pattern: (
             [FakeResult(True, "恭喜获得")] if pattern == "^恭喜获得$" else []))
         self.assertIsNone(task._wait_stock(Stock(False, 232, 30)))
-        self.assertEqual(rt.clicks, [[480, 520]])
+        self.assertEqual(rt.clicks, [[480, 520]] * 3)
+
+    def test_coin_prompt_loss_requires_reeling_before_counting(self):
+        actions = Mock()
+        actions.rt.hit.return_value = True
+        fishing = Fishing(actions, "coin")
+        for state in (FishingState.STRIKE, FishingState.PULL_LINE, FishingState.FINISH):
+            fishing.last_known_state = state
+            self.assertEqual(fishing.prompts_ended(), FishingResult.NO_FISH)
+        self.assertEqual(fishing.materials, {})
+        fishing.last_known_state = FishingState.REEL_IN
+        self.assertEqual(fishing.prompts_ended(), FishingResult.SUCCESS)
+        self.assertEqual(fishing.materials, {"菲狄斯金币": 1})
 
     def test_coin_fishing_skips_material_ocr(self):
         class NoFishOCR(FakeRT):

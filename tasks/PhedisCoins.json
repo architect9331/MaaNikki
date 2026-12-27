@@ -2,52 +2,43 @@
   "task": [
     {
       "name": "phedis_coins",
-      "label": "菲狄斯金币",
+      "label": "菲狄斯金币（不倒翁）",
       "entry": "MaaNikki_PhedisCoins",
       "group": [
         "daily"
       ],
       "default_check": false,
-      "description": "路线已内置固定，无需选择或录制。各阶段可独立运行：①金灯——演乐花庭按 F 交互一次后等 16 秒，沿录制的两个直径标记跑同心圆拾币；②钓鱼——传送到晨曦集市，沿水池六个角各试钓一竿（不识别鱼名重量）；③商店——到托佩按录制时序交互，只买第一格商品。④家园出售——测试模式，仅加入清单，不出售。默认仅运行前三段。金灯每天只能触发一次，可单独跑另一段测试。",
+      "description": "通过金灯互动和钓鱼免费收集菲狄斯金币，在托佩商店购买家具盲盒获取不倒翁，再到家园出售换取万象星实。可单独运行各阶段，默认只收集金币。",
       "option": [
-        "PhedisPhase",
-        "PhedisLampDelay",
-        "PhedisLampLaps"
+        "PhedisPhase"
       ]
     }
   ],
   "option": {
     "PhedisPhase": {
       "type": "select",
-      "label": "运行阶段",
-      "default_case": "All",
-      "description": "可单独运行各阶段。家园阶段仅测试选品，不点击出售。超过 7 种后根据预期收益验证是否加入。",
+      "label": "运行模式",
+      "default_case": "Collect",
+      "description": "出售不倒翁和完整流程会卖出全部识别到的不倒翁，包括之前囤积的存货。请先清空出售清单。",
       "cases": [
         {
-          "name": "Lamp",
-          "label": "① 金灯：交互后等 16 秒并绕圈拾币",
+          "name": "Collect",
+          "label": "收集金币",
           "pipeline_override": {
             "MaaNikki_Phedis_Phase": {
               "custom_action_param": {
-                "value": "lamp"
+                "value": "collect"
               }
             }
-          }
-        },
-        {
-          "name": "Fishing",
-          "label": "② 钓鱼：晨曦集市水池六个角各试钓一次",
-          "pipeline_override": {
-            "MaaNikki_Phedis_Phase": {
-              "custom_action_param": {
-                "value": "fishing"
-              }
-            }
-          }
+          },
+          "option": [
+            "PhedisLampDelay",
+            "PhedisLampLaps"
+          ]
         },
         {
           "name": "Spend",
-          "label": "③ 商店：托佩只买第一格商品",
+          "label": "购买不倒翁",
           "pipeline_override": {
             "MaaNikki_Phedis_Phase": {
               "custom_action_param": {
@@ -60,41 +51,29 @@
           ]
         },
         {
-          "name": "All",
-          "label": "前三段：金灯 → 钓鱼 → 商店（不出售）",
+          "name": "SellTumblers",
+          "label": "出售不倒翁",
           "pipeline_override": {
             "MaaNikki_Phedis_Phase": {
               "custom_action_param": {
-                "value": "all"
-              }
-            }
-          },
-          "option": [
-            "PhedisBuyMode"
-          ]
-        },
-        {
-          "name": "Sell",
-          "label": "④ 家园选品测试（不出售）",
-          "pipeline_override": {
-            "MaaNikki_Phedis_Phase": {
-              "custom_action_param": {
-                "value": "sell"
+                "value": "sell_tumblers"
               }
             }
           }
         },
         {
-          "name": "AllSell",
-          "label": "全部含选品：金灯 → 钓鱼 → 商店 → 家园选品（不出售）",
+          "name": "AllSellTumblers",
+          "label": "完整流程（收集 → 购买 → 出售）",
           "pipeline_override": {
             "MaaNikki_Phedis_Phase": {
               "custom_action_param": {
-                "value": "all_sell"
+                "value": "all_sell_tumblers"
               }
             }
           },
           "option": [
+            "PhedisLampDelay",
+            "PhedisLampLaps",
             "PhedisBuyMode"
           ]
         }
