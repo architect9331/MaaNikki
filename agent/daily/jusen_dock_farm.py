@@ -14,8 +14,8 @@ The default Goddess strategy navigates from the Jusen Dock Warp Spire (巨森码
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
-from dataclasses import dataclass
+from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
 from types import SimpleNamespace
@@ -62,7 +62,8 @@ from navigation.vision import Locator
 from task_control import task_time as time
 
 from . import shadow_staff
-from .dragonbone import burst_ready, landed, refresh_monsters, spirit_visible
+from .dragon_animation import DragonAnimation
+from .dragonbone import burst_ready, floating_icon, landed, refresh_monsters, spirit_visible
 from .modal_handlers import NetworkNoticeWatch
 from .route_test import RouteTest
 from .runtime import RESOURCE, Runtime
@@ -114,23 +115,14 @@ DRAGON_SPOTS = {
 
 # The burst cutscene hides the HUD for about 7 s on macOS, longer than the fixed 4 s wait.
 DRAGON_BURST_HUD_TIMEOUT_SECONDS = 12.0
-# The burst keeps hitting for about 2.5 s after the HUD returns and swallows the follow key.
-DRAGON_BURST_SETTLE_SECONDS = 3.0
-# She lands about 2.8 s after the banner; Windows can open the calendar in ~0.3 s after perf opts,
-# so leave enough margin to avoid entering mid-air ("当前状态无法进入").
-DRAGON_LANDING_SECONDS = 3.2
-
-# macOS: press the follow key as soon as the HUD is back, and press again until 「心向万灵」 shows.
-# This fits both burst-animation settings, while a fixed wait has to cover the slower one.
-MAC_FOLLOW_BY_SCREEN = sys.platform == "darwin"
-# With the animation off, R works from about 2.5 s after the burst key. Do not press earlier: at 1.7 s
-# it is usually ignored, but once it cut the burst short and that round dropped nothing.
-MAC_FOLLOW_EARLIEST_SECONDS = 2.2
-# The banner shows about 0.5 s after an accepted press.
-MAC_FOLLOW_RETRY_SECONDS = 1.2
+MAC_CAMERA_BEHAVIOR = sys.platform == "darwin"
+# Start timing at burst key-down. Allow the banner to appear after each key release.
+DRAGON_FOLLOW_EARLIEST_SECONDS = 2.4
+DRAGON_FOLLOW_OBSERVE_SECONDS = 0.5
+DRAGON_FOLLOW_POLL_SECONDS = 0.1
 DRAGON_SPIRIT_TIMEOUT_SECONDS = 12.0
-# The jump icon returns about 2.7 s after the banner. Continue anyway if it is never recognised.
-MAC_LANDING_TIMEOUT_SECONDS = 5.0
+DRAGON_LANDING_TIMEOUT_SECONDS = 5.0
+DRAGON_LANDING_POLL_SECONDS = 0.5
 
 MAX_CONSECUTIVE_REALM_FAILURES = 3
 MAX_REVIVE_RECOVERIES = 3
@@ -425,6 +417,38 @@ def _extract_ocr_rows(result, *, min_score: float = 0.45) -> list[tuple[str, lis
     return out
 
 
+class _ApproachRoute(RouteTest):
+    """Use the route start hook only on the initial trip, never on recovery runs."""
+
+    def __init__(self, context, setup, *, flying=False):
+        super().__init__(context)
+        self.setup = setup
+        self.flying = flying
+
+    def run_single(self, settings, *, prepared, **kwargs):
+        if self.flying:
+            model, spec = prepared
+            # Keep both shared route files and their normal jump behaviour intact.
+            points = tuple(replace(point, jump=False, jump_mode="") for point in model.points)
+            document = {**model.document, "points": [
+                {**point, "jump": False, "jump_mode": ""} for point in model.document["points"]
+            ]}
+            prepared = replace(model, points=points, document=document, allow_recovery_jump=False), spec
+        return super().run_single(settings, prepared=prepared, **kwargs)
+
+    def after_route_reteleport(self):
+        if self.flying and self.setup is not None:
+            self.invalidate_frame()
+            self.setup()
+            self.invalidate_frame()
+
+    def prepare_route(self, settings, actions, inputs):
+        if self.setup is not None:
+            self.setup()
+            self.invalidate_frame()
+        super().prepare_route(settings, actions, inputs)
+
+
 class JusenDockFarmRun(Runtime):
     """Runs the Jusen Dock camp realm-reset monster farming loop."""
 
@@ -587,11 +611,11 @@ class JusenDockFarmRun(Runtime):
         pose = self._locate_camp(target_x, target_y, max_radius_px=CAMP_VERIFY_RADIUS_PX)
         return bool(pose is not None and math.hypot(target_x - pose.x, target_y - pose.y) <= arrive_radius_px + 1.2)
 
-    def _run_approach_route(self, route_name: str) -> bool:
+    def _run_approach_route(self, route_name: str, *, setup=None, flying=False) -> bool:
         self.log("正在传送至「巨森码头」并前往刷怪营地…")
         # Release the 363 MB miraland Locator before RouteTest creates its own to avoid 726 MB peak.
         self._locator = None
-        nav = RouteTest(self.context)
+        nav = _ApproachRoute(self.context, setup, flying=flying)
         nav.dev_only = False
         nav.label = "前往巨森码头刷怪营地"
         return bool(nav.run_test({"route": route_name, "mode": "full"}))
@@ -1122,7 +1146,7 @@ class JusenDockFarmRun(Runtime):
         self._toast_tracker.reset()
         last_poll_at = [0.0]
 
-        if MAC_FOLLOW_BY_SCREEN:
+        if MAC_CAMERA_BEHAVIOR:
             # The first camera move after a loading screen is dropped on macOS; spend it on one pixel.
             # Do not also skip the page checks before the next calendar: leaving ~3 s sooner lost drops.
             relative_camera(inputs.controller, 1, 0)
@@ -1185,9 +1209,15 @@ class JusenDockFarmRun(Runtime):
             inputs.wait(0.18, restore=False)
         return False
 
-    def _execute_shadow_charge(self, inputs, skill_binding, q_binding, charge_ms, stats):
-        self._toast_tracker.reset()
-        inputs.wait(0.45, restore=False)
+    def _shadow_previous_drops(self, stats):
+        self._inspect_drops_and_caps(self.capture(), stats, check_center_notice=True)
+        if self._should_stop_on_cap(stats["stop_mode"], stats):
+            stats["stop_reason"] = "daily_cap_reached"
+            return True
+        return False
+
+    def _execute_shadow_charge(self, inputs, skill_binding, q_binding, charge_ms, stats, *,
+                               previous_drops=False, open_calendar=False):
         shadow_staff.ensure_element(self, inputs, skill_binding)
         if self.stopped:
             return
@@ -1201,17 +1231,51 @@ class JusenDockFarmRun(Runtime):
                 return
             if inputs.generation != generation:
                 raise NavigationError("影套首次攻击准备期间前台输入中断，已停止。")
+        # Keep synchronous OCR out of very short holds. Normal holds absorb its
+        # elapsed time instead of sleeping the entire charge duration afterwards.
+        if previous_drops and charge_ms < 1000:
+            if self._shadow_previous_drops(stats) or self.stopped:
+                return False
+            previous_drops = False
         start = time.monotonic()
-        inputs.hold("attack", charge_ms / 1000, restore=False)
-        elapsed = (time.monotonic() - start) * 1000
+        if previous_drops:
+            attack = inputs.bindings.get("attack")
+            inputs._down(attack, restore=False)
+            try:
+                deadline = time.monotonic() + charge_ms / 1000
+                if self._shadow_previous_drops(stats) or self.stopped:
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining > 0 and inputs.generation == generation:
+                    inputs.wait(remaining, restore=False)
+            finally:
+                if self.stopped:
+                    inputs.release()
+                else:
+                    inputs._up(attack)
+        else:
+            inputs.hold("attack", charge_ms / 1000, restore=False)
+        released = time.monotonic()
         if inputs.generation != generation:
             raise NavigationError("影套蓄力期间前台输入中断，已停止。")
-        self.log(f"影套蓄力设定 {charge_ms} 毫秒，长按调用耗时 {elapsed:.1f} 毫秒。", detail=True)
-        last_poll = [0.0]
-        for _ in range(3):
-            self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
+        self._toast_tracker.reset()
+        if self.stopped:
+            return False
+        sent = False
+        if open_calendar:
+            inputs.wait(max(0.0, 0.4 - (time.monotonic() - released)), restore=False)
+            if self.stopped:
+                return False
+            shortcut_at = time.monotonic()
+            sent = self.key("calendar", 0)
+            self.log(f"影套松键后 {(shortcut_at - released) * 1000:.0f} 毫秒尝试打开日历。", detail=True)
+        else:
+            # No next realm at a batch boundary or on the final attack.
+            inputs.wait(0.5, restore=False)
+        self.log(f"影套蓄力设定 {charge_ms} 毫秒，长按调用耗时 {(released - start) * 1000:.1f} 毫秒。", detail=True)
+        return bool(sent and self.ui.wait_page("MaaNikki_CalendarReady", seconds=2))
 
-    def _apply_plan(self, inputs, plan, *, shadow=False):
+    def _open_farm_plan(self, inputs, plan):
         if not self.ui.ability_page():
             raise NavigationError("未能打开能力配置页面。")
         if plan:
@@ -1219,6 +1283,11 @@ class JusenDockFarmRun(Runtime):
             helper = Ability(actions, "刷怪", "", "", "farm", "farm")
             if not helper.change_plan(plan) or not helper.plan_selected():
                 raise NavigationError(f"未能切换到能力方案 {plan}。")
+            return helper
+        return None
+
+    def _apply_plan(self, inputs, plan, *, shadow=False):
+        helper = self._open_farm_plan(inputs, plan)
 
         def selected():
             return (self.ui.ability_page_visible() and (not plan or helper.plan_selected())
@@ -1281,15 +1350,71 @@ class JusenDockFarmRun(Runtime):
             self.pause(0.25)
         raise NavigationError(f"{reason}（{self._describe_pose(*spot.point)}），目标点 {spot.point}。")
 
-    def _prepare_dragon(self, inputs, navigate):
+    def _start_dragon_flight(self, inputs, follow_key):
+        """Refill at the dock, before the route navigator starts moving."""
+        self.log("已到巨森码头，先进入一次争锋赛补充大招和浮空能量。")
+        refresh_monsters(self)
+        # Settlement briefly shows the old world HUD before the loading screen.
+        self.pause(3.0)
+        deadline = time.monotonic() + 60
+        notice = NetworkNoticeWatch(self, first_check=0)
+        stable = 0
+        while not self.stopped and time.monotonic() < deadline:
+            frame = self.capture()
+            if frame is not None and self.hit("MaaNikki_MainDetected", image=frame) and burst_ready(frame):
+                stable += 1
+                if stable >= 2:
+                    break
+            else:
+                stable = 0
+                deadline += notice.dismiss(frame)
+            self.pause(0.2)
+        if self.stopped:
+            return
+        if stable < 2:
+            raise NavigationError("争锋赛返回巨森码头后未确认大招就绪，停止跑图。")
+
+        label = _binding_label(follow_key)
+        self.log(f"已确认大招就绪，按 {label} 开启浮空。")
+        self._hold_binding(inputs, follow_key, 0.12)
+        if self.stopped:
+            return
+        inputs.wait(1.0, restore=False)
+        # R toggles flight. Retry recognition only, never toggle it back on a missed frame.
+        for attempt in range(9):
+            if self.stopped:
+                return
+            frame = self.capture()
+            if floating_icon(frame) and self.hit("MaaNikki_MainDetected", image=frame):
+                self.log("已确认白色浮空图标，沿路线前往刷怪点。")
+                return
+            if attempt < 8:
+                inputs.wait(0.25, restore=False)
+        raise NavigationError(f"按 {label} 后未识别到白色浮空图标，停止跑图。")
+
+    def _prepare_dragon(self, inputs, navigate, setup, follow_key):
         spot = self._dragon_spot
+        flew = False
+
+        def start_flight():
+            nonlocal flew
+            flew = False
+            setup()
+            if not self.stopped:
+                self._start_dragon_flight(inputs, follow_key)
+                flew = not self.stopped
+
         if navigate and self._locate_camp(*spot.point, max_radius_px=spot.verify_radius, min_score=0.45) is None:
-            self.log(f"从巨森码头前往龙骨刷怪点 {self._dragon_spot.point}…")
-            if not self._run_approach_route(self._dragon_spot.route) or self.stopped:
-                raise NavigationError("巨森码头至龙骨刷怪点的跑图未完成。")
+            self.log(f"从巨森码头前往龙骨刷怪点 {spot.point}…")
+            if not self._run_approach_route(spot.route, setup=start_flight, flying=True) or not flew or self.stopped:
+                raise NavigationError("巨森码头至龙骨刷怪点的浮空跑图未完成。")
             focus_game(self, inputs)
-        self._dragon_pose(SKIP_ROUTE_RADIUS_PX)
-        return spot.bearing if spot.bearing is not None else self._dragon_heading()
+            self._dragon_pose(SKIP_ROUTE_RADIUS_PX)
+        else:
+            self._dragon_pose(SKIP_ROUTE_RADIUS_PX)
+            setup()
+        heading = spot.bearing if spot.bearing is not None else self._dragon_heading()
+        return heading, flew
 
     def _align_dragon(self, inputs, bearing):
         if not self._face_monsters(inputs, bearing=bearing, read_heading=self._dragon_heading,
@@ -1349,13 +1474,14 @@ class JusenDockFarmRun(Runtime):
 
     def _dragon_round(self, inputs, stats, *, burst_binding: Binding | None = None,
                       follow_binding: Binding | None = None):
-        if not MAC_FOLLOW_BY_SCREEN:
-            # The attack aligns again after the contest, so macOS skips this slow camera turn.
+        just_landed = stats.pop("just_landed", False)
+        # After a successful attack, open the calendar immediately. Aim again after returning.
+        if not just_landed and not MAC_CAMERA_BEHAVIOR:
             self._align_dragon(inputs, stats["initial_heading"])
             if self.stopped:
                 return
         self.log("正在进入奇迹之冠争锋赛刷新怪物…", detail=True)
-        if stats.pop("just_landed", False):
+        if just_landed:
             refresh_monsters(self, just_landed=True)
         else:
             refresh_monsters(self)
@@ -1396,33 +1522,24 @@ class JusenDockFarmRun(Runtime):
         burst_label = _binding_label(burst_key)
         follow_label = _binding_label(follow_key)
         self.log(f"已确认龙骨镜头方向，按 {burst_label} 释放大招。", detail=True)
+        burst_at = time.monotonic()
         self._hold_binding(inputs, burst_key, 0.12)
         last_poll = [0.0]
-        if MAC_FOLLOW_BY_SCREEN:
-            self._follow_dragon_by_screen(inputs, stats, last_poll, follow_key, follow_label)
-            if not self.stopped and not self._should_stop_on_cap(stats["stop_mode"], stats):
-                self._wait_dragon_landing(inputs, stats, last_poll)
-            return
-        for _ in range(4):
-            self._wait_and_poll_toasts(inputs, 1.0, stats, last_poll_at=last_poll, check_center_notice=True)
+        self._follow_dragon_by_screen(inputs, stats, last_poll, follow_key, follow_label, burst_at=burst_at)
 
-        self._wait_dragon_burst_end(inputs, stats, last_poll)
-        if self.stopped:
+        if self.stopped or self._should_stop_on_cap(stats["stop_mode"], stats):
             return
-        self.log(f"龙骨大招释放后按 {follow_label}，等待右上角「心向万灵」。", detail=True)
-        self._hold_binding(inputs, follow_key, 0.12)
-        # R completes the attack. The banner only gates opening the next calendar.
-        if not self._should_stop_on_cap(stats["stop_mode"], stats):
-            self._wait_dragon_spirit(inputs, stats, last_poll, follow_label)
-            if not self.stopped and not self._should_stop_on_cap(stats["stop_mode"], stats):
-                self._wait_and_poll_toasts(
-                    inputs, DRAGON_LANDING_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
-                )
+        self._wait_dragon_landing(inputs, stats, last_poll)
 
     def _wait_dragon_landing(self, inputs, stats, last_poll):
         """Wait for the jump icon: the contest refuses entry while she is still falling."""
         started = time.monotonic()
-        while not self.stopped and time.monotonic() - started < MAC_LANDING_TIMEOUT_SECONDS:
+        deadline = started + DRAGON_LANDING_TIMEOUT_SECONDS
+        now = started
+        while not self.stopped and now < deadline:
+            inputs.wait(min(DRAGON_LANDING_POLL_SECONDS, deadline - now), restore=False)
+            if self.stopped:
+                return
             frame = self.capture()
             now = time.monotonic()
             if frame is not None and now - last_poll[0] >= _TOAST_POLL_MIN_INTERVAL_S:
@@ -1434,91 +1551,90 @@ class JusenDockFarmRun(Runtime):
                 self.log(f"已确认角色落地（用时 {now - started:.1f} 秒）。", detail=True)
                 stats["just_landed"] = True
                 return
-            inputs.wait(0.05, restore=False)
+            now = time.monotonic()
         if not self.stopped:
-            self.log("未识别到落地后的跳跃图标，继续下一步。", detail=True)
+            raise NavigationError("识别「心向万灵」后 5 秒内未确认落地，已停止，未打开下一轮日历。")
 
-    def _follow_dragon_by_screen(self, inputs, stats, last_poll, follow_key, follow_label):
-        """Press the follow key while the HUD is visible until the spirit banner confirms it."""
-        self._wait_and_poll_toasts(
-            inputs, MAC_FOLLOW_EARLIEST_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
-        )
-        started = time.monotonic()
-        first_press = last_press = None
-        presses = stable = 0
+    def _sample_dragon_burst(self, inputs, stats, last_poll, burst_at):
+        """Leave the last part of the wait free of potentially slow drop recognition."""
+        deadline = burst_at + DRAGON_FOLLOW_EARLIEST_SECONDS
+        hud = False
+        first_float = None
         while not self.stopped:
+            start = time.monotonic()
+            if start >= deadline:
+                break
+            if deadline - start <= 0.4:
+                inputs.wait(deadline - start, restore=False)
+                break
             frame = self.capture()
             now = time.monotonic()
-            if frame is not None and now - last_poll[0] >= _TOAST_POLL_MIN_INTERVAL_S:
-                last_poll[0] = now
-                self._inspect_drops_and_caps(frame, stats, check_center_notice=True)
-            # The first press completes the attack, so a cap only ends the wait after it.
-            if presses and self._should_stop_on_cap(stats["stop_mode"], stats):
-                return
-            if presses and frame is not None and spirit_visible(self, frame):
-                self.log(f"已确认「心向万灵」，本轮龙骨攻击完成（按 {follow_label} {presses} 次）。", detail=True)
-                return
-            if presses and now - first_press >= DRAGON_SPIRIT_TIMEOUT_SECONDS:
-                raise NavigationError(
-                    f"按 {follow_label} 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
-            hud = frame is not None and bool(self.hit("MaaNikki_MainDetected", image=frame))
-            stable = stable + 1 if hud else 0
-            hud_missing = not presses and now - started >= DRAGON_BURST_HUD_TIMEOUT_SECONDS
-            if (stable >= 2 or hud_missing) and (
-                not presses or now - last_press >= MAC_FOLLOW_RETRY_SECONDS
-            ) and not self.stopped:
-                if hud_missing and stable < 2:
-                    self.log("龙骨大招动画后未确认主界面，仍按收尾键继续。", detail=True)
-                self._hold_binding(inputs, follow_key, 0.12)
-                presses += 1
-                last_press = time.monotonic()
-                if first_press is None:
-                    first_press = last_press
-                    self.log(f"龙骨大招释放后按 {follow_label}，等待右上角「心向万灵」。", detail=True)
-            inputs.wait(0.1, restore=False)
-
-    def _wait_dragon_burst_end(self, inputs, stats, last_poll):
-        """Wait for the HUD to return: the game drops the follow key during the burst cutscene."""
-        deadline = time.monotonic() + DRAGON_BURST_HUD_TIMEOUT_SECONDS
-        stable = 0
-        notice = NetworkNoticeWatch(self)
-        while not self.stopped and time.monotonic() < deadline:
-            frame = self.capture()
-            if frame is not None and self.hit("MaaNikki_MainDetected", image=frame):
-                stable += 1
-                if stable >= 2:
-                    self._wait_and_poll_toasts(
-                        inputs, DRAGON_BURST_SETTLE_SECONDS, stats, last_poll_at=last_poll, check_center_notice=True,
-                    )
-                    return
-            else:
-                stable = 0
-                spent = notice.dismiss(frame)
-                if spent:
-                    deadline += spent
-                    continue
-            self.pause(0.2)
-        if not self.stopped:
-            self.log("龙骨大招动画后未确认主界面，仍按收尾键继续。", detail=True)
-
-    def _wait_dragon_spirit(self, inputs, stats, last_poll, follow_label):
-        deadline = time.monotonic() + 12
-        while not self.stopped and time.monotonic() < deadline:
-            frame = self.capture()
-            if frame is not None:
-                ready = spirit_visible(self, frame)
-                now = time.monotonic()
+            if frame is not None and not self.stopped:
+                hud = bool(self.hit("MaaNikki_MainDetected", image=frame))
+                if first_float is None and floating_icon(frame):
+                    first_float = now
+                    self.log(f"龙骨计时：首次观察到浮空图标 {(now - burst_at) * 1000:.0f} ms。", detail=True)
                 if now - last_poll[0] >= _TOAST_POLL_MIN_INTERVAL_S:
                     last_poll[0] = now
                     self._inspect_drops_and_caps(frame, stats, check_center_notice=True)
-                if self._should_stop_on_cap(stats["stop_mode"], stats):
+            delay = min(deadline, start + 0.05) - time.monotonic()
+            if delay > 0 and not self.stopped:
+                inputs.wait(delay, restore=False)
+        return hud
+
+    def _follow_dragon_by_screen(self, inputs, stats, last_poll, follow_key, follow_label, *, burst_at=None):
+        """Check the banner through the full observation window before repeating R."""
+        if burst_at is None:
+            burst_at = time.monotonic()
+        hud = self._sample_dragon_burst(inputs, stats, last_poll, burst_at)
+        notice = NetworkNoticeWatch(self)
+        deadline = time.monotonic() + DRAGON_BURST_HUD_TIMEOUT_SECONDS
+        presses = 0
+        observe_until = 0.0
+        while not self.stopped:
+            now = time.monotonic()
+            if presses and now >= deadline:
+                raise NavigationError(
+                    f"按 {follow_label} 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
+            if hud or (not presses and now >= deadline):
+                pressed_at = now
+                self._hold_binding(inputs, follow_key, 0.12)
+                observe_until = time.monotonic() + DRAGON_FOLLOW_OBSERVE_SECONDS
+                hud = False
+                presses += 1
+                if presses == 1:
+                    deadline = pressed_at + DRAGON_SPIRIT_TIMEOUT_SECONDS
+                self.log(f"龙骨计时：大招后 {(pressed_at - burst_at) * 1000:.0f} ms，第 {presses} 次"
+                         f"按 {follow_label}，等待右上角「心向万灵」。", detail=True)
+                if self.stopped or self._should_stop_on_cap(stats["stop_mode"], stats):
                     return
-                if ready:
-                    self.log("已确认「心向万灵」，本轮龙骨攻击完成。", detail=True)
-                    return
-            inputs.wait(0.15, restore=False)
-        if not self.stopped:
-            raise NavigationError(f"按 {follow_label} 后 12 秒内未检测到右上角「心向万灵」，已停止，未打开下一轮日历。")
+
+            capture_started = time.monotonic()
+            frame = self.capture()
+            now = time.monotonic()
+            confirmed = presses and frame is not None and spirit_visible(self, frame)
+            checked_at = time.monotonic()
+            # Reserve the observation window for banner OCR. Sample once more at its boundary.
+            if not confirmed and capture_started < observe_until:
+                delay = min(observe_until, capture_started + DRAGON_FOLLOW_POLL_SECONDS) - checked_at
+                if delay > 0 and not self.stopped:
+                    inputs.wait(delay, restore=False)
+                continue
+            if frame is not None and now - last_poll[0] >= _TOAST_POLL_MIN_INTERVAL_S:
+                last_poll[0] = now
+                self._inspect_drops_and_caps(frame, stats, check_center_notice=True)
+            if self.stopped or (presses and self._should_stop_on_cap(stats["stop_mode"], stats)):
+                return
+            if confirmed:
+                self.log(f"龙骨计时：从大招按下到识别「心向万灵」{(checked_at - burst_at) * 1000:.0f} ms，"
+                         f"距最后按下 {follow_label} {(checked_at - pressed_at) * 1000:.0f} ms，"
+                         f"收尾键共按 {presses} 次。", detail=True)
+                return
+            hud = frame is not None and bool(self.hit("MaaNikki_MainDetected", image=frame))
+            if not hud:
+                deadline += notice.dismiss(frame)
+                if not self.stopped:
+                    inputs.wait(DRAGON_FOLLOW_POLL_SECONDS, restore=False)
 
     def _run_batch_reset(
         self,
@@ -1703,7 +1819,7 @@ class JusenDockFarmRun(Runtime):
 
         try:
             self.game_keys.movement()
-            with fg_scope:
+            with fg_scope, ExitStack() as cleanup:
                 fg_inputs = ForegroundInput(self.controller, lambda: self.stopped, bindings=self.game_keys)
                 self.navigation_inputs = fg_inputs
                 focus_game(self, fg_inputs)
@@ -1713,23 +1829,41 @@ class JusenDockFarmRun(Runtime):
                     self.log("未能确认大世界主界面，无法开始巨森码头刷怪。")
                     return False
 
-                if dragon:
-                    stats["initial_heading"] = self._prepare_dragon(fg_inputs, navigate)
-                    label = "神女营地" if spot_name == "camp" else "录制点位"
-                    self.log(f"龙骨已到达{label}，攻击方向 {stats['initial_heading']:.1f}°。")
-                if shadow:
-                    self._apply_plan(fg_inputs, plan, shadow=True)
-                elif plan:
-                    self._apply_plan(fg_inputs, plan)
+                prepared = False
+
+                def setup():
+                    nonlocal prepared
+                    if prepared:
+                        return
+                    self.invalidate_frame()
+                    if self.stopped or not self.main():
+                        raise NavigationError("未能确认主界面，无法准备刷怪。")
+                    self.log("正在检查初始噗灵余额及刷怪套装…")
+                    self._sync_bling_balance(stats, stage="初始")
+                    if self.stopped:
+                        raise NavigationError("刷怪准备已中断。")
+                    if dragon:
+                        animation = DragonAnimation(self, fg_inputs, plan)
+                        cleanup.callback(animation.restore)
+                        animation.prepare()
+                    elif shadow:
+                        self._apply_plan(fg_inputs, plan, shadow=True)
+                    elif plan:
+                        self._apply_plan(fg_inputs, plan)
+                    if self.stopped or not self.main():
+                        raise NavigationError("刷怪准备后未能返回大世界，停止跑图。")
+                    prepared = True
+
                 if shadow:
                     stats["charge_ms"] = charge_ms
 
-                # Read initial Bling balance via Backpack so Adventure Report records exact gain.
-                self._sync_bling_balance(stats, stage="初始")
-
                 if dragon:
-                    self.log(f"先检查龙骨大招，就绪时先释放一次，再进行最多 {max_rounds} 轮争锋赛刷怪。", live=True)
-                    if not self.stopped and self._opening_burst_ready():
+                    stats["initial_heading"], flew = self._prepare_dragon(
+                        fg_inputs, navigate, setup, dragon_follow_binding)
+                    label = "神女营地" if spot_name == "camp" else "录制点位"
+                    self.log(f"龙骨已到达{label}，攻击方向 {stats['initial_heading']:.1f}°。")
+                    self.log(f"开场攻击不计入轮数，之后最多进行 {max_rounds} 轮争锋赛刷怪。", live=True)
+                    if not self.stopped and (flew or self._opening_burst_ready()):
                         self._dragon_attack(fg_inputs, stats, dragon_burst_binding, dragon_follow_binding)
                         if not self.stopped and self._should_stop_on_cap(stop_mode, stats):
                             stats["stop_reason"] = "daily_cap_reached"
@@ -1739,17 +1873,18 @@ class JusenDockFarmRun(Runtime):
                     already_at_camp = self._locate_camp(max_radius_px=SKIP_ROUTE_RADIUS_PX) is not None
                     if navigate:
                         if already_at_camp:
+                            setup()
                             self.log("检测到已位于巨森码头刷怪营地，直接开始循环刷怪。")
                             self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
                         else:
                             self.log(f"当前不在巨森码头刷怪点（{self._describe_pose()}），准备传送并跑图前往。", detail=True)
-                            nav_ok = self._run_approach_route(route_name)
+                            nav_ok = self._run_approach_route(route_name, setup=setup)
                             focus_game(self, fg_inputs)
                             if self.stopped:
                                 stats["stop_reason"] = "stopped"
                                 return False
                             pose = self._locate_camp(max_radius_px=POST_ROUTE_RADIUS_PX)
-                            if not nav_ok and pose is None:
+                            if not prepared or (not nav_ok and pose is None):
                                 stats["stop_reason"] = "navigation_failed"
                                 self.log("前往巨森码头刷怪营地失败，任务停止。")
                                 return False
@@ -1768,6 +1903,7 @@ class JusenDockFarmRun(Runtime):
                                 "请将「起点方式」改为自动传送并前往营地，或手动走到营地后再试。"
                             )
                             return False
+                        setup()
                         if math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
                             self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
 
@@ -1785,6 +1921,7 @@ class JusenDockFarmRun(Runtime):
                     )
 
                 consecutive_realm_failures = 0
+                shadow_calendar_ready = False
                 last_progress_round = 0
                 while stats["completed_rounds"] < max_rounds and stats["stop_reason"] != "daily_cap_reached":
                     if self.stopped:
@@ -1811,7 +1948,7 @@ class JusenDockFarmRun(Runtime):
                             follow_binding=dragon_follow_binding,
                         )
                     else:
-                        if not self._recover_camp_position(
+                        if not shadow_calendar_ready and not self._recover_camp_position(
                             fg_inputs,
                             route_name=route_name,
                             navigate=navigate,
@@ -1820,6 +1957,7 @@ class JusenDockFarmRun(Runtime):
                             stats["stop_reason"] = "stopped" if self.stopped else "camp_position_lost"
                             return False
 
+                        shadow_calendar_ready = False
                         enter_state = self._enter_jihua_realm()
                         if enter_state == "stopped":
                             stats["stop_reason"] = "stopped"
@@ -1873,7 +2011,17 @@ class JusenDockFarmRun(Runtime):
 
                         consecutive_realm_failures = 0
                         if shadow:
-                            self._execute_shadow_charge(fg_inputs, skill_binding, q_binding, charge_ms, stats)
+                            shadow_calendar_ready = self._execute_shadow_charge(
+                                fg_inputs, skill_binding, q_binding, charge_ms, stats,
+                                previous_drops=stats["completed_rounds"] % batch_size != 0,
+                                open_calendar=not is_batch_end and next_round < max_rounds,
+                            )
+                            if stats["stop_reason"] == "daily_cap_reached":
+                                self.log("上一轮已达到今日获取上限，停止影套刷怪。")
+                                break
+                            if not self.stopped and (is_batch_end or next_round == max_rounds):
+                                # No immediate realm cycle before reset or settlement.
+                                self._inspect_drops_and_caps(self.capture(), stats, check_center_notice=True)
                         else:
                             self._execute_combat_burst(
                                 fg_inputs,

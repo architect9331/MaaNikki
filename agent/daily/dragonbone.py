@@ -1,4 +1,5 @@
 """Single-player Crown challenge refresh for the Dragonbone farming spot."""
+import cv2
 import numpy as np
 
 from navigation.models import NavigationError
@@ -129,8 +130,33 @@ def burst_ready(frame):
                for mask in (glow, rim))
 
 
+def _float_mask():
+    """White silhouette with a separate upward arrow, excluding the key label."""
+    mask = np.zeros((54, 46), np.uint8)
+    cv2.circle(mask, (21, 5), 4, 255, -1)
+    cv2.fillPoly(mask, [np.array([(19, 10), (25, 10), (30, 31), (23, 39),
+                                  (7, 51), (14, 35), (4, 29), (17, 25)]),
+                        np.array([(40, 5), (45, 16), (35, 16)])], 255)
+    mask[16:23, 38:43] = 255
+    return mask
+
+
+_FLOAT_MASK = _float_mask()
+
+
+def floating_icon(frame):
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return False
+    roi = frame[-104:-32, 1170:1250, :3]
+    if roi.shape != (72, 80, 3):
+        return False
+    white = cv2.inRange(roi, (165, 165, 165), (255, 255, 255))
+    score = cv2.minMaxLoc(cv2.matchTemplate(white, _FLOAT_MASK, cv2.TM_CCOEFF_NORMED))[1]
+    return score >= 0.60
+
+
 def landed(frame):
-    """Recognise the jump icon by its pink hair; a feather replaces it until she lands."""
+    """Recognise the jump icon by its pink hair; the white floating silhouette has no pink hair."""
     hair = frame[-92:-74, 1186:1224, :3]
     if hair.shape != (18, 38, 3):
         return False
@@ -231,10 +257,7 @@ def _open_calendar_now(rt):
 
 
 def refresh_monsters(rt, *, just_landed=False):
-    """Leave the stage selector once settlement finishes loading.
-
-    ``just_landed`` means the world HUD was confirmed a moment ago.
-    """
+    """Try the calendar shortcut immediately after landing, with normal page recovery if ignored."""
     if not (just_landed and _open_calendar_now(rt)) and not rt.ui.calendar():
         raise NavigationError("未能打开奇想日历。")
     _open_contest(rt)
