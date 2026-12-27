@@ -118,7 +118,7 @@ gh workflow run build-windows.yml --ref main -f version=minor
 
 Windows 构建成功后，发布任务会创建指向本次构建提交的 `v<版本号>` 标签，上传运行包、源码包和 SHA-256 校验文件，核对 GitHub 上的附件哈希后公开 Release。新版本标为预发布，更新说明取自 `CHANGELOG.md` 中对应版本的内容。
 
-Release 公开后，服务器上的 QQ 机器人通过 GitHub Webhook 向交流群发送更新公告，包含版本号、完整更新日志和更新方式，长公告自动分条。程序与维护说明见 [QQ 更新公告](scripts/qq_notifier/README.md)。
+Release 公开后，独立的 QQ 机器人服务通过 GitHub Webhook 向交流群发送更新公告，包含版本号、完整更新日志和更新方式，长公告自动分条。
 
 发布任务使用 `scripts/incremental.py` 对完整运行包逐文件计算 SHA-256，发布 `MaaNikki-v<版本>-update.json` 与 `MaaNikki-v<目标>-from-v<起始>.patch.zip`。版本清单保留最近 10 个起始版本的文件哈希，分别生成直达本版的增量包；增量包不小于完整包时只保留完整包。首次接入时从上一版本的完整运行包建立基准，后续直接复用上一版本的清单。附件校验文件覆盖完整包、源码包、版本清单和增量包。
 

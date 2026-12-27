@@ -4,13 +4,11 @@ Run with: python -m unittest scripts/test_security_hardening.py
 """
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
-import types
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -22,43 +20,6 @@ import account_state
 from daily import redeem_codes, route_test
 import macos_window
 import mcp_server
-
-
-def _load_card_renderer_server():
-    server_path = ROOT / "scripts" / "qq_notifier" / "card_renderer" / "server.py"
-    fake_render = types.ModuleType("render_github_card")
-    fake_render.render_github_card_png = lambda spec: b"\x89PNG\r\n\x1a\n"
-    fake_sync = types.ModuleType("channel_sync")
-    fake_sync.handle_channel_sync = lambda spec: {"ok": True}
-    with patch.dict(
-        sys.modules,
-        {"render_github_card": fake_render, "channel_sync": fake_sync},
-    ):
-        spec = importlib.util.spec_from_file_location("qq_card_renderer_server_test", server_path)
-        mod = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
-        spec.loader.exec_module(mod)
-    return mod
-
-
-class CardRendererAuthTests(unittest.TestCase):
-    def test_fail_closed_when_token_empty(self):
-        srv = _load_card_renderer_server()
-        with patch.object(srv, "TOKEN", ""):
-            self.assertFalse(srv._authorized(""))
-            self.assertFalse(srv._authorized("Bearer "))
-            self.assertFalse(srv._authorized("Bearer any-token"))
-            with self.assertRaises(SystemExit) as ctx:
-                srv.main()
-            self.assertEqual(ctx.exception.code, 2)
-
-    def test_valid_bearer_token(self):
-        srv = _load_card_renderer_server()
-        with patch.object(srv, "TOKEN", "super-secret-token"):
-            self.assertTrue(srv._authorized("Bearer super-secret-token"))
-            self.assertFalse(srv._authorized("Bearer wrong-token"))
-            self.assertFalse(srv._authorized("super-secret-token"))
-            self.assertFalse(srv._authorized(""))
 
 
 class RouteTestContainmentTests(unittest.TestCase):

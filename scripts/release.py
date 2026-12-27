@@ -33,7 +33,6 @@ RUNTIME_DIRS = ("agent", "ai", "resource", "tasks", "options")
 GENERATED_DIRS = {"node_modules", "target", "dist", "__pycache__", ".git", "schemas", ".cloudflare", ".wrangler"}
 GENERATED_SUFFIXES = {".pyc", ".pyo", ".pdb"}
 EXCLUDED_SOURCE_PREFIXES = (
-    ("scripts", "qq_notifier"),
     ("scripts", "stats_worker"),
 )
 LOCAL_HELPER_PATTERNS = (
