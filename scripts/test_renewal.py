@@ -89,6 +89,33 @@ class BlankTailTests(unittest.TestCase):
         self.assertFalse(self.state.unmatched_crops)
         self.assertFalse(self.state.blank_candidates)
 
+    def test_scan_rechecks_completion_after_removing_the_only_slot(self):
+        # A faint edge and background decoration trigger the initial grid
+        # detector without providing a real card border, style strip or name.
+        x = reader.FIRST_X
+        self.frame[106:284, x] = 2
+        self.frame[185:215, x + 60:x + 90] = 110
+        self.scanner.model = SimpleNamespace(
+            non_skip_majors=[], category_name=lambda _: "测试", lookup_groups=lambda *_: [],
+        )
+        for incremental in (False, True):
+            for expects_items in (False, True):
+                with self.subTest(incremental=incremental, expects_items=expects_items):
+                    self.scanner.summary = dict(scanned_cards=0, unmatched_count=0, parts={}, pending_review=[])
+                    readings = [{(100, 0): ("", 0, False, None)}, {(100, 0): ("", None, False, None)}]
+                    with patch.object(scanner, "batch_read_rows_ocr", side_effect=readings) as ocr, patch.object(
+                        scanner, "retry_unmatched_card_ocr", return_value=([], None),
+                    ):
+                        complete = self.scanner.scan(
+                            "210", False, set(), expects_items=expects_items, incremental=incremental,
+                            initial_frame=self.frame, assume_at_top=True,
+                        )
+                    self.assertEqual(ocr.call_count, 2)
+                    part = self.scanner.summary["parts"]["210"]
+                    self.assertEqual(part["cards"], 0)
+                    self.assertEqual(complete, not expects_items)
+                    self.assertEqual(part["complete"], complete)
+
     def test_bubble_read_as_name_does_not_inflate_count(self):
         self.record(name="0", level=None)
         self.retry(result=("0", None, False, None))

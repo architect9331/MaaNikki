@@ -573,5 +573,8 @@ class RenewalCategoryScanner:
 
         self._retry_final_viewport_unmatched(state, last_occ_rows, scroll_y, first_row_y, incremental=incremental)
         self._reconcile_unmatched_slots(state)
+        # The settled retry can remove the only slot that passed the page-zero check.
+        if expects_items and not state.matched_slots and not state.unmatched_slots:
+            complete = False
         self._finalize_summary(state, complete=complete)
         return complete
