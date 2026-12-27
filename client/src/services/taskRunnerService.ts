@@ -2,6 +2,7 @@
 // 统一承载手动启动、定时触发、快捷键触发、托盘触发与任务卡片单步运行的
 // 设备发现/连接、前置动作、资源加载、Tasker 提交、停止控制与全局事件监听。
 
+import { addDailyGraphics } from '@/utils/dailyGraphics';
 import { create } from 'zustand';
 import i18n, { getInterfaceLangKey } from '@/i18n';
 import { useConfigStore } from '@/stores/configStore';
@@ -1069,6 +1070,20 @@ export async function startTasksForInstance(
           };
         },
       );
+
+      const graphics = globalOptionValues.DailySmoothGraphics;
+      if (graphics?.type === 'switch' && graphics.value &&
+          projectInterface.global_option?.includes('DailySmoothGraphics')) {
+        const firstDaily = runnableTasks.findIndex(({ taskDef }) =>
+          taskDef.group?.some(group => group === 'daily' || group === 'periodic'));
+        if (firstDaily >= 0) {
+          const pipeline = generateTaskPipelineOverride(
+            runnableTasks[firstDaily].selectedTask, projectInterface, controllerName,
+            resourceName, globalOptionValues, true,
+          );
+          addDailyGraphics(taskConfigs, taskDisplayNames, firstDaily, pipeline);
+        }
+      }
 
       setInstanceTaskStatus(targetId, 'Running');
       updateInstance(targetId, { isRunning: true });

@@ -92,3 +92,22 @@ class RunCoordinationAction(CustomAction):
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, cv2.error) as error:
             rt.log(f"本轮任务衔接未完成：{error}。")
             return False
+
+
+@agent_action("nikki.daily_graphics")
+class DailyGraphicsAction(CustomAction):
+    def run(self, context, argv):
+        from daily.daily_graphics import DailyGraphics
+        rt = Executors(context)
+        stage = parse_custom_param(argv.custom_action_param).get("stage")
+        if stage not in ("prepare", "restore"):
+            return False
+        with rt.foreground_task("临时调整日常画质"):
+            if not rt.main():
+                return False
+            graphics = DailyGraphics(rt)
+            if stage == "prepare":
+                graphics.prepare()
+            else:
+                graphics.restore()
+            return not rt.stopped
