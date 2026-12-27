@@ -6,7 +6,6 @@ import math
 import re
 import os
 import sys
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from itertools import chain, repeat
@@ -321,7 +320,7 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertIn('@agent_action("nikki.gameplay")', actions)
 
     def test_builtin_route_exists(self):
-        path = PhedisCoins._builtin_path(BUILTIN_ROUTE)
+        path = ROOT / "resource/routes/daily" / (BUILTIN_ROUTE + ".json")
         self.assertTrue(path.is_file(), f"内置路线缺失: {path}")
         doc = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(doc["id"], BUILTIN_ROUTE)
@@ -407,11 +406,8 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertEqual(pipeline["MaaNikki_Phedis_Phase"]["custom_action_param"]["value"], "all")
 
     def _phase_route(self, phase):
-        settings, temporary = PhedisCoins._route_settings(
-            BUILTIN_ROUTE, 2, 6, 16, phase=phase)
-        self.addCleanup(lambda: temporary.unlink(missing_ok=True))
-        self.assertIn("file", settings)
-        return json.loads(temporary.read_text(encoding="utf-8"))
+        return PhedisCoins._route_document(2, 6, 16, phase=phase)
+
 
     def test_single_phase_routes_do_not_cross_trigger(self):
         # 金灯段：只到传送前，带金灯按键、固定等待和同心圆，不碰钓鱼/商店。
@@ -508,36 +504,28 @@ class PhedisCoinsTests(unittest.TestCase):
             self.assertNotIn(name, task["option"])
 
     def test_route_rewrite_waits_and_uses_recorded_diameters(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".build") as folder:
-            source = Path(folder) / "route.json"
-            original = sample_route(include_circles=True)
-            source.write_text(json.dumps(original, ensure_ascii=False), encoding="utf-8")
-            settings, temporary = PhedisCoins._route_settings(BUILTIN_ROUTE, 2, 6, 8, source=str(source))
-            self.addCleanup(lambda: temporary.unlink(missing_ok=True))
-            self.assertIn("file", settings)
-            rewritten = json.loads(temporary.read_text(encoding="utf-8"))
-            points = rewritten["points"]
-            self.assertEqual([p.get("action") for p in points[:5]],
-                             [None, None, None, "key", "wait"])
-            self.assertEqual(points[3]["params"]["key"], "interact")
-            self.assertEqual(points[4]["params"]["seconds"], 8)
-            rings = ring_points(points)
-            self.assertEqual(len(rings), 2 * LAMP_CIRCLE_STEPS)
-            # 两圈都由录制的直径计算，圆心在 4280.4 附近，半径不超过 5。
-            self.assertTrue(all(3.3 <= math.hypot(p["x"] - 4280.4, p["y"] - 3917.4) <= 5.1
-                                for p in rings))
-            self.assertLess(max(p["x"] for p in rings), 4286)
-            self.assertEqual([p["action"] for p in points if p.get("action") in {"fishing", "fishing_coin"}],
-                             ["fishing_coin"] * 3)  # sample_route 仍是旧的三钓点样本
-            self.assertEqual([p["params"]["cast_count"] for p in points if p.get("action") == "fishing_coin"],
-                             [1, 1, 1])
-            self.assertEqual(json.loads(source.read_text(encoding="utf-8")), original)
+        original = sample_route(include_circles=True)
+        with patch("daily.phedis_coins.read_test_document", return_value=original):
+            rewritten = PhedisCoins._route_document(2, 6, 8)
+        points = rewritten["points"]
+        self.assertEqual([p.get("action") for p in points[:5]],
+                         [None, None, None, "key", "wait"])
+        self.assertEqual(points[3]["params"]["key"], "interact")
+        self.assertEqual(points[4]["params"]["seconds"], 8)
+        rings = ring_points(points)
+        self.assertEqual(len(rings), 2 * LAMP_CIRCLE_STEPS)
+        # 两圈都由录制的直径计算，圆心在 4280.4 附近，半径不超过 5。
+        self.assertTrue(all(3.3 <= math.hypot(p["x"] - 4280.4, p["y"] - 3917.4) <= 5.1
+                            for p in rings))
+        self.assertLess(max(p["x"] for p in rings), 4286)
+        self.assertEqual([p["action"] for p in points if p.get("action") in {"fishing", "fishing_coin"}],
+                         ["fishing_coin"] * 3)  # sample_route 仍是旧的三钓点样本
+        self.assertEqual([p["params"]["cast_count"] for p in points if p.get("action") == "fishing_coin"],
+                         [1, 1, 1])
 
     def test_lamp_key_checks_no_response_after_press(self):
         """金灯按 F 后 2 秒仍显示“交互”即判定今日已领，跳过本段等待与绕圈。"""
-        settings, temporary = PhedisCoins._route_settings(BUILTIN_ROUTE, 2, 6, 16)
-        self.addCleanup(lambda: temporary.unlink(missing_ok=True))
-        points = json.loads(temporary.read_text(encoding="utf-8"))["points"]
+        points = PhedisCoins._route_document(2, 6, 16)["points"]
         key = next(p for p in points if p.get("action") == "key" and p["params"].get("key") == "interact")
         self.assertEqual(key["params"]["no_response_prompt"], "MaaNikki_Phedis_LampPrompt")
         self.assertEqual(key["params"]["no_response_delay"], 2)
@@ -548,10 +536,7 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertIn('"prompt_still_visible": hit', source)
 
     def test_builtin_route_generates_small_concentric_circles(self):
-        settings, temporary = PhedisCoins._route_settings(BUILTIN_ROUTE, 2, 6, 16)
-        self.addCleanup(lambda: temporary.unlink(missing_ok=True))
-        self.assertIsNotNone(temporary)
-        points = json.loads(temporary.read_text(encoding="utf-8"))["points"]
+        points = PhedisCoins._route_document(2, 6, 16)["points"]
         rings = ring_points(points)
         self.assertEqual(len(rings), 2 * LAMP_CIRCLE_STEPS)
         radii = sorted({round(math.hypot(p["x"] - 4280.38, p["y"] - 3917.4), 1) for p in rings})
@@ -565,9 +550,7 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertTrue(points[3]["params"].get("fixed_wait"))
 
     def test_one_lap_only_uses_first_recorded_circle(self):
-        settings, temporary = PhedisCoins._route_settings(BUILTIN_ROUTE, 1, 6, 0)
-        self.addCleanup(lambda: temporary.unlink(missing_ok=True))
-        points = json.loads(temporary.read_text(encoding="utf-8"))["points"]
+        points = PhedisCoins._route_document(1, 6, 0)["points"]
         self.assertEqual(len(ring_points(points)), LAMP_CIRCLE_STEPS)
 
     def test_existing_circles_are_not_duplicated(self):
@@ -632,14 +615,20 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertEqual(self.shop("unknown", 5, [None]), (False, 0))
 
     def test_all_phases_pass_current_route_validation(self):
-        from daily.route_test import test_document
+        path = ROOT / "resource/routes/daily" / (BUILTIN_ROUTE + ".json")
+        original = path.read_bytes()
         for phase in ("lamp", "fishing", "spend"):
-            settings, temp = PhedisCoins._route_settings(BUILTIN_ROUTE, 2, 6, 16, phase=phase)
-            try:
-                test_document(ROOT / "resource", dict(settings, mode="full"))
-            finally:
-                if temp:
-                    temp.unlink(missing_ok=True)
+            with self.subTest(phase=phase), patch("daily.phedis_coins.PhedisRouteRun") as runner:
+                task = PhedisCoins(FakeRT(None))
+                with patch.object(task, "_number", side_effect=[2, 16]):
+                    self.assertTrue(task._run_route(phase, phase))
+                runner.return_value.run_single.assert_called_once()
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_invalid_phase_never_runs_full_route(self):
+        from navigation.models import NavigationError
+        with self.assertRaises(NavigationError):
+            PhedisCoins._route_document(2, 6, 16, phase="invalid")
 
     def test_fixed_count(self):
         states = [Stock(False, 335, 30), Stock(False, 305, 30), Stock(False, 275, 30)]

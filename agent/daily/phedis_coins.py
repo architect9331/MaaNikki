@@ -1,16 +1,13 @@
 """菲狄斯金币任务：金灯、水池钓鱼、托佩商店、家园出售，可各自独立运行。"""
 from __future__ import annotations
 
-import json
 import math
-import tempfile
 from typing import NamedTuple
-from pathlib import Path
 
 from navigation.models import NavigationError
 from .route_studio import UserRouteRun
-from .runtime import parameters
-from .settings import ROOT
+from .route_test import read_test_document, test_document
+from .runtime import RESOURCE, parameters
 
 
 # Each purchase brings the next available item into the top-left slot.
@@ -99,45 +96,22 @@ class PhedisCoins:
     def _run_route(self, label, phase=None):
         laps = self._number("MaaNikki_Phedis_LampLaps", 2, 0, 2)
         delay = self._number("MaaNikki_Phedis_LampDelay", 16, 0, 30)
-        settings, temporary = self._route_settings(BUILTIN_ROUTE, laps, FALLBACK_LAMP_RADIUS, delay,
-                                                   phase=phase)
         try:
-            return bool(PhedisRouteRun(self.rt.context, label).run_test(settings))
+            document = self._route_document(laps, FALLBACK_LAMP_RADIUS, delay, phase=phase)
+            settings = {"route": BUILTIN_ROUTE, "mode": "full"}
+            prepared = test_document(RESOURCE, settings, document=document)
+            return bool(PhedisRouteRun(self.rt.context, label).run_single(settings, prepared=prepared))
         except (NavigationError, OSError, ValueError, KeyError, TypeError) as error:
             self.rt.log(f"{label}：{error}")
             return False
-        finally:
-            if temporary is not None:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-    @staticmethod
-    def _builtin_path(name):
-        """内置路线优先取资源目录，兼容用户仍放在 config/routes 的同名文件。"""
-        candidate = ROOT / "resource/routes/daily" / (name + ".json")
-        if candidate.is_file():
-            return candidate
-        return ROOT / "config/routes" / (name + ".json")
 
     @classmethod
-    def _route_settings(cls, name, laps, radius, delay, source=None, phase=None):
-        """按本任务需要改写固定路线；只写临时文件，不改动内置路线。
-
-        phase 不为空时把路线裁成该段的独立路线，每段从自己的传送点开始，
-        不会执行其他阶段（金灯一天只能交互一次，测试时尤其要避开）。
-        """
-        settings = {"route": name}
-        path = Path(source) if source else cls._builtin_path(name)
-        try:
-            document = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, TypeError):
-            return settings, None
+    def _route_document(cls, laps, radius, delay, phase=None):
+        """通过路线目录校验后只改写内存中的快照，避免临时文件及跨阶段执行。"""
+        document = read_test_document(RESOURCE, {"route": BUILTIN_ROUTE})
         points = document.get("points") if isinstance(document, dict) else None
         if not isinstance(points, list):
-            return settings, None
-        changed = False
+            raise NavigationError("菲狄斯金币路线缺少点位。")
         for point in points:
             if not isinstance(point, dict):
                 continue
@@ -148,7 +122,6 @@ class PhedisCoins:
                 params.setdefault("times", 1)
                 point["action"] = "key"
                 point["params"] = params
-                changed = True
             # 金灯当天已领过金币时按 F 无反应：交互后等 2 秒仍显示“交互”字样，
             # 由 RouteActions 返回 done 提前结束金灯段，上层直接进入钓鱼阶段。
             if point.get("action") == "key" and point.get("params", {}).get("key") == "interact":
@@ -156,33 +129,20 @@ class PhedisCoins:
                 params["no_response_prompt"] = "MaaNikki_Phedis_LampPrompt"
                 params["no_response_delay"] = 2
                 point["params"] = params
-                changed = True
             # 本任务钓到的是金币，没有鱼名/重量提示；改用独立模式，每点只钓一次。
             if point.get("action") in {"fishing", "fishing_coin"}:
                 params = dict(point.get("params") or {})
-                point_changed = False
-                if params.get("cast_count") != 1:
-                    params["cast_count"] = 1
-                    point_changed = True
-                if point.get("action") != "fishing_coin":
-                    point["action"] = "fishing_coin"
-                    point_changed = True
-                if point_changed:
-                    point["params"] = params
-                    changed = True
+                params["cast_count"] = 1
+                point["action"] = "fishing_coin"
+                point["params"] = params
         preset = document.get("phedis") if isinstance(document.get("phedis"), dict) else {}
         circles = preset.get("circles")
         if not isinstance(circles, list):
             circles = None
-        changed |= cls._expand_lamp(points, laps, radius, delay, circles=circles)
-        if phase and cls._clip_phase(document, phase):
-            changed = True
-        if not changed:
-            return settings, None
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as stream:
-            json.dump(document, stream, ensure_ascii=False)
-            temporary = Path(stream.name)
-        return {"file": str(temporary)}, temporary
+        cls._expand_lamp(points, laps, radius, delay, circles=circles)
+        if phase and not cls._clip_phase(document, phase):
+            raise NavigationError(f"无法提取菲狄斯金币路线阶段：{phase}。")
+        return document
 
     @staticmethod
     def _expand_lamp(points, laps, radius, delay, circles=None):
