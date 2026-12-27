@@ -1,7 +1,7 @@
 //! macOS window controller wrapper for Infinity Nikki.
 //!
 //! MaaFramework's native macOS controller works for screencap, keys, pointer moves,
-//! clicks and scrolls, but three things don't match what MaaNikki's resources expect:
+//! clicks and scrolls, but five things don't match what MaaNikki's resources expect:
 //!
 //! 1. **Screenshots include more than the game view.**
 //!    - Windowed mode: ScreenCaptureKit captures the whole window, title bar included
@@ -20,6 +20,9 @@
 //!    between displays for a few seconds, and the inner controller keeps mapping pointer
 //!    moves to the position it saw first (clicks landed ~150 pt low). Pointer moves are
 //!    posted here from the window's current bounds instead.
+//! 5. **Its screenshots list every window on the system**, for every frame. With the
+//!    ScreenCaptureKit and GlobalEvent methods, screenshots go through `macos_window_capture`
+//!    instead, and through the inner controller only when that fails.
 //!
 //! Key codes: MaaNikki sends Windows virtual-key codes; the macOS controller expects
 //! macOS virtual key codes (kVK_*). They are translated here.
@@ -33,8 +36,13 @@ use maa_framework::common::ControllerFeature;
 use maa_framework::controller::Controller;
 use maa_framework::custom_controller::CustomControllerCallback;
 
+use crate::macos_window_capture::WindowCapture;
+
 /// Inner macOS input method bit for GlobalEvent (see MaaMacOSInputMethod).
 const INPUT_GLOBAL_EVENT: u64 = 1;
+
+/// Inner macOS screenshot method bit for ScreenCaptureKit (see MaaMacOSScreencapMethod).
+const SCREENCAP_SCREEN_CAPTURE_KIT: u64 = 1;
 
 /// How the game view sits inside the inner (whole-window) screenshot.
 ///
@@ -88,17 +96,77 @@ pub struct MacWindowController {
     geometry: Mutex<Option<Geometry>>,
     /// Mouse button held by touch_down, so touch_move posts drag events.
     held: Mutex<Option<i32>>,
+    /// None when all screenshots have to come from the inner controller.
+    capture: Option<WindowCapture>,
 }
 
 impl MacWindowController {
-    pub fn new(inner: Controller, window_id: u32, input_method: u64) -> Self {
+    pub fn new(
+        inner: Controller,
+        window_id: u32,
+        screencap_method: u64,
+        input_method: u64,
+    ) -> Self {
+        // The inner controller scales points by its own last screenshot, so it has to take
+        // them itself unless points are posted here (see `screen_point`).
+        let capture = (screencap_method & SCREENCAP_SCREEN_CAPTURE_KIT != 0
+            && input_method & INPUT_GLOBAL_EVENT != 0)
+            .then(|| WindowCapture::new(window_id));
         Self {
             inner,
             window_id,
             input_method,
             geometry: Mutex::new(None),
             held: Mutex::new(None),
+            capture,
         }
+    }
+
+    /// Screenshot of the kept window. None when that is not possible right now.
+    fn screencap_kept(&self) -> Option<Vec<u8>> {
+        let capture = self.capture.as_ref()?;
+        let frame = capture.capture(mac::window_bounds(self.window_id)?)?;
+        self.crop_game_view(&frame.bgra, frame.width, frame.height, 4)
+    }
+
+    /// Screenshot by MaaFramework, which lists all windows first.
+    fn screencap_inner(&self) -> Option<Vec<u8>> {
+        if !self.wait_ok(self.inner.post_screencap()) {
+            return None;
+        }
+        let image = self.inner.cached_image().ok()?;
+        let (w, h, c) = (
+            image.width() as usize,
+            image.height() as usize,
+            image.channels() as usize,
+        );
+        self.crop_game_view(image.raw_data()?, w, h, c)
+    }
+
+    /// Move the pointer through the inner controller, for background input. With global input
+    /// `screen_point` finds the place unless the window is gone, and then nothing should move.
+    fn inner_touch_move(&self, contact: i32, x: i32, y: i32, pressure: i32) -> bool {
+        if self.input_method & INPUT_GLOBAL_EVENT != 0 {
+            return false;
+        }
+        let (ix, iy) = self.map(x, y);
+        self.wait_ok(self.inner.post_touch_move(contact, ix, iy, pressure))
+    }
+
+    /// Crop the game view out of a whole-window image and encode it.
+    fn crop_game_view(&self, raw: &[u8], w: usize, h: usize, c: usize) -> Option<Vec<u8>> {
+        if w == 0 || h == 0 || !(c == 3 || c == 4) || raw.len() < w * h * c {
+            return None;
+        }
+
+        let previous = self.geometry();
+        let g = detect_geometry(raw, w, h, c, previous);
+        if previous != Some(g) {
+            log::info!("[macos-ctrl] game view geometry: {g:?}");
+        }
+        *self.geometry.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
+
+        Some(encode_bmp(raw, w, c, g.crop_x, g.crop_y, g.crop_w, g.crop_h))
     }
 
     /// Screen point (global display coordinates) of a game-view point, from the window's
@@ -185,11 +253,7 @@ impl MacWindowController {
             }
             clicked
         } else {
-            let (x, y) = ((g.inner_w / 2) as i32, (g.title_bar / 2) as i32);
-            let down = self.wait_ok(self.inner.post_touch_down(0, x, y, 1));
-            sleep(Duration::from_millis(60));
-            let up = self.wait_ok(self.inner.post_touch_up(0));
-            down && up
+            false // the window is gone
         };
         if !ok {
             log::warn!("[macos-ctrl] wake click failed");
@@ -221,28 +285,7 @@ impl CustomControllerCallback for MacWindowController {
     }
 
     fn screencap(&self) -> Option<Vec<u8>> {
-        if !self.wait_ok(self.inner.post_screencap()) {
-            return None;
-        }
-        let image = self.inner.cached_image().ok()?;
-        let (w, h, c) = (
-            image.width() as usize,
-            image.height() as usize,
-            image.channels() as usize,
-        );
-        let raw = image.raw_data()?;
-        if w == 0 || h == 0 || !(c == 3 || c == 4) || raw.len() < w * h * c {
-            return None;
-        }
-
-        let previous = self.geometry();
-        let g = detect_geometry(raw, w, h, c, previous);
-        if previous != Some(g) {
-            log::info!("[macos-ctrl] game view geometry: {g:?}");
-        }
-        *self.geometry.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
-
-        Some(encode_bmp(raw, w, c, g.crop_x, g.crop_y, g.crop_w, g.crop_h))
+        self.screencap_kept().or_else(|| self.screencap_inner())
     }
 
     fn click(&self, x: i32, y: i32) -> bool {
@@ -269,16 +312,12 @@ impl CustomControllerCallback for MacWindowController {
 
     /// Mouse buttons are posted here, not by the inner controller: its events carry
     /// click state 0 and a null event source, which the game's list tabs (e.g. the shop's
-    /// 甄选礼包) ignore, and its touch_up warps the cursor back afterwards. The inner
-    /// controller still positions the pointer (its window-offset mapping is correct).
+    /// 甄选礼包) ignore, and its touch_up warps the cursor back afterwards.
     fn touch_down(&self, contact: i32, x: i32, y: i32, _pressure: i32) -> bool {
         self.wake_if_needed();
         let moved = match self.screen_point(x, y) {
             Some((sx, sy)) => mac::post_mouse_move(sx, sy, None),
-            None => {
-                let (ix, iy) = self.map(x, y);
-                self.wait_ok(self.inner.post_touch_move(contact, ix, iy, 0))
-            }
+            None => self.inner_touch_move(contact, x, y, 0),
         };
         if !moved {
             return false;
@@ -294,10 +333,7 @@ impl CustomControllerCallback for MacWindowController {
     fn touch_move(&self, contact: i32, x: i32, y: i32, pressure: i32) -> bool {
         match self.screen_point(x, y) {
             Some((sx, sy)) => mac::post_mouse_move(sx, sy, self.held()),
-            None => {
-                let (ix, iy) = self.map(x, y);
-                self.wait_ok(self.inner.post_touch_move(contact, ix, iy, pressure))
-            }
+            None => self.inner_touch_move(contact, x, y, pressure),
         }
     }
 
@@ -351,6 +387,12 @@ impl CustomControllerCallback for MacWindowController {
     }
 
     fn inactive(&self) -> bool {
+        // Called when a tasker has run out of tasks. maa-framework 1.22 never frees custom
+        // controllers, so what is still held here stays for good. (A preview after the last
+        // task can leave one small filter per connection.)
+        if let Some(capture) = &self.capture {
+            capture.forget();
+        }
         self.wait_ok(self.inner.post_inactive())
     }
 
@@ -907,6 +949,55 @@ mod tests {
         }
         let g = detect_geometry(&raw, w, h, 3, None);
         println!("{path}: {w}x{h} -> {g:?}");
+    }
+
+    /// Take screenshots of a real window both ways; sends no input. Every line on stdin takes
+    /// five of each, so the window can be changed in between. Fails when one way gives no
+    /// image or another size; prints median times and how much the last images differ (a
+    /// window that doesn't change should give almost no difference):
+    /// `yes | head -20 | MAANIKKI_WINDOW_ID=123 MAANIKKI_MAAFW=/path/to/maafw \
+    ///  cargo test --release --lib real_window -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_window_screenshots_match() {
+        #[link(name = "AppKit", kind = "framework")]
+        extern "C" {
+            fn NSApplicationLoad() -> bool;
+        }
+        unsafe { NSApplicationLoad() }; // screen capture aborts in a process without it
+        let id: u32 = std::env::var("MAANIKKI_WINDOW_ID").unwrap().parse().unwrap();
+        let maafw = std::path::PathBuf::from(std::env::var("MAANIKKI_MAAFW").unwrap());
+        maa_framework::load_library(&maafw.join("libMaaFramework.dylib")).unwrap();
+        let inner = Controller::new_macos(id, 1, 0).unwrap(); // input method 0: none
+        let methods = (SCREENCAP_SCREEN_CAPTURE_KIT, INPUT_GLOBAL_EVENT);
+        let controller = MacWindowController::new(inner, id, methods.0, methods.1);
+        assert!(controller.connect());
+
+        let five = |shot: &dyn Fn() -> Option<Vec<u8>>, way: &str| {
+            let mut times = [0; 5];
+            let mut image = Vec::new();
+            for ms in &mut times {
+                let t = std::time::Instant::now();
+                image = shot().unwrap_or_else(|| panic!("no image from {way}"));
+                *ms = t.elapsed().as_millis();
+            }
+            times.sort();
+            (image, times[2])
+        };
+        for line in std::io::stdin().lines() {
+            let line = line.unwrap();
+            let (kept, kept_ms) = five(&|| controller.screencap_kept(), "the kept window");
+            let (inner, inner_ms) = five(&|| controller.screencap_inner(), "MaaFramework");
+            assert_eq!(kept[..54], inner[..54], "{line}: image sizes differ"); // BMP header
+            let differences = || kept.iter().zip(&inner).map(|(a, b)| a.abs_diff(*b));
+            println!(
+                "{line}: kept window {kept_ms} ms, MaaFramework {inner_ms} ms; {} of {} bytes differ, by at most {}",
+                differences().filter(|d| *d > 0).count(),
+                kept.len(),
+                differences().max().unwrap(),
+            );
+            controller.inactive(); // the next line starts with a new lookup
+        }
     }
 
     #[test]
