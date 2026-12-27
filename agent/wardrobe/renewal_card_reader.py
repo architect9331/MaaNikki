@@ -211,6 +211,21 @@ def extract_card_crop(frame: np.ndarray, bx: int, by: int) -> np.ndarray | None:
     return frame[y0:y1, x0:x1].copy()
 
 
+def is_blank_card_crop(crop: np.ndarray | None) -> bool:
+    """Require a missing style strip, name and both borders on a full-size crop."""
+    if crop is None or crop.shape[:2] != (230, CARD_W + 12):
+        return False
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    dx = np.abs(np.diff(gray, axis=1))
+    dy = np.abs(np.diff(gray, axis=0))
+    edges = dx[:-1, :] + dy[:, :-1] > 14
+    # Coordinates include extract_card_crop's 6px horizontal and 4px top padding.
+    if edges[172:193, 12:150].mean() >= 0.10 or edges[198:225, 12:150].mean() >= 0.09:
+        return False
+    # A bubble may have sharp edges on a few rows. A card has long vertical sides.
+    return all(np.median(side.max(axis=1)) < 4 for side in (dx[26:160, 2:12], dx[26:160, 150:160]))
+
+
 def read_single_ocr(
     rt,
     frame: np.ndarray,

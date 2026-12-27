@@ -5,12 +5,14 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 
 from wardrobe import renewal_card_reader as reader
+from wardrobe import renewal_category_scanner as scanner
 
 
 class LevelTests(unittest.TestCase):
@@ -53,6 +55,93 @@ class LevelTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(self.read([(label, 52, 140)], star=True), (11, True))
         self.assertEqual(self.read([("MAX", 52, 140)]), (10, False))
+
+
+class BlankTailTests(unittest.TestCase):
+    def setUp(self):
+        self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.state = scanner.CategoryScanState("210", set(), {})
+        self.rt = SimpleNamespace(stopped=False, pause=lambda _: True, capture=lambda: self.frame)
+        self.scanner = scanner.RenewalCategoryScanner(
+            rt=self.rt, model=None, summary={}, scanned_levels={}, scanned_renewed={},
+            confirmed_aliases={}, incremental_stop_streak=10, sort_box_roi=[],
+            ensure_sort_fn=lambda: None, on_frame=lambda _: None,
+        )
+
+    def record(self, name="", level=0, style=None, renewed=False):
+        self.scanner._record_unmatched_slot(
+            self.state, (0, 0), 100, 0, name, level, renewed, [name], style, self.frame,
+        )
+
+    def retry(self, row=100, result=("", None, False, None)):
+        with patch.object(scanner, "detect_rejuv_rows", return_value=[row]), patch.object(
+            scanner, "batch_read_rows_ocr", return_value={(100, 0): result},
+        ):
+            self.scanner._retry_final_viewport_unmatched(
+                self.state, [(100, [0])], 0, 100, incremental=False,
+            )
+
+    def test_empty_retry_clears_level_zero_and_thumbnail(self):
+        self.record()
+        self.assertIn((0, 0), self.state.unmatched_crops)
+        self.retry(row=103)
+        self.assertFalse(self.state.unmatched_slots)
+        self.assertFalse(self.state.unmatched_crops)
+        self.assertFalse(self.state.blank_candidates)
+
+    def test_bubble_read_as_name_does_not_inflate_count(self):
+        self.record(name="0", level=None)
+        self.retry(result=("0", None, False, None))
+        self.assertFalse(self.state.unmatched_slots)
+
+    def test_shifted_or_missing_retry_keeps_previous_record(self):
+        self.record()
+        self.retry(row=223)
+        self.assertIn((0, 0), self.state.unmatched_slots)
+        self.rt.capture = lambda: None
+        self.retry()
+        self.assertIn((0, 0), self.state.unmatched_crops)
+
+    def test_card_fading_in_keeps_original_zero(self):
+        self.record()
+        self.frame[130:250, reader.FIRST_X] = 255
+        self.retry()
+        self.assertEqual(self.state.unmatched_slots[0, 0][2], 0)
+        self.assertFalse(self.state.blank_candidates)
+
+    def test_stopped_scan_does_not_discard(self):
+        self.record()
+        self.rt.stopped = True
+        self.retry()
+        self.assertIn((0, 0), self.state.unmatched_slots)
+
+    def test_gap_before_real_card_is_not_a_tail(self):
+        self.record()
+        self.state.matched_slots.add((0, 1))
+        self.retry()
+        self.assertIn((0, 0), self.state.unmatched_slots)
+
+    def test_prior_evidence_is_not_lost_on_blank_views(self):
+        for evidence in (dict(name="花"), dict(style=0), dict(level=1), dict(level=11, renewed=True)):
+            with self.subTest(evidence=evidence):
+                self.state = scanner.CategoryScanState("210", set(), {})
+                self.record(**evidence)
+                self.record()
+                self.retry()
+                self.assertIn((0, 0), self.state.unmatched_slots)
+
+    def test_style_on_retry_protects_card_even_without_name_or_level(self):
+        self.record()
+        self.retry(result=("", None, False, 0))
+        self.assertIn((0, 0), self.state.unmatched_slots)
+
+    def test_partial_crop_and_each_visible_structure_are_protected(self):
+        crop = np.zeros((230, 162, 3), dtype=np.uint8)
+        self.assertFalse(reader.is_blank_card_crop(crop[:-1]))
+        for band in (crop[172:193], crop[198:225], crop[:, 2:12], crop[:, 150:160]):
+            crop.fill(0)
+            band[:, ::2] = 255
+            self.assertFalse(reader.is_blank_card_crop(crop))
 
 
 if __name__ == "__main__":
