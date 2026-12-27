@@ -49,6 +49,8 @@ pub struct Cli {
     pub list_instances: bool,
     #[arg(long = "run-report")]
     pub run_report: Option<std::path::PathBuf>,
+    #[arg(long = "control-file")]
+    pub control_file: Option<std::path::PathBuf>,
 }
 
 #[cfg(windows)]
@@ -171,6 +173,12 @@ MXU 命令行参数
       在 --quit-after-run（或外部停机）退出收口前，向指定路径原子写入 RunReport v1 UTF-8 JSON
       仅在退出收口路径落盘；自动创建父目录；跨 04:00（UTC+8）换日按结束时刻所在游戏日汇总
 
+  --control-file <路径>
+      启动独立的极简 127.0.0.1 动态端口控制服务（不启用或影响常规 WebUI 设置），
+      端口绑定且确认目标实例后原子写入 ControlInfo v1（含 pid、webserver_port、stop_token），
+      退出时仅在 PID 与令牌匹配时自动清理；仅暴露受 Host、回环与 X-Stop-Token 保护的
+      POST /api/system/stop-and-quit 及只读 /api/maa/state、/api/logs（建议放在用户私有目录）
+
 退出码:
   0    全部任务成功完成 (succeeded)
   2    主流程跑完，但含至少一个未完成子任务 (partial)
@@ -182,7 +190,7 @@ MXU 命令行参数
 示例:
   {exe_name} --list-instances
   {exe_name} --autostart --instance \"日常任务\"
-  {exe_name} --autostart -i \"日常任务\" --quit-after-run --run-report \"report.json\"
+  {exe_name} --autostart -i \"日常任务\" --quit-after-run --run-report \"report.json\" --control-file \"control.json\"
 "
     )
 }
@@ -895,6 +903,32 @@ pub async fn run_pretask(
         .spawn()
         .map_err(|e| format!("Failed to run pretask: {} - {}", redacted_program, e))?;
 
+    struct PretaskActiveGuard {
+        state: Arc<MaaState>,
+        instance_id: String,
+    }
+    impl Drop for PretaskActiveGuard {
+        fn drop(&mut self) {
+            if let Ok(mut map) = self.state.active_pretasks.lock() {
+                if let Some(count) = map.get_mut(&self.instance_id) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        map.remove(&self.instance_id);
+                    }
+                }
+            }
+        }
+    }
+    {
+        if let Ok(mut map) = state.active_pretasks.lock() {
+            *map.entry(instance_id.clone()).or_insert(0) += 1;
+        }
+    }
+    let _pretask_guard = PretaskActiveGuard {
+        state: Arc::clone(state.inner()),
+        instance_id: instance_id.clone(),
+    };
+
     let stderr_reader = child.stderr.take().map(|mut pipe| {
         std::thread::spawn(move || {
             use std::io::Read;
@@ -955,8 +989,9 @@ pub async fn run_pretask(
                 "run_pretask wait cancelled by stop request: {}",
                 instance_id
             );
-            if cancel_on_stop.unwrap_or(false) {
-                // Only stop the helper owned by this prerequisite, not the game it opened.
+            let external_stop = crate::automation_contract::is_external_stop_in_progress();
+            if cancel_on_stop.unwrap_or(false) || external_stop {
+                // Only stop the helper owned by this prerequisite (or on external stop-and-quit to prevent orphan helper).
                 let _ = child.kill();
                 let _ = child.wait();
             } else {
@@ -1363,6 +1398,9 @@ pub fn get_webview2_dir() -> WebView2DirInfo {
 /// 运行结束后推送结果。地址通常含用户的推送密钥，不写入日志和错误信息。
 #[tauri::command]
 pub async fn send_run_webhook(url: String) -> Result<(), String> {
+    if crate::automation_contract::is_external_stop_in_progress() {
+        return Ok(());
+    }
     let validated_url = super::utils::is_safe_webhook_url(&url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -1506,6 +1544,8 @@ mod cli_tests {
             "--instance",
             "全套日常",
             "--quit-after-run",
+            "--control-file",
+            r"D:\tmp\control.json",
             "--run-report",
             r"D:\tmp\report.json",
         ])
@@ -1513,6 +1553,10 @@ mod cli_tests {
         assert!(spaced.autostart);
         assert_eq!(spaced.instance.as_deref(), Some("全套日常"));
         assert!(spaced.quit_after_run);
+        assert_eq!(
+            spaced.control_file.as_deref(),
+            Some(std::path::Path::new(r"D:\tmp\control.json"))
+        );
         assert_eq!(
             spaced.run_report.as_deref(),
             Some(std::path::Path::new(r"D:\tmp\report.json"))
@@ -1523,12 +1567,17 @@ mod cli_tests {
             "--autostart",
             "--instance=全套 日常",
             "-q",
+            r"--control-file=D:\自动 代理\control.json",
             r"--run-report=D:\自动 代理\report.json",
         ])
         .unwrap();
         assert!(equals.autostart);
         assert_eq!(equals.instance.as_deref(), Some("全套 日常"));
         assert!(equals.quit_after_run);
+        assert_eq!(
+            equals.control_file.as_deref(),
+            Some(std::path::Path::new(r"D:\自动 代理\control.json"))
+        );
         assert_eq!(
             equals.run_report.as_deref(),
             Some(std::path::Path::new(r"D:\自动 代理\report.json"))

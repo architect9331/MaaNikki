@@ -3,6 +3,8 @@
 //! 基于 axum 提供 HTTP API，供浏览器客户端（本机/局域网/公网）访问。
 //! 与 Tauri invoke IPC 并列，实现同一套后端状态的双通道访问。
 
+pub mod control;
+
 #[cfg(not(debug_assertions))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -192,7 +194,7 @@ fn is_valid_rfc1123_hostname(host: &str) -> bool {
 /// Anti-DNS-Rebinding Host 头校验：
 /// - 仅本机模式只允许 `localhost(:port)?`、`127.0.0.1(:port)?`、`[::1](:port)?`；
 /// - 局域网模式额外允许合法 IPv4/IPv6/主机名且端口匹配当前监听端口。
-fn is_allowed_host_header(raw_host: &str, allow_lan: bool, expected_port: u16) -> bool {
+pub(super) fn is_allowed_host_header(raw_host: &str, allow_lan: bool, expected_port: u16) -> bool {
     let Some((host, port_opt)) = parse_host_header(raw_host) else {
         return false;
     };

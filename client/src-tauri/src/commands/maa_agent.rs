@@ -1332,19 +1332,57 @@ pub async fn maa_start_tasks(
 }
 
 /// 停止所有 Agent 的核心实现（Tauri invoke 和 HTTP handler 共享）
+fn take_agent_handles(
+    maa_state: &Arc<MaaState>,
+    instance_id: &str,
+) -> Result<(Vec<AgentClient>, Vec<std::process::Child>), String> {
+    let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+    let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
+    instance.start_generation = instance.start_generation.wrapping_add(1);
+
+    Ok((
+        std::mem::take(&mut instance.agent_clients),
+        std::mem::take(&mut instance.agent_children),
+    ))
+}
+
+fn reap_agent_children(children: Vec<std::process::Child>, per_child_timeout: std::time::Duration) {
+    for (i, mut child) in children.into_iter().enumerate() {
+        debug!("Waiting for agent process #{} to exit...", i);
+
+        let start = std::time::Instant::now();
+        let mut exited = false;
+
+        while start.elapsed() < per_child_timeout {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited = true;
+                    break;
+                }
+                Ok(None) => {
+                    thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => {
+                    error!("Error waiting for agent #{}: {}", i, e);
+                    break;
+                }
+            }
+        }
+
+        if !exited {
+            warn!("Agent process #{} did not exit in time, killing it...", i);
+            let _ = child.kill();
+            let _ = child.wait();
+        } else {
+            info!("Agent #{} child process exited", i);
+        }
+    }
+}
+
 pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
     info!("stop_agent_impl called for instance: {}", instance_id);
 
-    let (clients, children) = {
-        let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
-        let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
-        instance.start_generation = instance.start_generation.wrapping_add(1);
-
-        (
-            std::mem::take(&mut instance.agent_clients),
-            std::mem::take(&mut instance.agent_children),
-        )
-    };
+    let (clients, children) = take_agent_handles(maa_state, instance_id)?;
 
     if clients.is_empty() && children.is_empty() {
         debug!("[stop_agent] No agents to stop");
@@ -1366,39 +1404,32 @@ pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(
 
     // 子进程收尾放到后台：等待自然退出，超时强杀兜底，避免进程泄漏。
     thread::spawn(move || {
-        for (i, mut child) in children.into_iter().enumerate() {
-            debug!("Waiting for agent process #{} to exit...", i);
-
-            let start = std::time::Instant::now();
-            let timeout = std::time::Duration::from_secs(5);
-            let mut exited = false;
-
-            while start.elapsed() < timeout {
-                match child.try_wait() {
-                    Ok(Some(_)) => {
-                        exited = true;
-                        break;
-                    }
-                    Ok(None) => {
-                        thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                    Err(e) => {
-                        error!("Error waiting for agent #{}: {}", i, e);
-                        break;
-                    }
-                }
-            }
-
-            if !exited {
-                warn!("Agent process #{} did not exit in time, killing it...", i);
-                let _ = child.kill();
-                let _ = child.wait();
-            } else {
-                info!("Background: Agent #{} child process exited", i);
-            }
-        }
+        reap_agent_children(children, std::time::Duration::from_secs(5));
     });
 
+    Ok(())
+}
+
+/// 同步断开并等待/强杀回收指定实例的全部 Agent 子进程（供外部优雅停机退出前调用，避免孤儿进程）。
+pub fn stop_agent_sync_impl(
+    maa_state: &Arc<MaaState>,
+    instance_id: &str,
+    per_child_timeout: std::time::Duration,
+) -> Result<(), String> {
+    info!("stop_agent_sync_impl called for instance: {}", instance_id);
+
+    let (clients, children) = take_agent_handles(maa_state, instance_id)?;
+
+    if clients.is_empty() && children.is_empty() {
+        return Ok(());
+    }
+
+    for client in &clients {
+        let _ = client.disconnect();
+    }
+    drop(clients);
+
+    reap_agent_children(children, per_child_timeout);
     Ok(())
 }
 
