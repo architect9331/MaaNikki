@@ -133,7 +133,9 @@ class Fishing:
                                  ("拉扯鱼线", FishingState.PULL_LINE), ("拉扯", FishingState.PULL_LINE),
                                  ("收线", FishingState.REEL_IN),
                                  ("收竿", FishingState.FINISH), ("R收", FishingState.FINISH),
-                                 ("跳过", FishingState.SKIP)):
+                                 ("跳过", FishingState.SKIP),
+                                 ("空白区域继续", FishingState.SKIP),
+                                 ("点击空白", FishingState.SKIP)):
                 if label in text:
                     found, source = state, "text"
                     break
@@ -392,6 +394,8 @@ class Fishing:
                     self.wait(.5)
                 elif state == FishingState.STRIKE:
                     if strikes > 3:
+                        if not self.passive:
+                            self._cancel_active_fishing()
                         return FishingResult.NO_FISH
                     self.press(83)
                     strikes += 1
@@ -482,7 +486,36 @@ class Fishing:
             self.rt.log(f"钓星完成：本次钓获 {self.materials.get('陨星', 0)-caught_before} 次。")
         return True
 
+    def _cancel_active_fishing(self):
+        """Withdraw an active fishing rod or dismiss a reward card before leaving fishing.
+
+        Only sends cancel input when ``self.state()`` positively classifies an active
+        fishing HUD (never sends Esc on ``UNKNOWN``).
+        """
+        for _ in range(3):
+            if self.rt.stopped:
+                return
+            state = self.state()
+            if state == FishingState.UNKNOWN:
+                return
+            if state == FishingState.SKIP:
+                self.skip()
+                return
+            if state == FishingState.FINISH:
+                self.switch_fishing()
+            else:
+                # Active bite/fight HUD (STRIKE / PULL_LINE / REEL_IN) shows "ESC 取消钓鱼/取消钓陨星".
+                self.press("menu", 0.5)
+            self.wait(0.8)
+
     def exit_home(self):
+        # If an earlier cast exited while the rod was still active (e.g. PULL_LINE),
+        # cancel fishing with ESC/R first; right-clicking while hooked is ignored even
+        # though the top "可感应陨星" bar still matches MaaNikki_Home_StarCollectReady.
+        self._cancel_active_fishing()
+        if self.ui.star_collect_world_ready():
+            self.actions.event({"type": "star_collect_exit", "success": True})
+            return
         # Only toggle off a freshly observed active mode. An unconditional
         # right click can reopen it if the game already returned to the world.
         returned = self.ui.leave_star_collect()

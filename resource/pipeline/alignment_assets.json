@@ -28,10 +28,10 @@
     "recognition": "TemplateMatch",
     "template": "game/ui/AreaAbilityChange.png",
     "roi": [
-      961,
+      920,
       119,
-      241,
-      459
+      282,
+      531
     ],
     "threshold": 0.75,
     "action": "DoNothing"
