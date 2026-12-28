@@ -943,6 +943,16 @@ class FarmingTests(unittest.TestCase):
                 return presses, str(error)
         return presses, None
 
+    def test_dragon_rechecks_hud_after_quiet_window(self):
+        rt, inputs, now = self.rt, Mock(), [102.1]
+        inputs.wait.side_effect = lambda seconds, **kw: now.__setitem__(0, now[0] + seconds)
+        rt.hit = Mock(return_value=False)
+        with patch.object(farm, "time") as clock:
+            clock.monotonic.side_effect = lambda: now[0]
+            self.assertFalse(farm.JusenDockFarmRun._sample_dragon_burst(rt, inputs, {}, [0.0], 100.0))
+        self.assertAlmostEqual(now[0], 102.4)
+        rt.hit.assert_called_once_with("MaaNikki_MainDetected", image=rt.capture.return_value)
+
     def test_dragon_first_follow_includes_burst_key_hold(self):
         rt, inputs, now = self.rt, Mock(), [100.12]
         inputs.wait.side_effect = lambda seconds, **kw: now.__setitem__(0, now[0] + seconds)

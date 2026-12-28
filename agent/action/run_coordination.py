@@ -97,17 +97,33 @@ class RunCoordinationAction(CustomAction):
 @agent_action("nikki.daily_graphics")
 class DailyGraphicsAction(CustomAction):
     def run(self, context, argv):
-        from daily.daily_graphics import DailyGraphics
+        from daily.daily_graphics import DailyGraphics, pending_restore
         rt = Executors(context)
         stage = parse_custom_param(argv.custom_action_param).get("stage")
         if stage not in ("prepare", "restore"):
             return False
+        if stage == "restore" and not pending_restore():
+            return True
         with rt.foreground_task("临时调整日常画质"):
-            if not rt.main():
+            graphics = None
+            try:
+                if not rt.main():
+                    return False
+                graphics = DailyGraphics(rt)
+                if stage == "prepare":
+                    graphics.prepare()
+                else:
+                    graphics.restore()
+                return not rt.stopped
+            except TaskStopped:
+                raise
+            except Exception as error:
+                rt.log(f"日常画质操作失败：{error}，已有备份将保留。")
+                try:
+                    if graphics and not graphics.recover_page():
+                        rt.log("无法安全退出画质设置，请手动检查未保存的修改。")
+                except TaskStopped:
+                    raise
+                except Exception as cleanup_error:
+                    rt.log(f"退出画质设置失败：{cleanup_error}")
                 return False
-            graphics = DailyGraphics(rt)
-            if stage == "prepare":
-                graphics.prepare()
-            else:
-                graphics.restore()
-            return not rt.stopped

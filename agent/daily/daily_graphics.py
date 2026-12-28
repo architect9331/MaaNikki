@@ -9,6 +9,7 @@ from client_config import config_dir
 from diagnostics import save_image
 from file_io import write_json
 from navigation.models import NavigationError
+from task_control import TaskStopped
 
 from .dragonbone import _visible
 from .settings import ROOT
@@ -46,6 +47,10 @@ def valid_snapshot(data):
             and all(type(v) is int and 0 <= v < (2 if k in SWITCHES else 4) for k, v in values.items()))
 
 
+def pending_restore():
+    return any((config_dir(ROOT) / "daily_graphics" / sys.platform).glob("*/*/restore.json"))
+
+
 class DailyGraphics:
     def __init__(self, rt):
         self.rt = rt
@@ -53,6 +58,7 @@ class DailyGraphics:
         self.folder = config_dir(ROOT) / "daily_graphics" / sys.platform / account.region / account.uid
         self.marker = self.folder / "restore.json"
         self.generation = None
+        self.editing = False
 
     def _frame(self):
         rt = self.rt
@@ -112,6 +118,7 @@ class DailyGraphics:
         y = round(188 + PRESETS.index(preset) * 45)
         if not _visible(self.rt, self._frame(), (preset, [768, y-12, 64, 25])):
             raise NavigationError(f"未找到图像预设「{preset}」。")
+        self.editing = True
         self._click(717, y)
         if self._preset() != preset:
             raise NavigationError(f"未能切换至「{preset}」。")
@@ -131,6 +138,7 @@ class DailyGraphics:
             elif self.rt.hit("MaaNikki_GameKeys_SettingsReady", image=frame) and not _visible(self.rt, frame, APPLY):
                 stable += 1
                 if stable >= 3:
+                    self.editing = False
                     return
             else:
                 stable = 0
@@ -160,7 +168,7 @@ class DailyGraphics:
 
     def _details(self, *, backup=False):
         # Scroll in small steps until all nine rows are fully visible together.
-        for i in range(16):
+        for i in range(24):
             frame = self._frame()
             if backup and i % 2 == 0:
                 save_image(self.folder / f"settings-{i:02}.png", frame, roi=[220, 84, 864, 560])
@@ -169,7 +177,7 @@ class DailyGraphics:
                 if backup:
                     save_image(self.folder / "details.png", frame, roi=[220, 84, 864, 560])
                 return rows
-            self._scroll(-480)
+            self._scroll(self.rt.ui.next_page_amount(SCROLL, -480))
         raise NavigationError("未能完整识别九项画面细节。")
 
     def _restore_rows(self, y, values, target):
@@ -187,6 +195,7 @@ class DailyGraphics:
                     x = 690 if target[name] else 920
                 else:
                     x = 988 if target[name] > current else 625
+                self.editing = True
                 self._click(x, row)
                 current = detail_value(self._frame(), name, row)
                 if current is None:
@@ -198,15 +207,41 @@ class DailyGraphics:
         if not self.rt.main():
             raise NavigationError("图像设置后未能返回大世界。")
 
+    def recover_page(self):
+        """Discard only edits made by this run. Never approve a generic restart prompt."""
+        rt = self.rt
+        if rt.stopped or (self.generation is not None and rt._focus_generation != self.generation):
+            return False
+        if self.editing:
+            escaped = False
+            for _ in range(8):
+                frame = self._frame()
+                if rt.hit("MaaNikki_MainDetected", image=frame):
+                    return True
+                if _visible(rt, frame, RESTART):
+                    if not _visible(rt, frame, LATER):
+                        return False
+                    self._click(550, 456)
+                    break
+                result = rt.recognize("MaaNikki_Daily_OCR", {
+                    "roi": [320, 355, 640, 210],
+                    "expected": "^(不保存|放弃(修改|更改|保存)?|舍弃(修改|更改)?)$",
+                }, image=frame)
+                if result and result.hit and result.box:
+                    x, y, w, h = result.box
+                    self._click(x + w // 2, y + h // 2)
+                    break
+                if not escaped and rt.hit("MaaNikki_GameKeys_SettingsReady", image=frame):
+                    if not rt.key("menu"):
+                        return False
+                    escaped = True
+                rt.pause(.2)
+        return not rt.stopped and rt.main()
+
     def prepare(self):
         if self.marker.exists():
             self.restore()
-        try:
-            preset = self._open()
-        except NavigationError:
-            self.rt.log("无法识别图像预设，保留原画质。")
-            self._leave()
-            return
+        preset = self._open()
         if preset == "流畅":
             self._leave()
             return
@@ -214,6 +249,8 @@ class DailyGraphics:
         if preset == "自定义":
             try:
                 _, values = self._details(backup=True)
+            except TaskStopped:
+                raise
             except NavigationError:
                 self.rt.log("画面细节无法完整备份，保留原画质。")
                 self._leave()
@@ -235,7 +272,7 @@ class DailyGraphics:
         if not self.marker.exists():
             return
         if self.rt.stopped:
-            self.rt.log("画质恢复记录已保留，下次开启日常流畅画质时重试。")
+            self.rt.log("画质恢复记录已保留，下次该账号运行日常时重试。")
             return
         data = json.loads(self.marker.read_text(encoding="utf-8"))
         if not valid_snapshot(data):

@@ -26,6 +26,34 @@ class GraphicsTests(unittest.TestCase):
         self.g._frame = Mock(return_value=self.frame)
         self.g._click = Mock()
 
+    def test_pending_restore_and_discard_own_changes(self):
+        g = self.g
+        self.assertFalse(dg.pending_restore())
+        dg.write_json(g.marker, {"preset": "精致"})
+        self.assertTrue(dg.pending_restore())
+        g.editing = True
+        g.rt.hit.return_value = False
+        g.rt.recognize.return_value.box = [500, 410, 60, 30]
+        g.rt.main.return_value = True
+        with patch.object(dg, "_visible", return_value=False):
+            self.assertTrue(g.recover_page())
+        g._click.assert_called_once_with(530, 425)
+        self.assertTrue(g.marker.exists())
+        g.generation = 1
+        g.rt._focus_generation = 2
+        self.assertFalse(g.recover_page())
+        g._click.assert_called_once()
+
+    def test_mac_detail_scroll_overlaps_the_detection_window(self):
+        from daily.page_engine import PageEngineMixin
+        g = self.g
+        g.rt.ui.next_page_amount = PageEngineMixin.next_page_amount
+        g._scroll = Mock()
+        g._rows = Mock(side_effect=[None, (188, self.low), (188, self.low)])
+        with patch.object(sys, "platform", "darwin"):
+            self.assertEqual(g._details(), (188, self.low))
+        g._scroll.assert_called_once_with(-53)
+
     def test_read_four_stops_and_dimmed_switches(self):
         for i, x in enumerate((797, 804, 811, 818)):
             self.frame.fill(90)

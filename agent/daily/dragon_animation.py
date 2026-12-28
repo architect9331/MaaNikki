@@ -8,6 +8,7 @@ from client_config import config_dir
 from file_io import write_json
 from navigation.ability import VALID_ABILITY_PLANS
 from navigation.models import NavigationError
+from task_control import ForegroundChanged
 
 from .dragonbone import _locate_label, _visible
 from .settings import ROOT
@@ -48,8 +49,11 @@ class DragonAnimation:
 
     def _click(self, target):
         rt = self.rt
-        if rt.stopped or not rt.ui.click_box(target, focus_generation=self.generation) or not rt.pause(0.35):
-            raise NavigationError("龙骨武器设置操作中断。")
+        try:
+            if rt.stopped or not rt.ui.click_box(target, focus_generation=self.generation) or not rt.pause(0.35):
+                raise NavigationError("龙骨武器设置操作中断。")
+        except ForegroundChanged as error:
+            raise NavigationError("龙骨武器设置期间前台发生变化。") from error
 
     def _wait(self, label, *, guard=None, search=None):
         rt = self.rt
@@ -64,8 +68,10 @@ class DragonAnimation:
                     rt.pause(0.2)
                     continue
                 box = _locate_label(rt, frame, label, fallback_roi=search)
-                if box is not None:
-                    return frame, box
+                if box is not None and len(box) == 4:
+                    x, y, w, h = box
+                    if 0 <= x < x + w <= frame.shape[1] and 0 <= y < y + h <= frame.shape[0]:
+                        return frame, box
             rt.pause(0.2)
         raise NavigationError(f"未确认龙骨配置界面「{label[0]}」。")
 

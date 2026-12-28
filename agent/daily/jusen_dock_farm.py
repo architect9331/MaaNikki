@@ -1249,7 +1249,7 @@ class JusenDockFarmRun(Runtime):
                 if remaining > 0 and inputs.generation == generation:
                     inputs.wait(remaining, restore=False)
             finally:
-                if self.stopped:
+                if self.stopped or inputs.generation != generation:
                     inputs.release()
                 else:
                     inputs._up(attack)
@@ -1558,7 +1558,6 @@ class JusenDockFarmRun(Runtime):
     def _sample_dragon_burst(self, inputs, stats, last_poll, burst_at):
         """Leave the last part of the wait free of potentially slow drop recognition."""
         deadline = burst_at + DRAGON_FOLLOW_EARLIEST_SECONDS
-        hud = False
         first_float = None
         while not self.stopped:
             start = time.monotonic()
@@ -1570,7 +1569,6 @@ class JusenDockFarmRun(Runtime):
             frame = self.capture()
             now = time.monotonic()
             if frame is not None and not self.stopped:
-                hud = bool(self.hit("MaaNikki_MainDetected", image=frame))
                 if first_float is None and floating_icon(frame):
                     first_float = now
                     self.log(f"龙骨计时：首次观察到浮空图标 {(now - burst_at) * 1000:.0f} ms。", detail=True)
@@ -1580,7 +1578,9 @@ class JusenDockFarmRun(Runtime):
             delay = min(deadline, start + 0.05) - time.monotonic()
             if delay > 0 and not self.stopped:
                 inputs.wait(delay, restore=False)
-        return hud
+        # An animation can hide the HUD during the final 400 ms.
+        frame = None if self.stopped else self.capture()
+        return bool(frame is not None and not self.stopped and self.hit("MaaNikki_MainDetected", image=frame))
 
     def _follow_dragon_by_screen(self, inputs, stats, last_poll, follow_key, follow_label, *, burst_at=None):
         """Check the banner through the full observation window before repeating R."""
@@ -1844,7 +1844,16 @@ class JusenDockFarmRun(Runtime):
                         raise NavigationError("刷怪准备已中断。")
                     if dragon:
                         animation = DragonAnimation(self, fg_inputs, plan)
-                        cleanup.callback(animation.restore)
+
+                        def restore_animation(exc_type, exc, traceback):
+                            try:
+                                animation.restore()
+                            except Exception as error:
+                                if exc_type is None:
+                                    raise
+                                self.log(f"龙骨演出恢复失败，已保留记录：{error}")
+
+                        cleanup.push(restore_animation)
                         animation.prepare()
                     elif shadow:
                         self._apply_plan(fg_inputs, plan, shadow=True)

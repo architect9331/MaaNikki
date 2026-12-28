@@ -25,3 +25,11 @@ test('no graphics tasks for unrelated or already closing batches', () => {
     assert.deepEqual(tasks.map(t => t.entry), [close, 'home']);
   }
 });
+
+test('disabled graphics restores a pending backup before the first daily with a queue ID', () => {
+  const labels = ['start', 'home', close];
+  const tasks = labels.map(entry => ({ entry, pipeline_override: 'original', selected_task_id: entry }));
+  addDailyGraphics(tasks, labels, 1, 'global', true);
+  assert.deepEqual(tasks.map(t => t.selected_task_id), ['start', restore, 'home', close]);
+  assert.deepEqual(labels, ['start', '恢复原画质', 'home', close]);
+});
