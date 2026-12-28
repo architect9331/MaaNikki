@@ -412,11 +412,15 @@ def _extract_ocr_rows(result, *, min_score: float = 0.45) -> list[tuple[str, lis
         if not text:
             continue
         raw_box = getattr(row, "box", None)
-        box = (
-            [int(raw_box[0]), int(raw_box[1]), int(raw_box[2]), int(raw_box[3])]
-            if raw_box is not None and len(raw_box) >= 4
-            else None
-        )
+        box = None
+        if raw_box is not None:
+            # MaaFramework Rect is iterable but does not implement len().
+            try:
+                coords = [int(v) for v in raw_box]
+            except (TypeError, ValueError):
+                coords = []
+            if len(coords) >= 4:
+                box = coords[:4]
         out.append((text, box))
     return out
 

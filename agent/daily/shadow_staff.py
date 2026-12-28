@@ -34,9 +34,15 @@ def select_staff(rt):
             break
         frame = rt.capture()
         label = _text(rt, frame, [925, 105, 337, 480], "法杖", detect=True)
-        if not label or label.box is None or len(label.box) != 4:
+        if not label or label.box is None:
             continue
-        x, y, w, h = label.box
+        # MaaFramework Rect is iterable but does not implement len().
+        try:
+            x, y, w, h = (int(v) for v in label.box)
+        except (TypeError, ValueError):
+            continue
+        if w <= 0 or h <= 0:
+            continue
         cx, cy = x + w // 2, y + h // 2
         roi = [min(max(cx - 29, 0), 1280 - 59), min(max(cy - 34, 0), 720 - 23), 59, 23]
         if _text(rt, frame, roi, "已配置") and staff_selected(rt, frame):
