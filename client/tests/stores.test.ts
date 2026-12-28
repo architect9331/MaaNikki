@@ -120,3 +120,37 @@ test('runtimeStore: restoreBackendStates 同步连接/任务状态并回调同�
   assert.equal(useRuntimeStore.getState().instanceTaskStatus['inst-a'], 'Running');
   assert.equal(useRuntimeStore.getState().findMaaTaskIdBySelectedTaskId('inst-a', 'task-1'), 9001);
 });
+
+test('runtimeStore: restoreBackendStates 先更新 instanceTaskStatus 再执行 commit 同步 isRunning', () => {
+  let statusAtCommit: string | null | undefined;
+  registerSyncInstancesRunningHandler(() => ({
+    preservedActiveRunningIds: new Set(),
+    commit: () => {
+      statusAtCommit = useRuntimeStore.getState().instanceTaskStatus['inst-a'];
+    },
+  }));
+
+  useRuntimeStore.getState().restoreBackendStates({
+    instances: {
+      'inst-a': {
+        connected: true,
+        resourceLoaded: true,
+        taskerInited: true,
+        isRunning: false,
+        taskRunState: {
+          statuses: { 'task-1': 'failed' },
+          mappings: { '9001': 'task-1' },
+          pendingTaskIds: [9001],
+          currentTaskIndex: 0,
+          overallStatus: 'Failed',
+        },
+      },
+    },
+    cachedAdbDevices: [],
+    cachedWin32Windows: [],
+    cachedWlrootsSockets: [],
+    cachedGamescopeInstances: [],
+  });
+
+  assert.equal(statusAtCommit, 'Failed');
+});

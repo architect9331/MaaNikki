@@ -1,6 +1,7 @@
 import { normalizeAgentConfigs } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
+import { autostartQuitController } from '@/utils/autostartQuit';
 import { useAppStore } from '@/stores/appStore';
 
 import { maaService } from './maaService';
@@ -40,10 +41,10 @@ async function waitForTaskStop(instanceId: string) {
 
 function cleanupTaskState(instanceId: string) {
   const state = useAppStore.getState();
-  state.updateInstance(instanceId, { isRunning: false });
   state.setInstanceTaskStatus(instanceId, null);
   state.setInstanceCurrentTaskId(instanceId, null);
   state.clearScheduleExecution(instanceId);
+  state.updateInstance(instanceId, { isRunning: false });
 }
 
 export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
@@ -54,6 +55,7 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
 
   const stopPromise = (async () => {
     log.info(`[task-stop#${instanceId}] 停止任务`);
+    autostartQuitController.markStopRequested(instanceId);
 
     try {
       await maaService.stopTask(instanceId);
@@ -92,7 +94,7 @@ export async function stopInstanceTasksAndExitApp(instanceId: string): Promise<b
     return false;
   }
 
-  if (!isTauri()) {
+  if (!isTauri() || autostartQuitController.isArmed()) {
     return true;
   }
 
