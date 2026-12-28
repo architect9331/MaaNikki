@@ -1,0 +1,375 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  DETAIL_MIN_MERGE_RADIUS,
+  MATERIAL_MAP_SPECS,
+  MATERIAL_ZOOM,
+  buildMaterialClusterLayer,
+  buildMaterialDetailLayer,
+  buildRawMaterialDetailLayer,
+  clusterMaterialPoints,
+  clusterRadius,
+  clampCamera,
+  detailCameraForPoint,
+  detailClusterRadius,
+  detailMergeRadiusPx,
+  fitMaterialClusterLayerToViewport,
+  fitCamera,
+  formatCompactCount,
+  growMaterialClusterLayer,
+  isMaterialDetailZoom,
+  isMaterialRawPointZoom,
+  matchesMaterialQuery,
+  MARKER_BUDGET,
+  maxScaleFor,
+  panCameraBy,
+  resolveMaterialMapImages,
+  visibleMaterialClusters,
+  wheelZoomFactor,
+  zoomCameraAt,
+  type MaterialMapInfo,
+  type MaterialPoint,
+  type MapCamera,
+  type MapViewport,
+} from '../src/utils/materialMap.ts';
+
+const viewport: MapViewport = { width: 1000, height: 700 };
+const map: MaterialMapInfo = { id: 'test', title: '测试地图', width: 2000, height: 1000, image: 'maps/test.png' };
+
+const point = (x: number, y: number, kind: MaterialPoint['kind'] = 'plant', cid = '1'): MaterialPoint => ({
+  cid, name: '测试采集物', kind, x, y, z: 0,
+});
+
+test('五张地图显式选择透明彩图与回退预览，未知地图沿用路线编辑器的 PNG 规则', () => {
+  for (const mapId of Object.keys(MATERIAL_MAP_SPECS) as (keyof typeof MATERIAL_MAP_SPECS)[]) {
+    const images = resolveMaterialMapImages({ id: mapId, width: 2000, image: 'maps/anything.png' });
+    assert.equal(images.color?.path, `resource/navigation/maps/material_color/${mapId}.webp`);
+    assert.equal(images.color?.mime, 'image/webp');
+    assert.equal(images.fallback.path, `resource/navigation/maps/material_preview/${mapId}.png`);
+    assert.equal(images.fallback.mime, 'image/png');
+    assert.equal(images.maxFitFactor, MATERIAL_ZOOM.maxFitFactor);
+  }
+
+  const starsea = resolveMaterialMapImages({ id: 'starsea', width: 2560, image: 'maps/starsea.png' });
+  assert.equal(starsea.color, null);
+  assert.deepEqual(starsea.fallback, { path: 'resource/navigation/maps/starsea.png', mime: 'image/png' });
+  assert.equal(starsea.maxFitFactor, MATERIAL_ZOOM.maxFitFactor);
+  const unknown = resolveMaterialMapImages({ id: 'unknown', width: 12000, image: 'maps/unknown.png' });
+  assert.equal(unknown.color, null);
+  assert.equal(unknown.fallback.path, 'resource/navigation/maps/unknown_bigmap.png');
+  // Artwork is keyed by map id, never guessed from a filename that an unknown map happens to use.
+  assert.equal(resolveMaterialMapImages({ id: 'starsea', width: 22528, image: 'maps/miraland.png' }).color, null);
+});
+
+test('采集物搜索按名称包含匹配，也允许按编号查找', () => {
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', ''), true);
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', '  珠链 '), true);
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', '74'), true);
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', '74号'), false);
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', '蝴蝶'), false);
+});
+
+test('初始视图完整容纳地图并保留边距', () => {
+  const camera = fitCamera(viewport, map);
+  assert.ok(Math.abs(camera.scale - 0.476) < 1e-9);
+  assert.equal(camera.cx, 1000);
+  assert.equal(camera.cy, 500);
+  const renderedWidth = map.width * camera.scale;
+  const renderedHeight = map.height * camera.scale;
+  assert.ok(renderedWidth <= viewport.width - 47);
+  assert.ok(renderedHeight <= viewport.height - 47);
+});
+
+test('缩放围绕指针位置，拖动在边缘被限制在地图内', () => {
+  const camera = fitCamera(viewport, map);
+  const anchor = { x: 760, y: 390 };
+  const beforeX = camera.cx + (anchor.x - viewport.width / 2) / camera.scale;
+  const beforeY = camera.cy + (anchor.y - viewport.height / 2) / camera.scale;
+  const zoomed = zoomCameraAt(camera, anchor, 2, viewport, map);
+  const afterX = zoomed.cx + (anchor.x - viewport.width / 2) / zoomed.scale;
+  const afterY = zoomed.cy + (anchor.y - viewport.height / 2) / zoomed.scale;
+  assert.ok(Math.abs(beforeX - afterX) < 1e-7);
+  assert.ok(Math.abs(beforeY - afterY) < 1e-7);
+  assert.ok(zoomed.scale > camera.scale);
+
+  const atLimit = clampCamera({ scale: 1, cx: 1000, cy: 500 }, viewport, map, 2.25);
+  const dragged = panCameraBy(atLimit, -100000, -100000, viewport, map, 2.25);
+  assert.equal(dragged.cx, 1500);
+  assert.equal(dragged.cy, 650);
+  const back = panCameraBy(atLimit, 100000, 100000, viewport, map, 2.25);
+  assert.equal(back.cx, 500);
+  assert.equal(back.cy, 350);
+});
+
+test('所有地图固定最高到适配规模的 30×，底图分辨率不再降低缩放上限', () => {
+  const fit = fitCamera(viewport, map);
+  const max = maxScaleFor(viewport, map);
+  assert.equal(MATERIAL_ZOOM.maxFitFactor, 30);
+  assert.ok(Math.abs(max / fit.scale - 30) < 1e-9);
+  assert.ok(max > fit.scale);
+  assert.equal(isMaterialRawPointZoom(max, fit.scale), true);
+  const zoomed = zoomCameraAt(fit, { x: 500, y: 350 }, 100000, viewport, map, max);
+  assert.equal(zoomed.scale, max);
+  const shrunk = zoomCameraAt(zoomed, { x: 500, y: 350 }, 0.00001, viewport, map, max);
+  assert.equal(shrunk.scale, fit.scale);
+  assert.equal(shrunk.cx, map.width / 2);
+  assert.equal(shrunk.cy, map.height / 2);
+});
+
+test('千里山与其他底图同样封顶 30×，缩放到最大仍能显示 6× 之后的原始点层', () => {
+  const miraland: MaterialMapInfo = {
+    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+  };
+  const fit = fitCamera(viewport, miraland).scale;
+  const colorMax = maxScaleFor(viewport, miraland);
+  assert.ok(Math.abs(colorMax / fit - 30) < 1e-9);
+  assert.ok(Math.abs(colorMax - fit * 30) < 1e-9);
+  assert.ok(isMaterialDetailZoom(colorMax, fit));
+  assert.equal(isMaterialDetailZoom(fit * 2.99, fit), false);
+  assert.equal(isMaterialDetailZoom(fit * 3, fit), true);
+
+  const previewMax = maxScaleFor(viewport, miraland);
+  assert.equal(previewMax, colorMax);
+  assert.ok(isMaterialRawPointZoom(previewMax, fit));
+
+  const desktop: MapViewport = { width: 3840, height: 2160 };
+  const desktopFit = fitCamera(desktop, miraland).scale;
+  assert.ok(Math.abs(maxScaleFor(desktop, miraland) / desktopFit - 30) < 1e-9);
+  assert.ok(isMaterialRawPointZoom(maxScaleFor(desktop, miraland), desktopFit));
+});
+
+test('滚轮步长有界、方向正确', () => {
+  assert.equal(wheelZoomFactor(0), 1);
+  assert.ok(wheelZoomFactor(-100) > 1);
+  assert.ok(wheelZoomFactor(100) < 1);
+  assert.ok(wheelZoomFactor(-100000) <= 1.15 + 1e-12);
+  assert.ok(wheelZoomFactor(100000) >= 1 / 1.15 - 1e-12);
+  assert.ok(Math.abs(wheelZoomFactor(-100) * wheelZoomFactor(100) - 1) < 1e-12);
+
+});
+
+test('单个候选点仍定位到满额倍率', () => {
+  const miraland: MaterialMapInfo = {
+    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+  };
+  const fit = fitCamera(viewport, miraland).scale;
+  const max = maxScaleFor(viewport, miraland);
+  const focused = detailCameraForPoint(point(11264, 7168), viewport, miraland);
+  assert.equal(focused.scale, max);
+  assert.ok(Math.abs(focused.scale / fit - 30) < 1e-9);
+  assert.equal(focused.cx, 11264);
+  assert.equal(focused.cy, 7168);
+
+  const corner = detailCameraForPoint(point(0, 0), viewport, miraland);
+  assert.equal(corner.scale, max);
+  assert.ok(corner.cx < 11264 && corner.cy < 7168);
+
+  const desktop: MapViewport = { width: 3840, height: 2160 };
+  const desktopPoint = detailCameraForPoint(point(11264, 7168), desktop, miraland);
+  const desktopFit = fitCamera(desktop, miraland).scale;
+  assert.equal(desktopPoint.scale, maxScaleFor(desktop, miraland));
+  assert.ok(Math.abs(desktopPoint.scale / desktopFit - 30) < 1e-9);
+
+  const previewPoint = detailCameraForPoint(point(11264, 7168), viewport, miraland);
+  assert.ok(Math.abs(previewPoint.scale / fit - 30) < 1e-9);
+  assert.equal(previewPoint.scale, max);
+});
+
+test('聚合保留成员、计数、类别明细和代表点，平移不会重新分配', () => {
+  const camera: MapCamera = { scale: 1, cx: 1000, cy: 500 };
+  const points = [
+    point(1000, 360, 'plant'),
+    point(1002, 362, 'insect'),
+    point(1001, 360, 'animal'),
+    point(1300, 800, 'fish'),
+    point(1302, 802, 'plant'),
+  ];
+  const clusters = clusterMaterialPoints(points, camera, viewport, 36);
+  assert.equal(clusters.reduce((sum, cluster) => sum + cluster.count, 0), points.length);
+  assert.equal(clusters.length, 2);
+  const left = clusters.find((cluster) => cluster.count === 3)!;
+  const right = clusters.find((cluster) => cluster.count === 2)!;
+  assert.deepEqual(left.kinds, { plant: 1, insect: 1, animal: 1, fish: 0 });
+  assert.deepEqual(right.kinds, { plant: 1, insect: 0, animal: 0, fish: 1 });
+  assert.equal(left.x, 1000);
+  assert.equal(left.y, 360);
+  assert.ok(Math.abs(left.sx - 500) < 1e-9);
+  assert.ok(clusters.every((cluster) => cluster.members.length === cluster.count));
+  assert.deepEqual(new Set(clusters.flatMap((cluster) => cluster.members)), new Set(points));
+  assert.ok(left.representative === points[0]);
+  const panned = clusterMaterialPoints(points, { ...camera, cx: 900 }, viewport, 36);
+  assert.deepEqual(
+    panned.map((cluster) => cluster.members.map((member) => member.cid + ':' + member.x)),
+    clusters.map((cluster) => cluster.members.map((member) => member.cid + ':' + member.x)),
+  );
+  assert.ok(Math.abs(panned[0].sx - clusters[0].sx - 100) < 1e-9);
+  assert.ok(clusterRadius(3000) > clusterRadius(3));
+  assert.equal(clusterRadius(1000000), 15.5);
+});
+
+test('点选使用当前视口的聚合结果与命中半径', () => {
+  const camera: MapCamera = { scale: 1, cx: 1000, cy: 500 };
+  // Far enough apart to stay separate at the hit-test radius, close enough to exercise projection.
+  const points = [point(1000, 500, 'plant', 'a'), point(1060, 500, 'plant', 'b'), point(3000, 500, 'plant', 'c')];
+  const visible = visibleMaterialClusters(clusterMaterialPoints(points, camera, viewport, 34), camera, viewport, 20);
+  assert.equal(visible.length, 2);
+  assert.deepEqual(visible.map((cluster) => cluster.representative.cid), ['a', 'b']);
+  assert.ok(Math.abs(visible[0].sx - 500) < 1e-9);
+  assert.ok(Math.abs(visible[1].sx - 560) < 1e-9);
+});
+
+test('总览层受全局预算约束、保留全部点数；密集视口可继续收紧当前聚类半径', () => {
+  const largeMap: MaterialMapInfo = { id: 'dense', title: '密集测试图', width: 12000, height: 8000, image: 'maps/dense.png' };
+  const fit = fitCamera(viewport, largeMap);
+  const max = maxScaleFor(viewport, largeMap);
+  const dense: MaterialPoint[] = [];
+  for (let row = 0; row < 25; row += 1) {
+    for (let col = 0; col < 50; col += 1) {
+      dense.push(point(5020 + col * 40, 3520 + row * 40, 'plant', `d-${row}-${col}`));
+    }
+  }
+  assert.equal(dense.length, 1250);
+
+  const initial = buildMaterialClusterLayer(dense, fit.scale * 6, fit.scale, MARKER_BUDGET);
+  assert.equal(initial.clusters.reduce((sum, cluster) => sum + cluster.count, 0), dense.length);
+  assert.ok(initial.clusters.length <= MARKER_BUDGET * 32);
+
+  // At 12× the 6× overview layer still has too many visible bubbles in this viewport.
+  const camera: MapCamera = { scale: fit.scale * 12, cx: 6000, cy: 4000 };
+  assert.ok(visibleMaterialClusters(initial.clusters.map((cluster) => ({ ...cluster, x: cluster.x, y: cluster.y })),
+    camera, viewport, 20).length > MARKER_BUDGET, 'scene should exercise viewport-specific tightening');
+  const fitted = fitMaterialClusterLayerToViewport(dense, camera, viewport, fit.scale, MARKER_BUDGET);
+  const visible = visibleMaterialClusters(fitted.clusters, camera, viewport, 20);
+  assert.ok(fitted.radiusStep > initial.radiusStep);
+  assert.ok(visible.length <= MARKER_BUDGET);
+  assert.equal(fitted.clusters.reduce((sum, cluster) => sum + cluster.count, 0), dense.length);
+  assert.ok(Math.abs(max / fit.scale - 30) < 1e-9);
+
+  const grown = growMaterialClusterLayer(dense, initial, fit.scale);
+  assert.equal(grown.radiusStep, initial.radiusStep + 1);
+  assert.ok(grown.clusters.length <= initial.clusters.length);
+  assert.ok(Math.abs(grown.radiusPx / initial.radiusPx - 1.25) < 1e-9);
+});
+
+test('聚合标签使用紧凑写法，提示仍可使用完整数字', () => {
+  assert.equal(formatCompactCount(12), '12');
+  assert.equal(formatCompactCount(1000), '1k');
+  assert.equal(formatCompactCount(1250), '1.2k');
+  assert.equal(formatCompactCount(50894), '51k');
+});
+
+test('高倍率详情层逐步收紧合并半径，近邻聚合而稍远的点分开', () => {
+  const miraland: MaterialMapInfo = {
+    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+  };
+  const fit = fitCamera(viewport, miraland).scale;
+  const max = maxScaleFor(viewport, miraland);
+  const candidates = [
+    point(11000, 7000, 'plant', 'a'),
+    point(11010, 7000, 'insect', 'b'),
+    point(11040, 7000, 'animal', 'c'),
+    point(11040, 7030, 'fish', 'd'),
+  ];
+  const atThree = buildMaterialDetailLayer(candidates, fit * 3, fit);
+  const atSix = buildMaterialDetailLayer(candidates, fit * 6, fit);
+  const atMax = buildMaterialDetailLayer(candidates, max, fit);
+  assert.ok(atThree.radiusPx > atSix.radiusPx);
+  assert.ok(atSix.radiusPx > atMax.radiusPx);
+  assert.equal(atMax.radiusPx, DETAIL_MIN_MERGE_RADIUS);
+  assert.equal(atMax.radiusPx, detailMergeRadiusPx(atMax.quantizedRelativeZoom));
+  assert.equal(detailMergeRadiusPx(1000), DETAIL_MIN_MERGE_RADIUS);
+
+  // 16×仍低于新上限：在该倍率总览层仍能合并全部四点，而30×时总览层也会继续收紧。
+  const overview = buildMaterialClusterLayer(candidates, fit * 16, fit, MARKER_BUDGET);
+  assert.equal(overview.clusters.length, 1);
+  assert.equal(atMax.clusters.reduce((sum, cluster) => sum + cluster.count, 0), candidates.length);
+  assert.equal(atMax.clusters.length, 3);
+  const pair = atMax.clusters.find((cluster) => cluster.count === 2);
+  assert.ok(pair);
+  assert.deepEqual(new Set(pair.members.map((member) => member.cid)), new Set(['a', 'b']));
+  assert.equal(atMax.clusters.filter((cluster) => cluster.count === 1).length, 2);
+  assert.ok(detailClusterRadius(2) < clusterRadius(2));
+  assert.ok(detailClusterRadius(1000) > detailClusterRadius(2));
+  assert.ok(detailClusterRadius(1000000) < 13);
+});
+
+test('超过 6× 切换为原始点位层：不按邻近关系合并，只合并坐标完全重合的点', () => {
+  const miraland: MaterialMapInfo = {
+    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+  };
+  const viewportAtMax = { width: 1000, height: 700 };
+  const fit = fitCamera(viewportAtMax, miraland).scale;
+  const max = maxScaleFor(viewportAtMax, miraland);
+  assert.equal(isMaterialRawPointZoom(fit * 6, fit), false);
+  assert.equal(isMaterialRawPointZoom(fit * 6.0001, fit), true);
+  assert.equal(isMaterialRawPointZoom(max, fit), true);
+  assert.equal(isMaterialRawPointZoom(0, fit), false);
+  assert.equal(isMaterialRawPointZoom(fit * 7, 0), false);
+  assert.equal(isMaterialRawPointZoom(Number.NaN, fit), false);
+
+  const candidates = [
+    point(11000, 7000, 'plant', 'a'),
+    point(11010, 7000, 'insect', 'b'),
+    point(11050, 7000, 'animal', 'c'),
+    point(11050, 7030, 'fish', 'd'),
+    point(11000, 7000, 'fish', 'e'),
+  ];
+  // The switch is a hard zoom threshold now, not a special case only at the maximum slider step.
+  const raw = buildRawMaterialDetailLayer(candidates, fit * 6.0001, fit);
+  assert.equal(raw.clusters.length, 4);
+  assert.equal(raw.clusters.reduce((sum, cluster) => sum + cluster.count, 0), candidates.length);
+  assert.deepEqual(raw.clusters.map((cluster) => cluster.count), [2, 1, 1, 1]);
+  assert.deepEqual(new Set(raw.clusters[0].members.map((member) => member.cid)), new Set(['a', 'e']));
+  assert.deepEqual(raw.clusters[0].kinds, { plant: 1, insect: 0, animal: 0, fish: 1 });
+  assert.ok(raw.clusters.slice(1).every((cluster) => cluster.count === 1));
+  assert.equal(raw.worldRadius, 0);
+  assert.equal(raw.radiusPx, 0);
+  assert.equal(buildRawMaterialDetailLayer(candidates, max, fit).clusters.length, 4);
+});
+
+test('内置采集目录的每个点位都在对应地图边界内，且所有地图资源可用', () => {
+  const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const root = resolve(repository, 'resource', 'navigation');
+  const parsedMaps = JSON.parse(readFileSync(resolve(root, 'maps.json'), 'utf8')) as { maps: MaterialMapInfo[] };
+  const catalog = JSON.parse(readFileSync(resolve(root, 'materials_catalog_v1.json'), 'utf8')) as {
+    catalogs: Record<string, { id: string; name: string; kind: MaterialPoint['kind'] }>;
+    spawners: Record<string, unknown[][]>;
+  };
+  const maps = new Map(parsedMaps.maps.map((entry) => [entry.id, entry]));
+  let total = 0;
+  const mapsWithSpawners = new Set<string>();
+  for (const [mapId, rows] of Object.entries(catalog.spawners)) {
+    const mapInfo = maps.get(mapId);
+    assert.ok(mapInfo, `地图 ${mapId} 缺少 metadata`);
+    const images = resolveMaterialMapImages(mapInfo);
+    assert.ok(images.color && existsSync(resolve(repository, images.color.path)), `地图 ${mapId} 缺少彩色透明底图`);
+    assert.ok(existsSync(resolve(repository, images.fallback.path)), `地图 ${mapId} 缺少回退预览底图`);
+    assert.equal(images.color.mime, 'image/webp');
+    const fitScale = fitCamera(viewport, mapInfo).scale;
+    assert.ok(
+      Math.abs(maxScaleFor(viewport, mapInfo) / fitScale - MATERIAL_ZOOM.maxFitFactor) < 1e-9,
+      `地图 ${mapId} 的最大倍率应为统一的 30×`,
+    );
+    assert.ok(
+      maxScaleFor(viewport, mapInfo) > fitScale * MATERIAL_ZOOM.rawPointFitFactor,
+      `地图 ${mapId} 的最大倍率应能让原始点层可达`,
+    );
+    const header = readFileSync(resolve(repository, images.color.path)).subarray(0, 12).toString('ascii');
+    assert.ok(header.startsWith('RIFF') && header.endsWith('WEBP'), `地图 ${mapId} 的彩色底图不是有效 WebP`);
+    mapsWithSpawners.add(mapId);
+    for (const row of rows) {
+      const cid = String(row[0]);
+      assert.ok(catalog.catalogs[cid], `地图 ${mapId} 存在目录外的采集物 ${cid}`);
+      const [x, y, z] = row.slice(1, 4).map(Number);
+      assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), `地图 ${mapId} 采集物 ${cid} 坐标无效`);
+      assert.ok(x >= 0 && x <= mapInfo.width, `地图 ${mapId} 采集物 ${cid} X 越界: ${x}`);
+      assert.ok(y >= 0 && y <= mapInfo.height, `地图 ${mapId} 采集物 ${cid} Y 越界: ${y}`);
+    }
+    total += rows.length;
+  }
+  assert.deepEqual([...mapsWithSpawners].sort(), ['danqing', 'firework', 'miraland', 'serenity', 'wanxiang']);
+  assert.equal(total, 56242);
+});

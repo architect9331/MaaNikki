@@ -17,6 +17,7 @@ import { BackgroundOverlay } from '@/components/BackgroundOverlay';
 import { CollectionHubPage } from '@/components/CollectionHubPage';
 import { ExplorationPage } from '@/components/ExplorationPage';
 import { GiantMeteorStage } from '@/components/GiantMeteorEasterEgg';
+import { MaterialMapPage } from '@/components/materials/MaterialMapPage';
 import { OutfitCollectionPage } from '@/components/OutfitCollectionPage';
 import { PearpalAccountModal } from '@/components/PearpalAccount';
 import { ResonancePage } from '@/components/ResonancePage';
@@ -231,6 +232,8 @@ function App() {
         return <OutfitCollectionPage onClose={returnToMain} />;
       case 'routes':
         return <RouteEditorPage onClose={returnToMain} />;
+      case 'materials':
+        return <MaterialMapPage onClose={returnToMain} />;
       case 'resonance':
         return <ResonancePage onClose={returnToMain} />;
       case 'exploration':
