@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from client_config import mxu_config, node_action_params
+from message_log import write_message
 from overlay_style import should_exclude_from_capture
 from task_control import active_session
 from . import engine as _engine
@@ -36,7 +37,8 @@ def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: N
     """Bind page checks, walking state and independent recovery in one place."""
     hwnd = getattr(teleporter.inputs, "hwnd", 0) or runtime.controller.info.get("hwnd", 0)
     session = active_session()
-    if overlay and hwnd and sys.platform == "win32":
+    # On macOS the route overlay has no window of its own; it feeds the route line of the task HUD.
+    if overlay and hwnd and sys.platform in ("win32", "darwin"):
         overlay_mode, task_override = resolve_route_overlay_config(getattr(runtime, "context", None))
         hud = session.ensure_hud(hwnd) if session is not None else None
         allow_bg = bool(
@@ -48,15 +50,21 @@ def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: N
             if session is not None
             else should_exclude_from_capture(runtime.controller)
         )
-        route_overlay = RouteMinimapOverlay(
-            hwnd,
-            teleporter.locator.spec,
-            exclude_from_capture=True if exclude_capture is None else bool(exclude_capture),
-            initial_mode=overlay_mode,
-            task_override=task_override,
-            hud_sink=hud,
-            allow_background=allow_bg,
-        )
+        try:
+            route_overlay = RouteMinimapOverlay(
+                hwnd,
+                teleporter.locator.spec,
+                exclude_from_capture=True if exclude_capture is None else bool(exclude_capture),
+                initial_mode=overlay_mode,
+                task_override=task_override,
+                hud_sink=hud,
+                allow_background=allow_bg,
+            )
+        except Exception as error:
+            if sys.platform != "darwin":
+                raise
+            write_message(f"跑图进度不可用（{type(error).__name__}）：{error}", None)
+            route_overlay = None
     else:
         route_overlay = None
     if wasd_mode is not None:
@@ -65,16 +73,21 @@ def create_navigator(runtime, teleporter, *, actions=None, event=lambda value: N
         resolved_wasd = True
     else:
         resolved_wasd = resolve_navigation_steering_mode(getattr(runtime, "context", None)) == "wasd"
-    return _engine.Navigator(teleporter.locator, teleporter.inputs, runtime.capture,
-        lambda: runtime.stopped, runtime.pause, event,
-        point_action=actions,
-        point_prepare=actions.prepare_point if actions else None,
-        route_branch=actions.branch_route if actions and actions.executor == "home" else None,
-        walking=runtime.ui.walking,
-        lightspot_ready=runtime.ui.lightspot_jump_ready,
-        relocalize=teleporter.player_location,
-        scene_recovery=lambda: runtime.ui.recover_world_scene(event),
-        page_detector=lambda frame: bool(
-            (result := runtime.recognize("MaaNikki_MainDetected", image=frame)) and result.hit),
-        overlay=route_overlay,
-        wasd_mode=resolved_wasd)
+    try:
+        return _engine.Navigator(teleporter.locator, teleporter.inputs, runtime.capture,
+            lambda: runtime.stopped, runtime.pause, event,
+            point_action=actions,
+            point_prepare=actions.prepare_point if actions else None,
+            route_branch=actions.branch_route if actions and actions.executor == "home" else None,
+            walking=runtime.ui.walking,
+            lightspot_ready=runtime.ui.lightspot_jump_ready,
+            relocalize=teleporter.player_location,
+            scene_recovery=lambda: runtime.ui.recover_world_scene(event),
+            page_detector=lambda frame: bool(
+                (result := runtime.recognize("MaaNikki_MainDetected", image=frame)) and result.hit),
+            overlay=route_overlay,
+            wasd_mode=resolved_wasd)
+    except BaseException:  # the task may be stopped meanwhile, and nobody else closes the overlay
+        if route_overlay is not None:
+            route_overlay.close()
+        raise

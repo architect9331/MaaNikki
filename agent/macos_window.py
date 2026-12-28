@@ -60,6 +60,8 @@ def _libs():
     cg.CGEventSourceKeyState.argtypes = [ctypes.c_int32, ctypes.c_uint16]
     cg.CGEventSourceButtonState.restype = ctypes.c_bool
     cg.CGEventSourceButtonState.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+    cg.CGRectMakeWithDictionaryRepresentation.restype = ctypes.c_bool
+    cg.CGRectMakeWithDictionaryRepresentation.argtypes = [vp, vp]
     cf.CFRelease.argtypes = [vp]
     cf.CFArrayGetCount.restype = ctypes.c_long
     cf.CFArrayGetCount.argtypes = [vp]
@@ -100,7 +102,10 @@ def _sel(name: str):
 
 
 def window_info(window_id: int) -> dict | None:
-    """Owner pid and on-screen flag of a window, or None if it no longer exists."""
+    """Owner pid, on-screen flag and bounds of a window, or None if it no longer exists.
+
+    Bounds are (x, y, width, height) in global points, top-left origin, title bar included.
+    """
     cg, cf, _ = _libs()
     array = cg.CGWindowListCopyWindowInfo(_K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, int(window_id))
     if not array:
@@ -111,22 +116,45 @@ def window_info(window_id: int) -> dict | None:
         info = cf.CFArrayGetValueAtIndex(array, 0)
         pid = ctypes.c_int32(0)
         key_pid, key_onscreen = _cfstr("kCGWindowOwnerPID"), _cfstr("kCGWindowIsOnscreen")
+        key_bounds = _cfstr("kCGWindowBounds")
         try:
             number = cf.CFDictionaryGetValue(info, key_pid)
             if not number or not cf.CFNumberGetValue(number, _K_CF_NUMBER_SINT32, ctypes.byref(pid)):
                 return None
             onscreen_ref = cf.CFDictionaryGetValue(info, key_onscreen)
             onscreen = bool(onscreen_ref and cf.CFBooleanGetValue(onscreen_ref))
+            rect = (ctypes.c_double * 4)()
+            bounds_ref = cf.CFDictionaryGetValue(info, key_bounds)
+            if not bounds_ref or not cg.CGRectMakeWithDictionaryRepresentation(bounds_ref, rect):
+                return None
         finally:
             cf.CFRelease(key_pid)
             cf.CFRelease(key_onscreen)
-        return {"pid": int(pid.value), "onscreen": onscreen}
+            cf.CFRelease(key_bounds)
+        return {"pid": int(pid.value), "onscreen": onscreen, "bounds": tuple(rect)}
     finally:
         cf.CFRelease(array)
 
 
+def game_view(bounds: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """The game picture inside the window: a window slightly taller than 16:9 has a title bar.
+
+    Same rule as detect_geometry in client/src-tauri/src/macos_window_controller.rs.
+    """
+    x, y, width, height = bounds
+    title_bar = height - width * 9 / 16
+    if 8 < title_bar < height / 8:
+        return x, y + title_bar, width, height - title_bar
+    return bounds
+
+
 _K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY = 1 << 0
 _K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS = 1 << 4
+
+
+# Our own overlay helper processes. Their panels can sit at layer 0 above the game, and the
+# task would wait for the game forever if one of them were taken for the frontmost app.
+OVERLAY_PIDS: set[int] = set()
 
 
 def frontmost_pid() -> int | None:
@@ -168,7 +196,7 @@ def frontmost_pid() -> int | None:
                     continue
             pid = number(cf.CFDictionaryGetValue(info, keys["kCGWindowOwnerPID"]),
                          _K_CF_NUMBER_SINT32, ctypes.c_int32)
-            if pid is not None:
+            if pid is not None and pid not in OVERLAY_PIDS:
                 return int(pid)
         return None
     finally:

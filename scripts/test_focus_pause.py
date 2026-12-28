@@ -58,7 +58,9 @@ class PauseTests(unittest.TestCase):
             if stop_at is not None and state.now >= stop_at:
                 context.tasker.stopping = True
         _SESSIONS.clear()
-        with task_session(context, 1) as session, \
+        # No real HUD window: its thread would run on the fake clock patched below.
+        with patch("game_hud.acquire_game_hud", return_value=None), \
+                task_session(context, 1) as session, \
                 patch("task_control.wall_time.monotonic", side_effect=lambda: state.now), \
                 patch("task_control.wall_time.sleep", side_effect=sleep):
             session.started, session.adapter = True, inputs

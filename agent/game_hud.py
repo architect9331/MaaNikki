@@ -7,6 +7,7 @@ from ctypes import wintypes as w
 import json
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 
@@ -120,6 +121,10 @@ _HUD_CASE_TO_MODE = {
 _HUD_REGISTRY_LOCK = threading.Lock()
 _HUD_BY_TASKER: dict[int, "GameHudOverlay"] = {}
 _CAPTURE_INCOMPATIBLE = False
+_MACOS_WINDOW_FAILED = False
+# Seconds an unused macOS helper process stays, hidden, for the next callback. Tasks often
+# pause for a second or more between callbacks, and each start costs about 0.3 s.
+_MACOS_HELPER_LINGER = 30.0
 
 
 def _entry_labels() -> dict[str, str]:
@@ -207,7 +212,7 @@ def acquire_game_hud(
     mode_setting: str | None = None,
 ) -> "GameHudOverlay | None":
     """Return or create the per-tasker capture-excluded GameHudOverlay."""
-    if _CAPTURE_INCOMPATIBLE or os.name != "nt" or not game_hwnd:
+    if _CAPTURE_INCOMPATIBLE or _MACOS_WINDOW_FAILED or sys.platform not in ("win32", "darwin") or not game_hwnd:
         return None
     exclude = should_exclude_from_capture(controller) if exclude_from_capture is None else bool(exclude_from_capture)
     mode = _read_hud_mode(context) if mode_setting is None else mode_setting
@@ -224,6 +229,13 @@ def acquire_game_hud(
             return None
         _HUD_BY_TASKER[tasker_key] = hud
         return hud
+
+
+def disable_macos_hud(error: Exception) -> None:
+    """Go on without the HUD for the rest of this run instead of failing again for every task."""
+    global _MACOS_WINDOW_FAILED
+    _MACOS_WINDOW_FAILED = True
+    write_message(f"状态提示条不可用，本次运行不再显示（{type(error).__name__}）：{error}", None)
 
 
 def release_game_hud(tasker_key: int, *, immediate: bool = False) -> None:
@@ -500,13 +512,22 @@ class GameHudOverlay:
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._surface: _HudSurface | None = None
+        self._macos_window = None
         self._failed = False
-        self._thread = threading.Thread(target=self._run, name="MaaNikkiTaskHud", daemon=True)
+        run = self._run_macos if sys.platform == "darwin" else self._run
+        self._thread = threading.Thread(target=run, name="MaaNikkiTaskHud", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=2.0)
 
     def alive(self) -> bool:
         return not self._failed and not self._stop.is_set() and self._thread.is_alive()
+
+    def in_use(self) -> bool:
+        """Alive and not merely lingering after its last task (see _run_macos).
+
+        Without the lock: every input check asks this, and the HUD thread may hold it for a while.
+        """
+        return self.alive() and (self._scope_active or time.monotonic() < self._idle_deadline)
 
     def retain_scope(self, *, mode_setting: str | None = None) -> None:
         changed = False
@@ -726,6 +747,8 @@ class GameHudOverlay:
     def close(self) -> None:
         self._stop.set()
         self._wake.set()
+        if self._macos_window is not None:
+            self._macos_window.kill()  # also frees a HUD thread stuck writing to a hung helper
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=1.5)
 
@@ -811,6 +834,83 @@ class GameHudOverlay:
                     return 0.0
                 wait = min(wait, max(0.05, self._idle_deadline - now + 0.01))
         return wait
+
+    def _macos_idle_seconds(self, now: float) -> float | None:
+        """How long no task has used the HUD, or None. Drops the finished task's texts."""
+        with self._lock:
+            if self._scope_active or now < self._idle_deadline:
+                return None
+            self._task_label = self._stage_label = self._step_text = ""
+            self._route_active = False
+            self._route_title = self._route_subtitle = ""
+            self._exploration_badge = self._exploration_title = self._exploration_subtitle = ""
+            self._forced_reason = self._pause_reason = ""
+            self._forced_flash_until = self._recovered_until = 0.0
+            return now - self._idle_deadline
+
+    def _run_macos(self) -> None:
+        """What _run does on Windows, with the window owned by a helper process (macos_hud).
+
+        The helper starts with the first card. Where Windows destroys its window after the last
+        task, this hides it and keeps the helper for _MACOS_HELPER_LINGER.
+        """
+        window = None
+        try:
+            import macos_window
+            from macos_hud import HudWindow
+            self._ready.set()
+            cfg_mtime_ns = _mxu_mtime_ns()
+            while not self._stop.is_set():
+                self._wake.clear()
+                now = time.monotonic()
+                cur_mtime = _mxu_mtime_ns()
+                if cur_mtime != cfg_mtime_ns:
+                    cfg_mtime_ns = cur_mtime
+                    mode = _read_hud_mode(None, self._mode_setting, prefer_global=True)
+                    with self._lock:
+                        self._mode_setting = mode
+                info = macos_window.window_info(self.game)
+                if info is None:
+                    break
+                idle = self._macos_idle_seconds(now)
+                if idle is not None and (window is None or idle >= _MACOS_HELPER_LINGER):
+                    break
+                focused = False
+                spec = None
+                if idle is None and info["onscreen"]:
+                    focused = macos_window.frontmost_pid() == info["pid"]
+                    spec = self._compose(now, focused, False)
+                if spec is None or not (spec[6] or spec[7]):
+                    if window is not None:
+                        window.hide()
+                else:
+                    if window is None:
+                        window = HudWindow(self.game)
+                        self._macos_window = window
+                    badge, title, subtitle, role, emphasized, opacity, want_top, _ = spec
+                    window.show(
+                        macos_window.game_view(info["bounds"]),
+                        {"badge": badge, "title": title, "subtitle": subtitle, "role": role,
+                         "emphasized": emphasized, "opacity": opacity},
+                        front=want_top, config=cfg_mtime_ns,
+                    )
+                visible = window is not None and window.visible
+                timeout = 0.5 if idle is not None else self._next_timeout(visible, focused=focused)
+                # Walking updates the distance many times a second; 20 redraws are plenty.
+                if not self._stop.wait(0.05):
+                    self._wake.wait_or_pump(timeout, pump_fn=lambda: None)
+        except Exception as error:
+            self._failed = True
+            if not self._stop.is_set():  # close() kills the helper, which is no failure
+                disable_macos_hud(error)
+        finally:
+            self._failed = True  # no longer alive(), so no task picks it up while the helper ends
+            if window is not None:
+                window.close()
+            self._wake.close()
+            self._ready.set()
+            # The registry entry stays: acquire_game_hud replaces a dead one, and taking its lock
+            # here could stall a task that holds it while joining this thread.
 
     def _run(self) -> None:
         try:
