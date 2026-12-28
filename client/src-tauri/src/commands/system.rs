@@ -899,10 +899,6 @@ pub async fn run_pretask(
     // 始终使用受信任的规范基础目录作为工作目录
     cmd.current_dir(&trusted_cwd);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to run pretask: {} - {}", redacted_program, e))?;
-
     struct PretaskActiveGuard {
         state: Arc<MaaState>,
         instance_id: String,
@@ -928,6 +924,25 @@ pub async fn run_pretask(
         state: Arc::clone(state.inner()),
         instance_id: instance_id.clone(),
     };
+
+    let pre_stop_requested = crate::automation_contract::is_external_stop_in_progress()
+        || (cancel_on_stop.unwrap_or(true)
+            && state
+                .pre_action_stop_requests
+                .lock()
+                .map(|requests| requests.contains(&instance_id))
+                .unwrap_or(false));
+    if pre_stop_requested {
+        info!(
+            "run_pretask cancelled before spawn due to stop request: {}",
+            instance_id
+        );
+        return Err("MXU_PRE_ACTION_CANCELLED".to_string());
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to run pretask: {} - {}", redacted_program, e))?;
 
     let stderr_reader = child.stderr.take().map(|mut pipe| {
         std::thread::spawn(move || {
