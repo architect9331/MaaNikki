@@ -88,7 +88,7 @@
           "name": "lamp_delay",
           "label": "秒",
           "default": "16",
-          "verify": "^\\d+$",
+          "verify": "^(?:[0-9]|[12][0-9]|30)$",
           "pattern_msg": "请输入 0 至 30 之间的整数。",
           "pipeline_type": "int",
           "input_type": "text"

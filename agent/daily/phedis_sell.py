@@ -1,11 +1,13 @@
 """Find wooden tumblers in 园宝收购. Icon matches alone never authorize a sale."""
 from functools import lru_cache
 import re
+import sys
 
 import cv2
 import numpy as np
 
 from navigation.models import NavigationError
+from task_control import ForegroundChanged
 from .home_shop import WeeklyHomeShop
 from .settings import ROOT
 
@@ -54,7 +56,9 @@ class TumblerSale:
     def __init__(self, rt):
         self.rt = rt
         self.ui = rt.ui
-        self.units_per_pixel = 1200 / (3 * ROW)
+        # macOS uses pixel deltas (~2.1 game pixels per unit), Windows wheel notches.
+        self.mac = sys.platform == "darwin"
+        self.units_per_pixel = 1 / 2.1 if self.mac else 1200 / (3 * ROW)
         self.held = None
 
     def _text(self, frame, roi, pattern=".+"):
@@ -82,8 +86,11 @@ class TumblerSale:
             raise NavigationError("未确认出售清单为空，请先清空清单。")
         # 只在家园收购页检查周额度，不影响在大世界收集和购买。
         progress = self._text(frame, [940, 462, 286, 46]).replace(",", "")
-        quota = re.search(r"(\d+)[/／](\d+)$", progress)
-        if quota and int(quota[1]) == int(quota[2]) > 0:
+        quota = re.search(r"(\d+)[/／](\d+)", progress.replace("，", ""))
+        full = re.search(r"已达(?:到)?.{0,6}上限|额度已满|已售满|额度已用尽", progress)
+        if not full and (not quota or int(quota[2]) <= 0):
+            raise NavigationError("无法确认本周收购额度，未选择或出售家具。")
+        if full or int(quota[1]) >= int(quota[2]):
             self.rt.log("园宝本周收购已达上限，保留不倒翁，跳过出售。")
             return False
         if not self.ui.click_box([215, 104]) or not self.rt.pause(.5):
@@ -179,7 +186,8 @@ class TumblerSale:
         for _ in range(3):
             if abs(pixels) <= 16:
                 break
-            units = max(1, round(abs(pixels) * self.units_per_pixel / 120)) * 120
+            step = 1 if self.mac else 120
+            units = max(1, round(abs(pixels) * self.units_per_pixel / step)) * step
             after = self._scroll(frame, -units if pixels > 0 else units)
             if after is None:
                 break
@@ -188,7 +196,8 @@ class TumblerSale:
             if not moved:
                 break
             if .75 * abs(pixels) <= moved <= 1.25 * abs(pixels) and moved >= 150:
-                self.units_per_pixel = min(6, max(2, units / moved))
+                low, high = (.35, .5) if self.mac else (2, 6)
+                self.units_per_pixel = min(high, max(low, units / moved))
             pixels -= moved if pixels > 0 else -moved
         return frame if frame is not start else None
 
@@ -271,7 +280,7 @@ class TumblerSale:
             raise NavigationError("已有物品在出售清单中。")
         generation = self.rt._focus_generation
         for _ in range(120):
-            above = self._scroll(frame, 1200)
+            above = self._scroll(frame, 140 if self.mac else 1200)
             if above is None:
                 break
             frame = above
@@ -321,7 +330,8 @@ class TumblerSale:
     def _submit(self, count, gain, generation):
         frame = self._grid_frame()
         if (self.rt.stopped or self.rt._focus_generation != generation or count <= 0 or gain <= 0
-                or self._gain(frame) != gain or not self._cart_matches(frame, count)):
+                or self._gain(frame) != gain
+                or (count <= VISIBLE_SLOTS and not self._cart_matches(frame, count))):
             raise NavigationError("出售清单或预期收益发生变化，未点击出售。")
         button = self._button(frame, [1040, 593, 180, 53], r"^出\s*售$")
         if not button:
@@ -364,7 +374,7 @@ class TumblerSale:
                 self.rt.log(f"扫描完成，共加入 {count} 种，测试模式不出售。")
                 return True
             return self._submit(count, gain, generation)
-        except NavigationError as error:
+        except (NavigationError, ForegroundChanged) as error:
             if not self.rt.stopped:
                 self.rt.log(f"不倒翁收购流程停止：{error}")
                 self.rt.diagnostic("phedis_sell", str(error))

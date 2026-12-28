@@ -158,6 +158,8 @@ class Fishing:
                                  ("跳过", FishingState.SKIP),
                                  ("空白区域继续", FishingState.SKIP),
                                  ("点击空白", FishingState.SKIP)):
+                if self.kind == "coin" and label in ("空白区域继续", "点击空白"):
+                    continue
                 if label in text:
                     found, source = state, "text"
                     break
@@ -340,6 +342,8 @@ class Fishing:
         for attempt in range(1, 4):
             if self.rt.hit("MaaNikki_MainDetected"):
                 return True
+            if self.rt.stopped or (attempt > 1 and self.state() != FishingState.FINISH):
+                break
             self.switch_fishing()  # ability_use = MouseRight 右键收竿
             self.actions.event({"type": "coin_fishing_exit", "attempt": attempt,
                                 "key": "ability_use"})
@@ -523,7 +527,9 @@ class Fishing:
                     self.wait(.5)
                 elif state == FishingState.STRIKE:
                     if strikes > 3:
-                        if not self.passive:
+                        if coin:
+                            self.exit_coin_fishing()
+                        elif not self.passive:
                             self._cancel_active_fishing()
                         return FishingResult.NO_FISH
                     self.press(83)

@@ -95,8 +95,8 @@ class FakeRT:
         self.pauses.append(seconds)
         return True
 
-    def hit(self, node):
-        return False
+    def hit(self, node, *, image=None):
+        return node == "MaaNikki_Phedis_BuyDialog" and self.ui.dialog
 
     def recognize(self, node, fields=None, image=None):
         if node == "MaaNikki_Phedis_NoFishPrompt":
@@ -245,7 +245,7 @@ class TumblerSaleTests(unittest.TestCase):
         self._ready_sale()
         self.assertTrue(self.task.run(submit=True))
         self.rt.ui.click_box.assert_called_once_with([1100, 607, 52, 24], focus_generation=3)
-        self.assertEqual([c.args[1] for c in self.task._cart_matches.call_args_list], [9, 0, 0])
+        self.assertEqual([c.args[1] for c in self.task._cart_matches.call_args_list], [0, 0])
         self.rt.main.assert_called_once()
 
     def test_empty_scan_skips_sale(self):
@@ -262,6 +262,7 @@ class TumblerSaleTests(unittest.TestCase):
                 if reason == "gain":
                     self.task._gain.side_effect = [53100]
                 elif reason == "slots":
+                    self.task._select.return_value = (3, 53009, 3)
                     self.task._cart_matches.return_value = False
                 elif reason == "focus":
                     self.rt._focus_generation = 4
@@ -287,6 +288,27 @@ class TumblerSaleTests(unittest.TestCase):
         self.rt.text.return_value = "本周售卖已获得：64856/600000"
         self.assertTrue(self.task._open())
         self.rt.ui.click_box.assert_called_once()
+
+    def test_noisy_weekly_limit_and_unknown_quota_never_select(self):
+        self.task._page = Mock(return_value=True)
+        self.task._gain = Mock(return_value=0)
+        for text in ("600000/600000星", "600001／600000", "本周已达上限", "已达到收购上限"):
+            self.rt.text.return_value = text
+            self.assertFalse(self.task._open())
+        for text in ("", "600000/0", "本周售卖已获得"):
+            self.rt.text.return_value = text
+            with self.assertRaises(sell.NavigationError):
+                self.task._open()
+        self.rt.ui.click_box.assert_not_called()
+
+    def test_mac_scroll_uses_pixels_and_keeps_overlap(self):
+        with patch.object(sell.sys, "platform", "darwin"):
+            task = sell.TumblerSale(self.rt)
+        task._scroll = Mock()
+        with patch.object(sell, "travel", side_effect=[297, 396, 60]):
+            for delta in (297, 396, 60):
+                task._advance(object(), delta)
+        self.assertEqual([c.args[1] for c in task._scroll.call_args_list], [-141, -188, -28])
 
     def test_four_rows_of_travel(self):
         import numpy as np
@@ -721,6 +743,13 @@ class PhedisCoinsTests(unittest.TestCase):
             result = task._spend()
         self.assertTrue(all(c.args == (FIRST_SLOT,) for c in task._buy_slot.call_args_list))
         return result, task._buy_slot.call_count
+
+    def test_missing_dialog_never_clicks_twice(self):
+        rt = FakeRT(FakeUI(dialog=False))
+        task = PhedisCoins(rt)
+        task._ocr = Mock(return_value=[])
+        self.assertTrue(task._buy_slot(FIRST_SLOT))
+        self.assertEqual(rt.clicks.count(list(DIALOG_BUY)), 1)
 
     def test_early_reward_skips_second_dialog_click(self):
         rt = FakeRT(FakeUI())
@@ -1178,6 +1207,38 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertIn("wall", fired_at)
         self.assertGreaterEqual(fired_at["wall"], 16)
         self.assertLess(fired_at["wall"], 20)
+
+    def test_blank_reward_text_is_not_a_coin_catch(self):
+        actions = Mock()
+        actions.rt.ui.asset.return_value = None
+        for text in ("点击空白", "空白区域继续"):
+            actions.rt.ui.text.return_value = text
+            self.assertEqual(Fishing(actions, "coin").state(), FishingState.UNKNOWN)
+            self.assertEqual(Fishing(actions, "home").state(), FishingState.SKIP)
+
+    def test_coin_repeated_strikes_use_right_click_exit(self):
+        actions = Mock()
+        actions.rt.stopped = False
+        actions.rt.ui.asset.return_value = None
+        fishing = Fishing(actions, "coin")
+        fishing.state = Mock(return_value=FishingState.STRIKE)
+        fishing._coin_prompt_hit = Mock(return_value=False)
+        fishing.exit_coin_fishing = Mock(return_value=True)
+        fishing._cancel_active_fishing = Mock()
+        self.assertEqual(fishing.cast(), FishingResult.NO_FISH)
+        fishing.exit_coin_fishing.assert_called_once()
+        fishing._cancel_active_fishing.assert_not_called()
+
+    def test_coin_exit_does_not_recast_behind_overlay(self):
+        actions = Mock()
+        actions.rt.stopped = False
+        actions.rt.hit.return_value = False
+        fishing = Fishing(actions, "coin")
+        fishing.switch_fishing = Mock()
+        fishing.state = Mock(return_value=FishingState.UNKNOWN)
+        with patch("navigation.fishing.time.monotonic", side_effect=[0, 4]):
+            self.assertFalse(fishing.exit_coin_fishing())
+        fishing.switch_fishing.assert_called_once()
 
     def test_coin_exit_uses_right_click_not_escape(self):
         """金币钓位收竿退出只用右键（ability_use），不按 Esc 弹确认框。"""

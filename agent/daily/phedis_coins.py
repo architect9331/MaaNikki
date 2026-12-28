@@ -455,6 +455,10 @@ class PhedisCoins:
             return None
         if self._reward_layer(frame):
             return True
+        # The first click may already have completed the transaction. Never
+        # click through an unrecognized page; let balance verification decide.
+        if not self.rt.hit("MaaNikki_Phedis_BuyDialog", image=frame):
+            return True
         if not self.rt.action("Click", target=list(DIALOG_BUY)) or not self.rt.pause(SHOP_CLICK_GAP):
             return None
         return True

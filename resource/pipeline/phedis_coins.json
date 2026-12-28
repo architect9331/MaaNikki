@@ -62,23 +62,12 @@
   "MaaNikki_Phedis_ToyShop": {
     "recognition": "OCR",
     "roi": [
-      900,
-      60,
-      320,
-      65
+      890,
+      78,
+      225,
+      40
     ],
-    "expected": "分享快乐玩具屋|概率详情|家具盲盒",
-    "action": "DoNothing"
-  },
-  "MaaNikki_Phedis_ItemDetail": {
-    "recognition": "OCR",
-    "roi": [
-      690,
-      560,
-      230,
-      120
-    ],
-    "expected": "趣巧偶|已拥有",
+    "expected": "分享快乐玩具屋",
     "action": "DoNothing"
   },
   "MaaNikki_Phedis_BuyDialog": {
@@ -90,28 +79,6 @@
       470
     ],
     "expected": "购买数量|今日剩余|合计",
-    "action": "DoNothing"
-  },
-  "MaaNikki_Phedis_Buy": {
-    "recognition": "OCR",
-    "roi": [
-      0,
-      0,
-      1280,
-      720
-    ],
-    "expected": "^购买$",
-    "action": "DoNothing"
-  },
-  "MaaNikki_Phedis_Confirm": {
-    "recognition": "OCR",
-    "roi": [
-      0,
-      0,
-      1280,
-      720
-    ],
-    "expected": "^确认$",
     "action": "DoNothing"
   },
   "MaaNikki_Phedis_BuyMode": {
