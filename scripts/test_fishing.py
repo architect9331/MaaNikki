@@ -40,11 +40,21 @@ class FishingTests(unittest.TestCase):
         fish.press.assert_not_called()
         home = self.fishing("home")
         home.prepare_home = Mock(return_value=True)
+        home.state = Mock(return_value=FishingState.UNKNOWN)
+        home.ui.star_collect_world_ready.return_value = False
         home.ui.leave_star_collect.return_value = True
         self.assertTrue(home.run())
         self.assertEqual(home.cast.call_count, 5)
         home.ui.leave_star_collect.assert_called_once_with()
         home.press.assert_not_called()
+
+    def test_home_exit_cancels_active_fishing_and_skips_toggle_when_in_world(self):
+        home = self.fishing("home")
+        home.state = Mock(side_effect=[FishingState.PULL_LINE, FishingState.UNKNOWN])
+        home.ui.star_collect_world_ready.return_value = True
+        home.exit_home()
+        home.press.assert_called_once_with("menu", 0.5)
+        home.ui.leave_star_collect.assert_not_called()
 
     def test_count_validation_happens_before_ability_or_input(self):
         self.assertEqual(cast_count(" 7 ", 3), 7)
