@@ -330,6 +330,8 @@ pub struct MaaState {
     pub instances: Mutex<HashMap<String, InstanceRuntime>>,
     /// 前置程序停止请求（用于中断等待退出）
     pub pre_action_stop_requests: Mutex<HashSet<String>>,
+    /// 正在运行中的 pretask 子进程计数（按实例 ID 隔离，用于外部停机同步等待回收）
+    pub active_pretasks: Mutex<HashMap<String, usize>>,
     /// Controller 连接池：按实例与配置隔离复用 MaaControllerHandle，避免跨实例 stop 互相污染
     pub controller_pool: Mutex<HashMap<(String, ControllerConfig), Controller>>,
     /// 缓存的 ADB 设备列表（全局共享，避免重复搜索）

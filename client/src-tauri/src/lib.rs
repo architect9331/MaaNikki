@@ -209,19 +209,60 @@ pub fn run() {
 
                 web_server::set_web_server_enabled(web_server_enabled);
 
+                // --control-file 使用独立的最小权限 127.0.0.1:0 控制服务，
+                // 完全不启用或干扰常规 WebUI（不修改 webServerEnabled / allowLanAccess）。
+                let cli = commands::system::init_cli();
+                let control_session = if let Some(control_path) = cli.control_file.clone() {
+                    let (instance_id, instance_name) =
+                        automation_contract::resolve_control_instance(
+                            &settings,
+                            cli.autostart,
+                            cli.instance.as_deref(),
+                        );
+                    if instance_id.is_empty() || instance_name.is_empty() {
+                        log::warn!(
+                            "跳过启动控制服务：未能从当前配置解析出唯一实例（需 --autostart 与已存在的唯一实例）"
+                        );
+                        None
+                    } else {
+                        match automation_contract::ControlSession::new(
+                            control_path,
+                            instance_id,
+                            instance_name,
+                        ) {
+                            Ok(session) => Some(Arc::new(session)),
+                            Err(err) => {
+                                log::error!("初始化控制文件会话失败: {err}");
+                                None
+                            }
+                        }
+                    }
+                } else {
+                    None
+                };
+
                 drop(settings);
 
                 if web_server_enabled {
+                    let maa_for_web = maa_clone.clone();
+                    let app_for_web = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         web_server::start_web_server(
                             cfg_clone,
-                            maa_clone,
-                            app_handle,
+                            maa_for_web,
+                            app_for_web,
                             ws_clone,
                             web_port,
                             allow_lan_access,
                         )
                         .await;
+                    });
+                }
+
+                if let Some(session) = control_session {
+                    tauri::async_runtime::spawn(async move {
+                        web_server::control::start_control_server(maa_clone, app_handle, session)
+                            .await;
                     });
                 }
             }
@@ -474,6 +515,7 @@ pub fn run() {
                     drop(instances);
                     drop(pool);
                 }
+                automation_contract::cleanup_control_file();
                 commands::telemetry::on_app_exit();
             }
         });

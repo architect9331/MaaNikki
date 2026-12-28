@@ -4,6 +4,7 @@
 //! 以避免扩大现有模块依赖环。
 
 use chrono::{DateTime, Duration, Local, SecondsFormat, Utc};
+use ring::constant_time::verify_slices_are_equal;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -68,8 +69,10 @@ pub struct FinalizeRunRequest {
 }
 
 static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
+static EXTERNAL_STOP_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static RUN_REPORT_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 static CLI_INSTANCE_NAME: OnceLock<Option<String>> = OnceLock::new();
+static PUBLISHED_CONTROL_FILE: OnceLock<(PathBuf, u32, String)> = OnceLock::new();
 static PROCESS_STARTED_AT: OnceLock<String> = OnceLock::new();
 static REPORT_SNAPSHOT_PROVIDER: OnceLock<Arc<dyn Fn() -> ReportDataSnapshot + Send + Sync>> =
     OnceLock::new();
@@ -99,9 +102,217 @@ pub struct ReportDataSnapshot {
     pub game_day: String,
 }
 
+/// 控制发现文件契约（`--control-file`，schema_version: 1）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlInfo {
+    pub schema_version: u32,
+    pub pid: u32,
+    pub webserver_port: u16,
+    pub stop_token: String,
+    pub instance_id: String,
+    pub instance_name: String,
+}
+
+/// 单次 `--control-file` 运行时控制会话（持有私有令牌与路径，避免字段泄漏）。
+#[derive(Debug, Clone)]
+pub struct ControlSession {
+    path: PathBuf,
+    stop_token: String,
+    instance_id: String,
+    instance_name: String,
+}
+
+impl ControlSession {
+    pub fn new(
+        path: PathBuf,
+        instance_id: String,
+        instance_name: String,
+    ) -> Result<Self, String> {
+        let stop_token = generate_stop_token_hex()?;
+        Ok(Self {
+            path,
+            stop_token,
+            instance_id,
+            instance_name,
+        })
+    }
+
+    pub fn from_token(
+        path: PathBuf,
+        stop_token: String,
+        instance_id: String,
+        instance_name: String,
+    ) -> Self {
+        Self {
+            path,
+            stop_token,
+            instance_id,
+            instance_name,
+        }
+    }
+
+    /// 绑定动态回环端口且确认目标实例后才发布控制文件，并在落盘成功后才登记归属清理信息。
+    pub fn publish(&self, port: u16) -> Result<(), String> {
+        if self.instance_id.is_empty() || self.instance_name.is_empty() {
+            return Err("未能确定自动执行实例，跳过写入控制文件".to_string());
+        }
+        let info = self.build_info(port);
+        write_control_info(&self.path, &info)?;
+        let _ = PUBLISHED_CONTROL_FILE.set((self.path.clone(), info.pid, self.stop_token.clone()));
+        Ok(())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn stop_token(&self) -> &str {
+        &self.stop_token
+    }
+
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    pub fn instance_name(&self) -> &str {
+        &self.instance_name
+    }
+
+    pub fn build_info(&self, webserver_port: u16) -> ControlInfo {
+        ControlInfo {
+            schema_version: 1,
+            pid: std::process::id(),
+            webserver_port,
+            stop_token: self.stop_token.clone(),
+            instance_id: self.instance_id.clone(),
+            instance_name: self.instance_name.clone(),
+        }
+    }
+}
+
+/// 生成 32 字节（64 位小写 hex）一次性随机停机令牌（基于 `ring::rand::SystemRandom`）。
+pub fn generate_stop_token_hex() -> Result<String, String> {
+    random_hex(32)
+}
+
+/// 常量时间令牌比对（基于 `ring::constant_time::verify_slices_are_equal`，拒绝空字符串）。
+pub fn constant_time_eq(expected: &str, actual: &str) -> bool {
+    !expected.is_empty()
+        && verify_slices_are_equal(expected.as_bytes(), actual.as_bytes()).is_ok()
+}
+
+/// 将 `ControlInfo v1` 原子写入控制文件（Unix 强制 `0o600` 权限，防符号链接与临时文件抢占）。
+pub fn write_control_info(path: &Path, info: &ControlInfo) -> Result<(), String> {
+    write_json_atomic_with_options(path, info, true)
+}
+
+fn cleanup_control_file_in(path: &Path, expected_pid: u32, expected_token: &str) {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            log::warn!("检查控制文件元数据失败 ({}): {err}", path.display());
+            return;
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        log::warn!("跳过清理非普通控制文件 ({})", path.display());
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        log::warn!("读取控制文件归属校验失败，跳过删除 ({})", path.display());
+        return;
+    };
+    let Ok(info) = serde_json::from_str::<ControlInfo>(&raw) else {
+        log::warn!("控制文件格式不匹配，跳过删除 ({})", path.display());
+        return;
+    };
+    if info.pid != expected_pid || !constant_time_eq(expected_token, &info.stop_token) {
+        log::warn!(
+            "控制文件归属不匹配（file_pid={}, self_pid={}），拒绝删除 ({})",
+            info.pid,
+            expected_pid,
+            path.display()
+        );
+        return;
+    }
+    if let Err(err) = std::fs::remove_file(path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            log::warn!("清理控制文件失败 ({}): {err}", path.display());
+        }
+    }
+}
+
+/// 删除本进程已发布的控制文件（先校验非符号链接且 `pid` 与 `stop_token` 均匹配，避免误删他进程文件）。
+pub fn cleanup_control_file() {
+    let Some((path, expected_pid, expected_token)) = PUBLISHED_CONTROL_FILE.get() else {
+        return;
+    };
+    cleanup_control_file_in(path, *expected_pid, expected_token);
+}
+
+/// 按与前端 `selectStartupInstance` 一致的语义解析控制文件所需的 `(instance_id, instance_name)`。
+///
+/// 仅在 `--autostart` 模式下生效 `--instance`；若配置尚未初始化（首次启动 `instances` 为空）
+/// 或实例不存在/重名，返回空 `instance_id` 以便上层跳过发布无效控制文件。
+pub fn resolve_control_instance(
+    config: &Value,
+    autostart: bool,
+    cli_instance: Option<&str>,
+) -> (String, String) {
+    let instances = config.get("instances").and_then(Value::as_array);
+    let effective_cli_instance = if autostart { cli_instance } else { None };
+    if let Some(target_name) = effective_cli_instance {
+        if let Some(list) = instances {
+            let matches: Vec<&Value> = list
+                .iter()
+                .filter(|item| item.get("name").and_then(Value::as_str) == Some(target_name))
+                .collect();
+            if matches.len() == 1 {
+                let id = matches[0]
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                return (id, target_name.to_string());
+            }
+        }
+        return (String::new(), target_name.to_string());
+    }
+
+    if let Some(default_id) = config
+        .get("settings")
+        .and_then(|s| s.get("autoStartInstanceId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        let name = instances
+            .and_then(|list| {
+                list.iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(default_id))
+                    .and_then(|item| item.get("name").and_then(Value::as_str))
+            })
+            .unwrap_or("")
+            .to_string();
+        return (default_id.to_string(), name);
+    }
+
+    (String::new(), String::new())
+}
+
 /// 单次退出闸门：保证并发或重复出口只执行一次收口与进程退出。
 pub fn try_begin_exit() -> bool {
     !EXIT_STARTED.swap(true, Ordering::SeqCst)
+}
+
+/// 标记外部 `POST /api/system/stop-and-quit` 停机接管（幂等单次，防止重复停机任务与前端收口竞态）。
+pub fn try_begin_external_stop() -> bool {
+    !EXTERNAL_STOP_IN_PROGRESS.swap(true, Ordering::SeqCst)
+}
+
+/// 查询当前是否已由外部 `stop-and-quit` 接管收尾。
+pub fn is_external_stop_in_progress() -> bool {
+    EXTERNAL_STOP_IN_PROGRESS.load(Ordering::SeqCst)
 }
 
 /// 配置 `--run-report` 输出路径。
@@ -654,6 +865,7 @@ pub fn finalize_with_report(
         Ok(None) => {}
         Err(err) => log::error!("failed to write run report: {err}"),
     }
+    cleanup_control_file();
 
     log::info!(
         "finalize_autostart_run: outcome={} exit_code={} instance={:?} failed_tasks={} message={}",
@@ -673,6 +885,13 @@ pub fn finalize_autostart_run(
     app: tauri::AppHandle,
     request: FinalizeRunRequest,
 ) -> Result<i32, String> {
+    if is_external_stop_in_progress() {
+        log::info!(
+            "finalize_autostart_run deferred to external stop-and-quit (ignored frontend outcome={})",
+            request.outcome.as_str()
+        );
+        return Ok(RunOutcome::Cancelled.exit_code());
+    }
     finalize_with_report(&app, request)
 }
 
@@ -942,5 +1161,113 @@ mod tests {
         assert_eq!(report.instance_name, "unknown");
         assert_eq!(report.started_at, "2026-12-26T09:00:05+08:00");
         assert_eq!(report.finished_at, "2026-12-26T09:00:05+08:00");
+    }
+
+    #[test]
+    fn generate_stop_token_hex_produces_unique_64_lowercase_hex_chars() {
+        let token_a = generate_stop_token_hex().unwrap();
+        let token_b = generate_stop_token_hex().unwrap();
+        assert_eq!(token_a.len(), 64);
+        assert_eq!(token_b.len(), 64);
+        assert!(token_a
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_ne!(token_a, token_b);
+    }
+
+    #[test]
+    fn constant_time_eq_checks_exact_value_and_rejects_empty() {
+        assert!(constant_time_eq("abcdef0123", "abcdef0123"));
+        assert!(!constant_time_eq("abcdef0123", "abcdef0124"));
+        assert!(!constant_time_eq("abcdef0123", "abcdef012"));
+        assert!(!constant_time_eq("", ""));
+    }
+
+    #[test]
+    fn resolve_control_instance_respects_autostart_and_handles_edge_cases() {
+        let config = json!({
+            "instances": [
+                { "id": "id-1", "name": "全套日常" },
+                { "id": "id-2", "name": "重名" },
+                { "id": "id-3", "name": "重名" },
+                { "id": "id-4", "name": "活动" }
+            ],
+            "settings": { "autoStartInstanceId": "id-1" }
+        });
+        assert_eq!(
+            resolve_control_instance(&config, true, Some("全套日常")),
+            ("id-1".to_string(), "全套日常".to_string())
+        );
+        assert_eq!(
+            resolve_control_instance(&config, true, Some("重名")),
+            (String::new(), "重名".to_string())
+        );
+        assert_eq!(
+            resolve_control_instance(&config, true, Some("不存在")),
+            (String::new(), "不存在".to_string())
+        );
+        assert_eq!(
+            resolve_control_instance(&config, true, None),
+            ("id-1".to_string(), "全套日常".to_string())
+        );
+        assert_eq!(
+            resolve_control_instance(&config, false, Some("活动")),
+            ("id-1".to_string(), "全套日常".to_string())
+        );
+    }
+
+    #[test]
+    fn write_and_cleanup_control_info_verify_pid_and_token_ownership() {
+        let dir = std::env::temp_dir().join(format!(
+            "maanikki-control-info-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("ctrl").join("control.json");
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let session = ControlSession::from_token(
+            path.clone(),
+            token.to_string(),
+            "r4zjq9d".to_string(),
+            "全套日常".to_string(),
+        );
+        let info = session.build_info(12701);
+        write_control_info(&path, &info).unwrap();
+
+        let read_back: ControlInfo =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(read_back.schema_version, 1);
+        assert_eq!(read_back.webserver_port, 12701);
+        assert_eq!(read_back.instance_id, "r4zjq9d");
+        assert_eq!(read_back.instance_name, "全套日常");
+
+        // PID 或 token 不匹配时拒绝误删
+        cleanup_control_file_in(&path, info.pid.wrapping_add(1), token);
+        assert!(path.is_file());
+        cleanup_control_file_in(
+            &path,
+            info.pid,
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        );
+        assert!(path.is_file());
+
+        // PID 与 token 同时匹配时才删除
+        cleanup_control_file_in(&path, info.pid, token);
+        assert!(!path.exists());
+
+        // 非 ControlInfo 格式的外部文件拒绝删除
+        std::fs::write(&path, "foreign-content").unwrap();
+        cleanup_control_file_in(&path, info.pid, token);
+        assert!(path.is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_stop_gate_is_single_shot() {
+        assert!(!is_external_stop_in_progress());
+        assert!(try_begin_external_stop());
+        assert!(is_external_stop_in_progress());
+        assert!(!try_begin_external_stop());
     }
 }
