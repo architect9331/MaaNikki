@@ -15,6 +15,7 @@ import { MaterialMapCanvas, type MaterialMapCanvasHandle } from './MaterialMapCa
 
 type LoadState = 'loading' | 'ready' | 'error';
 type KindFilter = 'all' | MaterialKind;
+type SidebarView = 'materials' | 'points';
 type MapImageState =
   | { mapId: string; status: 'loading' }
   | {
@@ -24,6 +25,7 @@ type MapImageState =
   | { mapId: string; status: 'error'; error: string };
 
 const NO_POINTS: readonly MaterialPoint[] = [];
+const POINT_PAGE_SIZE = 48;
 const KIND_FILTERS: readonly { value: KindFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   ...MATERIAL_KIND_ORDER.map((kind) => ({ value: kind, label: MATERIAL_KIND_LABEL[kind] })),
@@ -35,16 +37,6 @@ function formatNumber(value: number): string {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-async function loadMapImage(source: MaterialMapImageSource): Promise<HTMLImageElement> {
-  const base64 = await invoke<string>('read_local_file_base64', { filename: source.path });
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const next = new Image();
-    next.onload = () => resolve(next);
-    next.onerror = () => reject(new Error('无法解码地图底图文件。'));
-    next.src = `data:${source.mime};base64,${base64}`;
-  });
 }
 
 /**
@@ -65,7 +57,12 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
   const [selectedMaterialIds, setSelectedMaterialIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedPoint, setSelectedPoint] = useState<MaterialPoint | null>(null);
   const [inspectPoints, setInspectPoints] = useState<readonly MaterialPoint[] | null>(null);
+  const [sidebarView, setSidebarView] = useState<SidebarView>('materials');
+  const [pointPage, setPointPage] = useState(0);
   const canvas = useRef<MaterialMapCanvasHandle>(null);
+  const pointDetailsCloseRef = useRef<HTMLButtonElement>(null);
+  const pointListTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const focusPointDetailsRef = useRef(false);
 
   const [imageState, setImageState] = useState<MapImageState | null>(null);
   const [imageReloadNonce, setImageReloadNonce] = useState(0);
@@ -118,62 +115,62 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     const imageMapId = currentMap.id;
     const images = resolveMaterialMapImages(currentMap);
     setImageState({ mapId: imageMapId, status: 'loading' });
-    let previewReady: HTMLImageElement | null = null;
-    let colorReady: HTMLImageElement | null = null;
-    let previewSettled = false;
-    let colorSettled = !images.color;
-    let previewError: string | null = null;
-    let colorError: string | null = null;
-    const publish = () => {
-      if (cancelled) return;
-      if (colorReady) {
-        previewReady = null;
-        setImageState({ mapId: imageMapId, status: 'ready', image: colorReady, variant: 'color', colorError: null });
-      } else if (previewReady) {
-        // Keep the transparent legacy preview usable while the larger color file is decoding or
-        // when it is unavailable; only surface a retry warning once the color attempt has failed.
+    let activeImage: HTMLImageElement | null = null;
+    const decode = async (source: MaterialMapImageSource): Promise<HTMLImageElement> => {
+      const base64 = await invoke<string>('read_local_file_base64', { filename: source.path });
+      if (cancelled) throw new Error('地图已切换。');
+      return new Promise<HTMLImageElement>((resolve, reject) => {
+        const next = new Image();
+        activeImage = next;
+        next.onload = () => {
+          next.onload = null;
+          next.onerror = null;
+          resolve(next);
+        };
+        next.onerror = () => {
+          next.onload = null;
+          next.onerror = null;
+          reject(new Error('无法解码地图底图文件。'));
+        };
+        next.src = `data:${source.mime};base64,${base64}`;
+      });
+    };
+    // Decode only one image at a time. The 11264×7168 color artwork already needs ~308 MiB
+    // while decoding; loading the legacy preview simultaneously would roughly double the peak.
+    const loadFallback = async (colorError: string | null) => {
+      try {
+        const decoded = await decode(images.fallback);
+        if (cancelled) return;
         setImageState({
-          mapId: imageMapId, status: 'ready', image: previewReady, variant: 'preview',
-          colorError: colorSettled ? colorError : null,
+          mapId: imageMapId, status: 'ready', image: decoded, variant: 'preview', colorError,
         });
-      } else if (previewSettled && colorSettled) {
+      } catch (error: unknown) {
+        if (cancelled) return;
         setImageState({
           mapId: imageMapId, status: 'error',
-          error: colorError ?? previewError ?? '地图底图加载失败。',
+          error: colorError ?? errorText(error),
         });
       }
     };
-
-    void loadMapImage(images.fallback).then((decoded) => {
-      if (cancelled || colorReady) return;
-      previewReady = decoded;
-      previewSettled = true;
-      publish();
-    }).catch((error: unknown) => {
-      if (cancelled || colorReady) return;
-      previewSettled = true;
-      previewError = errorText(error);
-      publish();
-    });
     if (images.color) {
-      void loadMapImage(images.color).then((decoded) => {
-        if (cancelled || colorReady) return;
-        colorReady = decoded;
-        colorSettled = true;
-        colorError = null;
-        previewReady = null;
-        publish();
+      void decode(images.color).then((decoded) => {
+        if (cancelled) return;
+        setImageState({ mapId: imageMapId, status: 'ready', image: decoded, variant: 'color', colorError: null });
       }).catch((error: unknown) => {
-        if (cancelled || colorReady) return;
-        colorSettled = true;
-        colorError = errorText(error);
-        publish();
+        if (cancelled) return;
+        void loadFallback(errorText(error));
       });
+    } else {
+      void loadFallback(null);
     }
     return () => {
       cancelled = true;
-      previewReady = null;
-      colorReady = null;
+      if (activeImage) {
+        activeImage.onload = null;
+        activeImage.onerror = null;
+        activeImage.src = '';
+        activeImage = null;
+      }
     };
   }, [currentMap, imageReloadNonce]);
 
@@ -252,6 +249,15 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
       .sort((a, b) => b.points.length - a.points.length || a.condition.localeCompare(b.condition, 'zh-Hans-CN'));
   }, [inspectPoints]);
   const totalCatalogPoints = useMemo(() => Object.values(spawnersByMap).reduce((sum, list) => sum + list.length, 0), [spawnersByMap]);
+  const pointPageCount = Math.max(1, Math.ceil(displayedPoints.length / POINT_PAGE_SIZE));
+  const currentPointPage = Math.min(pointPage, pointPageCount - 1);
+  const pointPageStart = currentPointPage * POINT_PAGE_SIZE;
+  const pointPageEnd = Math.min(displayedPoints.length, pointPageStart + POINT_PAGE_SIZE);
+  const pagePoints = displayedPoints.slice(pointPageStart, pointPageEnd);
+
+  useEffect(() => {
+    setPointPage(0);
+  }, [displayedPoints]);
 
   const resetSelection = useCallback(() => {
     setSelectedMaterialIds(new Set());
@@ -303,7 +309,9 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     if (points && points.length > 0) setSelectedPoint(null);
   }, []);
 
-  const handleSelectPoint = useCallback((point: MaterialPoint | null) => {
+  const handleSelectPoint = useCallback((point: MaterialPoint | null, focusDetails = false) => {
+    if (!focusDetails) pointListTriggerRef.current = null;
+    focusPointDetailsRef.current = focusDetails && point !== null;
     setSelectedPoint(point);
     if (!point) return;
     setInspectPoints(null);
@@ -311,16 +319,35 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     canvas.current?.zoomToPoint(point);
   }, []);
 
+  const handleSelectPointFromList = useCallback((point: MaterialPoint, trigger: HTMLButtonElement) => {
+    pointListTriggerRef.current = trigger;
+    handleSelectPoint(point, true);
+  }, [handleSelectPoint]);
+
+  const handleClosePointDetails = useCallback(() => {
+    const trigger = pointListTriggerRef.current;
+    pointListTriggerRef.current = null;
+    focusPointDetailsRef.current = false;
+    setSelectedPoint(null);
+    if (trigger?.isConnected) trigger.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedPoint || !focusPointDetailsRef.current) return;
+    focusPointDetailsRef.current = false;
+    pointDetailsCloseRef.current?.focus();
+  }, [selectedPoint]);
+
   useEffect(() => {
     if (!inspectPoints && !selectedPoint) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (inspectPoints) setInspectPoints(null);
-      else setSelectedPoint(null);
+      else handleClosePointDetails();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inspectPoints, selectedPoint]);
+  }, [inspectPoints, selectedPoint, handleClosePointDetails]);
 
   const hiddenConditions = conditionStats.slice(2);
   const selectedPointCondition = selectedPoint?.cond?.trim() || '未标注特殊出现条件';
@@ -379,7 +406,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
                 type="search"
                 value={query}
                 onChange={(event) => handleQueryChange(event.target.value)}
-                placeholder="搜索采集物名称或编号…"
+                placeholder="搜索名称或 #编号…"
                 aria-label="搜索采集物名称或编号"
                 className="w-full rounded-lg border border-border bg-bg-primary py-2 pl-8 pr-8 text-sm text-text-primary outline-none placeholder:text-text-muted hover:border-border-strong focus:border-accent"
               />
@@ -402,18 +429,39 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               })}
             </div>
             <div className="flex items-center justify-between text-[11px] text-text-muted">
-              <span>{hasFilters ? '筛选结果' : `本图 ${mapMaterials.length} 种采集物`}</span>
+              <span>{hasSelection ? '筛选命中' : hasFilters ? '筛选结果' : `本图 ${mapMaterials.length} 种采集物`}</span>
               <span>{formatNumber(filteredPoints.length)} 个候选点位</span>
             </div>
             <div className="flex items-center gap-1.5 text-[11px] text-text-muted">
+              <span className="shrink-0">全图</span>
               <span>{MATERIAL_KIND_LABEL.plant} {formatNumber(kindCounts.plant)}</span><span>·</span>
               <span>{MATERIAL_KIND_LABEL.insect} {formatNumber(kindCounts.insect)}</span><span>·</span>
               <span>{MATERIAL_KIND_LABEL.animal} {formatNumber(kindCounts.animal)}</span><span>·</span>
               <span>{MATERIAL_KIND_LABEL.fish} {formatNumber(kindCounts.fish)}</span>
             </div>
+            {hasSelection && <div className="flex items-center justify-between rounded-md bg-bg-tertiary px-2 py-1.5 text-[11px] text-text-secondary">
+              <span>地图显示已选并集</span>
+              <span>{formatNumber(displayedPoints.length)} 个候选点位</span>
+            </div>}
+            <div className="grid grid-cols-2 gap-1 rounded-lg bg-bg-tertiary p-1 text-xs" role="group" aria-label="侧栏列表视图">
+              <button
+                type="button"
+                aria-pressed={sidebarView === 'materials'}
+                onClick={() => setSidebarView('materials')}
+                className={clsx('rounded-md px-2 py-1.5 transition-colors',
+                  sidebarView === 'materials' ? 'bg-bg-primary font-medium text-text-primary shadow-sm' : 'text-text-secondary hover:text-text-primary')}
+              >采集物</button>
+              <button
+                type="button"
+                aria-pressed={sidebarView === 'points'}
+                onClick={() => setSidebarView('points')}
+                className={clsx('rounded-md px-2 py-1.5 transition-colors',
+                  sidebarView === 'points' ? 'bg-bg-primary font-medium text-text-primary shadow-sm' : 'text-text-secondary hover:text-text-primary')}
+              >点位 {formatNumber(displayedPoints.length)}</button>
+            </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-2 py-2" aria-label="采集物列表">
+          {sidebarView === 'materials' ? <div className="flex-1 overflow-y-auto px-2 py-2" aria-label="采集物列表">
             {filteredMaterials.length === 0 ? <div className="flex flex-col items-center gap-2 px-4 py-12 text-center text-xs text-text-muted">
               <Search className="h-6 w-6" />
               <p>没有匹配的采集物</p>
@@ -439,7 +487,54 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
                 <span className={clsx('shrink-0 tabular-nums text-xs', active ? 'text-accent' : 'text-text-secondary')}>{formatNumber(entry.mapCount)}</span>
               </label>;
             })}
-          </div>
+          </div> : <>
+            <div className="flex items-start gap-1.5 border-b border-border px-3 py-2 text-[11px] leading-4 text-text-muted">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>列出地图当前显示的点位。回车选择后会放大并进入详情，按 Esc 关闭详情并回到此列表；每页 {POINT_PAGE_SIZE} 条。</span>
+            </div>
+            <div className="flex-1 overflow-y-auto px-2 py-2" role="region" aria-label="候选点位列表">
+              {pagePoints.length === 0 ? <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-xs text-text-muted">
+                <MapPin className="h-6 w-6" />
+                <p>当前没有可列出的候选点位</p>
+                <p className="leading-5">调整搜索或分类，或取消已选采集物后再试。</p>
+                <button type="button" onClick={() => setSidebarView('materials')} className="mt-1 rounded-lg border border-border px-3 py-1.5 text-text-secondary hover:bg-bg-hover hover:text-text-primary">返回采集物列表</button>
+              </div> : pagePoints.map((point, index) => {
+                const condition = point.cond?.trim() || '未标注特殊出现条件';
+                const absoluteIndex = pointPageStart + index;
+                return <button
+                  key={`${point.cid}|${point.x}|${point.y}|${point.z}|${absoluteIndex}`}
+                  type="button"
+                  aria-current={selectedPoint === point ? 'true' : undefined}
+                  title={`${point.name} #${point.cid} · ${MATERIAL_KIND_LABEL[point.kind]} · ${condition}`}
+                  onClick={(event) => handleSelectPointFromList(point, event.currentTarget)}
+                  className={clsx('flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-bg-hover',
+                    selectedPoint === point && 'bg-accent/10')}
+                >
+                  <span className="flex w-full items-center gap-2">
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: MATERIAL_KIND_COLOR[point.kind] }} />
+                    <span className="min-w-0 flex-1 truncate text-xs text-text-primary">{point.name}</span>
+                    <span className="shrink-0 text-[10px] text-text-muted">#{point.cid}</span>
+                  </span>
+                  <span className="block w-full truncate pl-4 text-[11px] text-text-muted">{MATERIAL_KIND_LABEL[point.kind]} · {condition}</span>
+                </button>;
+              })}
+            </div>
+            {pointPageCount > 1 && <div className="flex items-center justify-between gap-2 border-t border-border px-2 py-2 text-[11px] text-text-secondary">
+              <button
+                type="button"
+                disabled={currentPointPage === 0}
+                onClick={() => setPointPage(Math.max(0, currentPointPage - 1))}
+                className="rounded-md border border-border px-2 py-1 hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+              >上一页</button>
+              <span aria-live="polite" className="tabular-nums">第 {currentPointPage + 1}/{pointPageCount} 页 · {pointPageStart + 1}–{pointPageEnd}</span>
+              <button
+                type="button"
+                disabled={currentPointPage >= pointPageCount - 1}
+                onClick={() => setPointPage(Math.min(pointPageCount - 1, currentPointPage + 1))}
+                className="rounded-md border border-border px-2 py-1 hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+              >下一页</button>
+            </div>}
+          </>}
 
           <div className="border-t border-border px-3 py-2.5 text-[11px] leading-4 text-text-muted">
             <div className="flex items-start gap-1.5"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>标记来自公共采集目录，仅表示候选点位，不代表实时存在或账号内可采集状态。</span></div>
@@ -494,14 +589,14 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               onSelectPoint={handleSelectPoint}
               onInspectCluster={handleInspectCluster}
             />
-            {selectedPoint && <div className="absolute left-6 top-6 z-30 w-[min(310px,calc(100%-3rem))] rounded-xl border border-border bg-bg-primary/95 p-3.5 text-sm shadow-lg backdrop-blur">
+            {selectedPoint && <div role="dialog" aria-modal="false" aria-label="点位详情" className="absolute left-6 top-6 z-30 w-[min(310px,calc(100%-3rem))] rounded-xl border border-border bg-bg-primary/95 p-3.5 text-sm shadow-lg backdrop-blur">
               <div className="flex items-start gap-2">
                 <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: MATERIAL_KIND_COLOR[selectedPoint.kind] }} />
                 <div className="min-w-0 flex-1">
                   <h3 className="truncate font-semibold">{selectedPoint.name}</h3>
                   <p className="mt-0.5 text-[11px] text-text-muted">{MATERIAL_KIND_LABEL[selectedPoint.kind]} · 编号 {selectedPoint.cid}</p>
                 </div>
-                <button type="button" onClick={() => setSelectedPoint(null)} title="关闭点位详情" aria-label="关闭点位详情" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" /></button>
+                <button ref={pointDetailsCloseRef} type="button" onClick={handleClosePointDetails} title="关闭点位详情" aria-label="关闭点位详情" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" /></button>
               </div>
               <div className="mt-2.5 flex items-center text-xs text-text-secondary">
                 <button type="button" onClick={() => canvas.current?.zoomToPoint(selectedPoint)} className="rounded-md px-2 py-1 text-accent hover:bg-accent/10">定位放大</button>

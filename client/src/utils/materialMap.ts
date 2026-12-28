@@ -200,7 +200,18 @@ export function normalizeMaterialQuery(query: string): string {
 export function matchesMaterialQuery(name: string, id: string, query: string): boolean {
   const needle = normalizeMaterialQuery(query);
   if (!needle) return true;
-  return name.toLowerCase().includes(needle) || id === needle;
+  const idQuery = needle.startsWith('#') ? needle.slice(1) : needle;
+  return name.toLowerCase().includes(needle) || id === idQuery;
+}
+
+/**
+ * Snap a fit-relative zoom to the nearest lower quarter-octave bucket. The tiny epsilon makes the
+ * helper idempotent for already-quantized zoom values: binary floating-point log2 otherwise maps
+ * exact boundaries such as 2^(1/4) or 2^(3/4) to the preceding bucket.
+ */
+export function quantizedMaterialRelativeZoom(relativeZoom: number): number {
+  const relative = Number.isFinite(relativeZoom) && relativeZoom > 1 ? relativeZoom : 1;
+  return 2 ** (Math.floor(Math.log2(relative) * 4 + 1e-9) / 4);
 }
 
 /** Initial whole-map view. A little breathing room keeps the map frame visible. */
@@ -410,7 +421,7 @@ export function buildMaterialClusterLayer<T extends Pick<MaterialPoint, 'x' | 'y
   budget = MARKER_BUDGET,
 ): MaterialClusterLayer<T> {
   const relative = fitScale > 0 && Number.isFinite(scale) ? Math.max(1, scale / fitScale) : 1;
-  const quantizedRelativeZoom = 2 ** (Math.floor(Math.log2(relative) * 4) / 4);
+  const quantizedRelativeZoom = quantizedMaterialRelativeZoom(relative);
   const quantizedScale = fitScale * quantizedRelativeZoom;
   const globalBudget = Math.max(1, Math.ceil(budget * quantizedRelativeZoom * quantizedRelativeZoom));
   let radiusPx = MIN_CLUSTER_RADIUS;
@@ -461,7 +472,7 @@ export function buildMaterialDetailLayer<T extends Pick<MaterialPoint, 'x' | 'y'
   fitScale: number,
 ): MaterialDetailLayer<T> {
   const relative = fitScale > 0 && Number.isFinite(scale) ? Math.max(1, scale / fitScale) : 1;
-  const quantizedRelativeZoom = 2 ** (Math.floor(Math.log2(relative) * 4) / 4);
+  const quantizedRelativeZoom = quantizedMaterialRelativeZoom(relative);
   const quantizedScale = fitScale * quantizedRelativeZoom;
   const radiusPx = detailMergeRadiusPx(quantizedRelativeZoom);
   const worldRadius = radiusPx / Math.max(MIN_SCALE, quantizedScale);
@@ -483,7 +494,6 @@ export function buildRawMaterialDetailLayer<T extends Pick<MaterialPoint, 'x' | 
   scale: number,
   fitScale: number,
 ): MaterialDetailLayer<T> {
-  const relative = fitScale > 0 && Number.isFinite(scale) ? Math.max(1, scale / fitScale) : 1;
   const clusters: MaterialCluster<T>[] = [];
   const byLocation = new Map<string, MaterialCluster<T>>();
   for (const point of points) {
@@ -512,7 +522,7 @@ export function buildRawMaterialDetailLayer<T extends Pick<MaterialPoint, 'x' | 
   return {
     clusters,
     worldRadius: 0,
-    quantizedRelativeZoom: 2 ** (Math.floor(Math.log2(relative) * 4) / 4),
+    quantizedRelativeZoom: quantizedMaterialRelativeZoom(fitScale > 0 && Number.isFinite(scale) ? scale / fitScale : 1),
     radiusPx: 0,
   };
 }

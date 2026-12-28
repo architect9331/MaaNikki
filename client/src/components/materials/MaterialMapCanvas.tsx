@@ -1,5 +1,5 @@
 import {
-  forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
+  forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -11,7 +11,7 @@ import {
   buildMaterialDetailLayer, buildRawMaterialDetailLayer, clampCamera, clusterRadius,
   detailCameraForPoint, detailClusterRadius, fitCamera, formatCompactCount,
   growMaterialClusterLayer, isMaterialDetailZoom, isMaterialRawPointZoom, maxScaleFor, panCameraBy,
-  visibleMaterialClusters, wheelZoomFactor, zoomCameraAt,
+  quantizedMaterialRelativeZoom, visibleMaterialClusters, wheelZoomFactor, zoomCameraAt,
   type MapCamera, type MapViewport, type MaterialCluster, type MaterialClusterLayer,
   type MaterialDetailLayer, type MaterialKind, type MaterialMapImageVariant, type MaterialMapInfo,
   type MaterialPoint, type ScreenMaterialCluster,
@@ -114,6 +114,8 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
   const drag = useRef<{ pointerId: number; startX: number; startY: number; lastX: number; lastY: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [hover, setHover] = useState<HoverCard | null>(null);
+  const [tooltipPosition, setTooltipPosition] = useState<{ left: number; top: number } | null>(null);
+  const tooltip = useRef<HTMLDivElement>(null);
   const [dark, setDark] = useState(false);
 
   const maxScale = useMemo(
@@ -124,21 +126,25 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
 
   const currentScale = camera?.scale ?? fitScale;
   const relativeZoom = fitScale > 0 ? currentScale / fitScale : 1;
-  const quantizedTier = Math.max(0, Math.floor(Math.log2(Math.max(1, relativeZoom)) * 4));
+  const quantizedRelativeZoom = quantizedMaterialRelativeZoom(relativeZoom);
   const detailMode = isMaterialDetailZoom(currentScale, fitScale);
   const rawPointMode = isMaterialRawPointZoom(currentScale, fitScale);
-  const quantizedScale = fitScale * 2 ** (quantizedTier / 4);
+  const quantizedScale = fitScale * quantizedRelativeZoom;
   const baseClusterLayer = useMemo(
     () => detailMode ? null : buildMaterialClusterLayer(points, quantizedScale, fitScale, MARKER_BUDGET),
     [detailMode, points, quantizedScale, fitScale],
   );
   const detailClusterLayer = useMemo<MaterialDetailLayer<MaterialPoint> | null>(
-    () => detailMode
-      ? (rawPointMode
-          ? buildRawMaterialDetailLayer(points, quantizedScale, fitScale)
-          : buildMaterialDetailLayer(points, quantizedScale, fitScale))
+    () => detailMode && !rawPointMode
+      ? buildMaterialDetailLayer(points, quantizedScale, fitScale)
       : null,
     [detailMode, rawPointMode, points, quantizedScale, fitScale],
+  );
+  const rawDetailLayer = useMemo<MaterialDetailLayer<MaterialPoint> | null>(
+    // Raw locations do not merge by proximity, so this layer is independent of zoom and should
+    // not be rebuilt while the camera glides through the 6×–30× buckets.
+    () => rawPointMode ? buildRawMaterialDetailLayer(points, 1, 1) : null,
+    [rawPointMode, points],
   );
 
   const stopCameraAnimation = useCallback(() => {
@@ -231,6 +237,25 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     setHover(null);
   }, [points, map.id]);
 
+  useLayoutEffect(() => {
+    if (!hover) {
+      setTooltipPosition(null);
+      return;
+    }
+    const element = tooltip.current;
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    const margin = 8;
+    const gap = 12;
+    const left = Math.max(margin, Math.min(viewport.width - margin - rect.width, hover.x - rect.width / 2));
+    let top = hover.y - rect.height - gap;
+    if (top < margin) top = hover.y + gap;
+    top = Math.max(margin, Math.min(viewport.height - margin - rect.height, top));
+    setTooltipPosition((previous) => previous && previous.left === left && previous.top === top
+      ? previous
+      : { left, top });
+  }, [hover, viewport.width, viewport.height]);
+
   const zoomToPoint = useCallback((point: MaterialPoint) => {
     const liveViewport = measureViewport() ?? viewport;
     if (liveViewport.width < 2 || liveViewport.height < 2) return;
@@ -249,8 +274,9 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
   const activeClusterView = useCallback((): ScreenMaterialCluster<MaterialPoint>[] => {
     if (!camera) return [];
     if (detailMode) {
-      return detailClusterLayer
-        ? visibleMaterialClusters(detailClusterLayer.clusters, camera, viewport, 22)
+      const layer = rawPointMode ? rawDetailLayer : detailClusterLayer;
+      return layer
+        ? visibleMaterialClusters(layer.clusters, camera, viewport, 22)
         : [];
     }
     if (!baseClusterLayer) return [];
@@ -269,7 +295,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
       guard += 1;
     }
     return visible;
-  }, [camera, viewport, detailMode, detailClusterLayer, baseClusterLayer, points, fitScale]);
+  }, [camera, viewport, detailMode, rawPointMode, rawDetailLayer, detailClusterLayer, baseClusterLayer, points, fitScale]);
 
   const draw = useCallback(() => {
     const element = canvas.current;
@@ -578,9 +604,9 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
   return <div ref={wrapper} className="relative h-full w-full overflow-hidden rounded-xl border border-border bg-bg-tertiary">
     <canvas
       ref={canvas}
-      className={clsx('block h-full w-full touch-none outline-none', dragging ? 'cursor-grabbing' : hover ? 'cursor-pointer' : 'cursor-grab')}
+      className={clsx('block h-full w-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', dragging ? 'cursor-grabbing' : hover ? 'cursor-pointer' : 'cursor-grab')}
       tabIndex={0}
-      aria-label={`${map.title}采集物地图：拖动平移、滚轮缩放；数字气泡表示聚合点位数量，放大超过6倍后显示点状候选位置`}
+      aria-label={`${map.title}采集物地图：拖动平移、滚轮缩放，也可用加减键缩放、数字0键复位；数字气泡表示聚合点位数量，放大超过6倍后显示点状候选位置。键盘或读屏用户可从左侧点位列表逐一查看候选点位`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -625,9 +651,15 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     <div className="pointer-events-none absolute bottom-3 right-3 rounded-md bg-bg-primary/85 px-2 py-1 font-mono text-[11px] text-text-muted backdrop-blur">{zoomRatio.toFixed(1)}×</div>
 
     {hover && <div
+      ref={tooltip}
       role="tooltip"
-      className="pointer-events-none absolute z-10 w-max max-w-[280px] -translate-x-1/2 -translate-y-full rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs shadow-lg"
-      style={{ left: Math.max(90, Math.min(viewport.width - 90, hover.x)), top: Math.max(72, hover.y - 14) }}
+      className="pointer-events-none absolute z-10 w-max rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs shadow-lg"
+      style={{
+        left: tooltipPosition?.left ?? 0,
+        top: tooltipPosition?.top ?? 0,
+        maxWidth: Math.max(80, viewport.width - 16),
+        visibility: tooltipPosition ? 'visible' : 'hidden',
+      }}
     >
       <div className="font-semibold text-text-primary">{hover.title}</div>
       {hover.lines.map((line, index) => <div key={index} className="mt-0.5 text-text-secondary">{line}</div>)}

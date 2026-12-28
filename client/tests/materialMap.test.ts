@@ -26,6 +26,7 @@ import {
   MARKER_BUDGET,
   maxScaleFor,
   panCameraBy,
+  quantizedMaterialRelativeZoom,
   resolveMaterialMapImages,
   visibleMaterialClusters,
   wheelZoomFactor,
@@ -68,6 +69,10 @@ test('采集物搜索按名称包含匹配，也允许按编号查找', () => {
   assert.equal(matchesMaterialQuery('珠链蝶', '74', ''), true);
   assert.equal(matchesMaterialQuery('珠链蝶', '74', '  珠链 '), true);
   assert.equal(matchesMaterialQuery('珠链蝶', '74', '74'), true);
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', '#74'), true);
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', ' #74 '), true);
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', '#'), false);
+  assert.equal(matchesMaterialQuery('珠链蝶', '74', '#174'), false);
   assert.equal(matchesMaterialQuery('珠链蝶', '74', '74号'), false);
   assert.equal(matchesMaterialQuery('珠链蝶', '74', '蝴蝶'), false);
 });
@@ -149,6 +154,40 @@ test('滚轮步长有界、方向正确', () => {
   assert.ok(wheelZoomFactor(100000) >= 1 / 1.15 - 1e-12);
   assert.ok(Math.abs(wheelZoomFactor(-100) * wheelZoomFactor(100) - 1) < 1e-12);
 
+});
+
+test('细节层缩放按四分之一倍频程量化，桶边界稳定且映射幂等', () => {
+  for (const relative of [1, 1.05, 1.18, 2 ** 0.25, 1.5, 2, 2 ** 0.5, 2 ** 0.75, 3, 4, 15.9, 16, 29.9, 30, 31.9]) {
+    const quantized = quantizedMaterialRelativeZoom(relative);
+    assert.equal(quantizedMaterialRelativeZoom(quantized), quantized);
+    assert.ok(quantized <= relative + 1e-12);
+    assert.ok(relative / quantized < 2 ** 0.25 + 1e-12);
+  }
+  assert.equal(quantizedMaterialRelativeZoom(2 ** 0.25), 2 ** 0.25);
+  assert.equal(quantizedMaterialRelativeZoom(2 ** 0.5), 2 ** 0.5);
+  assert.equal(quantizedMaterialRelativeZoom(2 ** 0.75), 2 ** 0.75);
+  assert.equal(quantizedMaterialRelativeZoom(30), 2 ** (19 / 4));
+  assert.equal(quantizedMaterialRelativeZoom(29.9), quantizedMaterialRelativeZoom(30));
+  assert.equal(quantizedMaterialRelativeZoom(Number.NaN), 1);
+  assert.equal(quantizedMaterialRelativeZoom(Number.POSITIVE_INFINITY), 1);
+  assert.equal(quantizedMaterialRelativeZoom(0.5), 1);
+
+  const miraland: MaterialMapInfo = {
+    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+  };
+  const fit = fitCamera(viewport, miraland).scale;
+  const candidates = [point(11000, 7000), point(11030, 7000)];
+  const atSix = buildMaterialDetailLayer(candidates, fit * 6, fit);
+  const atSixteen = buildMaterialDetailLayer(candidates, fit * 16, fit);
+  const atTwentyNine = buildMaterialDetailLayer(candidates, fit * 29.9, fit);
+  const atThirty = buildMaterialDetailLayer(candidates, fit * 30, fit);
+  assert.equal(atSix.quantizedRelativeZoom, 2 ** (5 / 2));
+  assert.equal(atSixteen.quantizedRelativeZoom, 16);
+  assert.equal(atTwentyNine.quantizedRelativeZoom, quantizedMaterialRelativeZoom(30));
+  assert.equal(atThirty.radiusPx, atTwentyNine.radiusPx);
+  assert.equal(atThirty.worldRadius, atTwentyNine.worldRadius);
+  assert.deepEqual(atThirty.clusters, atTwentyNine.clusters);
+  assert.ok(atSix.radiusPx > atThirty.radiusPx);
 });
 
 test('单个候选点仍定位到满额倍率', () => {
