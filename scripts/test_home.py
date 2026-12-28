@@ -36,7 +36,9 @@ class HomeTests(unittest.TestCase):
         fish.home_exhausted = Mock(return_value=False)
         fish.ui.preserve_cursor.return_value = nullcontext()
         fish.ui.enter_page.return_value = True
+        fish.ui.star_collect_world_ready.return_value = False
         fish.ui.leave_star_collect.return_value = True
+        fish.ui.text.return_value = ""
         self.now = 0
         def wait(seconds):
             self.now += seconds
@@ -74,10 +76,10 @@ class HomeTests(unittest.TestCase):
     def test_fifth_strike_ends_fishing_without_another_strike_input(self):
         fish = self.fishing()
         fish.ui.asset.return_value = None
-        fish.state = Mock(side_effect=[FishingState.FINISH]+[FishingState.STRIKE]*5)
+        fish.state = Mock(side_effect=[FishingState.FINISH] + [FishingState.STRIKE] * 6 + [FishingState.UNKNOWN])
         with patch("navigation.fishing.time.monotonic", side_effect=lambda: self.now):
             self.assertEqual(fish.cast(), FishingResult.NO_FISH)
-        self.assertEqual([c.args[0] for c in fish.press.call_args_list], [83]*4)
+        self.assertEqual([c.args[0] for c in fish.press.call_args_list], [83] * 4 + ["menu"])
 
     def test_brief_unrecognized_transition_does_not_enter_reward_handler(self):
         fish = self.fishing()
@@ -135,6 +137,7 @@ class HomeTests(unittest.TestCase):
     def test_at_most_five_casts_and_second_candidate_skips_even_zero_catches(self):
         fish = self.fishing()
         fish.ui.asset.return_value = [1, 2, 3, 4]
+        fish.state = Mock(return_value=FishingState.UNKNOWN)
         def fake_cast():
             fish.materials.setdefault("陨星", 0)
             return FishingResult.SUCCESS
@@ -153,6 +156,7 @@ class HomeTests(unittest.TestCase):
         fish.ui.roi.return_value = [1083, 583, 40, 40]
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         fish.rt.capture.return_value = frame
+        fish.state = Mock(return_value=FishingState.UNKNOWN)
         fish.cast = Mock()
         self.assertTrue(fish.run())
         fish.rt.diagnostic.assert_called_once_with(
