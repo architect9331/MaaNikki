@@ -72,82 +72,94 @@
       "y": 3954.62
     },
     {
+      "jump": false,
+      "radius": 1,
+      "x": 4028.56,
+      "y": 3950.23
+    },
+    {
+      "jump": false,
+      "radius": 0.6,
+      "x": 4028.03,
+      "y": 3950.82
+    },
+    {
       "jump": true,
       "radius": 1,
-      "x": 4028.96,
-      "y": 3951.52
+      "x": 3997.22,
+      "y": 3977.53
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 103.2
+      },
+      "radius": 0.5,
+      "x": 3997.78,
+      "y": 3980.97
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 184.4
+      },
+      "radius": 0.5,
+      "x": 4004.07,
+      "y": 3991.47
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 241.8
+      },
+      "radius": 0.5,
+      "x": 3998.62,
+      "y": 4002.47
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 299.1
+      },
+      "radius": 0.5,
+      "x": 3987.18,
+      "y": 4003.72
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 351.2
+      },
+      "radius": 0.5,
+      "x": 3979.47,
+      "y": 3993.07
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 49.4
+      },
+      "radius": 0.5,
+      "x": 3983.72,
+      "y": 3982.62
     },
     {
       "jump": false,
       "radius": 1,
-      "x": 4000.39,
-      "y": 3979.68
-    },
-    {
-      "action": "fishing_coin",
-      "jump": false,
-      "params": {
-        "cast_count": 1,
-        "facing_heading": 97.9
-      },
-      "radius": 0.5,
-      "x": 3998.88,
-      "y": 3981.62
-    },
-    {
-      "action": "fishing_coin",
-      "jump": false,
-      "params": {
-        "cast_count": 1,
-        "facing_heading": 187.9
-      },
-      "radius": 0.5,
-      "x": 4004.68,
-      "y": 3992.72
-    },
-    {
-      "action": "fishing_coin",
-      "jump": false,
-      "params": {
-        "cast_count": 1,
-        "facing_heading": 245.3
-      },
-      "radius": 0.5,
-      "x": 3996.93,
-      "y": 4003.62
-    },
-    {
-      "action": "fishing_coin",
-      "jump": false,
-      "params": {
-        "cast_count": 1,
-        "facing_heading": 300.9
-      },
-      "radius": 0.5,
-      "x": 3985.97,
-      "y": 4002.62
-    },
-    {
-      "action": "fishing_coin",
-      "jump": false,
-      "params": {
-        "cast_count": 1,
-        "facing_heading": 15
-      },
-      "radius": 0.5,
-      "x": 3979.53,
-      "y": 3992.03
-    },
-    {
-      "action": "fishing_coin",
-      "jump": false,
-      "params": {
-        "cast_count": 1,
-        "facing_heading": 74
-      },
-      "radius": 0.5,
-      "x": 3984.78,
-      "y": 3981.57
+      "x": 3995.32,
+      "y": 3979.82
     },
     {
       "jump": true,

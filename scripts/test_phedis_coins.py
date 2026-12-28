@@ -416,18 +416,20 @@ class PhedisCoinsTests(unittest.TestCase):
         self.assertEqual(doc["phedis"]["circles"], CIRCLES)
         fishing = [p for p in doc["points"] if p.get("action") == "fishing_coin"]
         self.assertEqual([(p["x"], p["y"]) for p in fishing],
-                         [(3998.88, 3981.62), (4004.68, 3992.72), (3996.93, 4003.62),
-                          (3985.97, 4002.62), (3979.53, 3992.03), (3984.78, 3981.57)])
+                         [(3997.78, 3980.97), (4004.07, 3991.47), (3998.62, 4002.47),
+                          (3987.18, 4003.72), (3979.47, 3993.07), (3983.72, 3982.62)])
         self.assertEqual([p["params"]["cast_count"] for p in fishing], [1] * 6)
         self.assertEqual([p["params"]["facing_heading"] for p in fishing],
-                         [97.9, 187.9, 245.3, 300.9, 15, 74])
+                         [103.2, 184.4, 241.8, 299.1, 351.2, 49.4])
 
     def test_fishing_segment_keeps_recorded_waypoints_and_jump(self):
         points = self._phase_route("fishing")["points"]
-        self.assertEqual([(p["x"], p["y"], p["jump"]) for p in points[:2]],
-                         [(4028.96, 3951.52, True), (4000.39, 3979.68, False)])
-        self.assertEqual([p["params"]["cast_count"] for p in points[2:]], [1] * 6)
-        self.assertTrue(all(p["radius"] == .5 for p in points[2:]))
+        self.assertEqual([(p["x"], p["y"], p["jump"]) for p in points[:3]],
+                         [(4028.56, 3950.23, False), (4028.03, 3950.82, False), (3997.22, 3977.53, True)])
+        self.assertFalse(any(p.get("action") == "key" for p in points))
+        self.assertEqual(points[3]["params"]["facing_heading"], 103.2)
+        self.assertEqual([p["params"]["cast_count"] for p in points[3:]], [1] * 6)
+        self.assertTrue(all(p["radius"] == .5 for p in points[3:]))
 
     def test_empty_spot_prompt_node_exists(self):
         """大喵“去了别的地方”提示节点：抛竿后命中即右键收竿。"""
@@ -519,7 +521,7 @@ class PhedisCoinsTests(unittest.TestCase):
         # 钓鱼段：从晨曦集市起步，保留录制的落点/途径点/跳跃点 + 六个钓点，无金灯交互。
         fishing = self._phase_route("fishing")
         actions = [point.get("action") for point in fishing["points"]]
-        self.assertEqual(actions, [None, None] + ["fishing_coin"] * 6)
+        self.assertEqual(actions, [None, None, None] + ["fishing_coin"] * 6)
         self.assertEqual(fishing["teleport"]["name"], "晨曦集市")
 
         # 商店段：从晨曦集市走到托佩并转向，不按金灯、不钓鱼。
@@ -575,7 +577,7 @@ class PhedisCoinsTests(unittest.TestCase):
             # 放宽后必须覆盖登记点到首点的距离，且给传送抖动留余量。
             self.assertGreater(document["start_radius"], reach)
             if phase == "fishing":
-                # 钓鱼段首点改为录制的传送落点本体（离登记点约 1.5 米），
+                # 钓鱼段首点改为录制的传送落点本体（离登记点约 2.2 米），
                 # 但仍需覆盖实测落点抖动（约 8 米）。
                 self.assertGreaterEqual(document["start_radius"], 9)
             else:
@@ -589,7 +591,8 @@ class PhedisCoinsTests(unittest.TestCase):
     def test_full_route_keeps_every_phase(self):
         document = self._phase_route(None)
         actions = [point.get("action") for point in document["points"]]
-        self.assertEqual(actions.count("key"), 1)
+        self.assertEqual([p["params"]["key"] for p in document["points"] if p.get("action") == "key"],
+                         ["interact"])
         self.assertEqual(actions.count("fishing_coin"), 6)
         self.assertEqual(actions.count("face"), 1)
 
