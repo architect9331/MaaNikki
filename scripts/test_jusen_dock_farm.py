@@ -31,6 +31,22 @@ class DragonAnimationTests(unittest.TestCase):
         self.setting._open = Mock()
         self.setting._save = Mock()
 
+    def test_dragon_layout_switch_only_when_suit_missing(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        self.assertFalse(anim._layout_button(frame))
+        for y in (89, 95, 101):
+            frame[y:y+2, 1229:1241] = 255
+        self.assertTrue(anim._layout_button(frame))
+        self.setting._wait = Mock(return_value=(frame, None))
+        self.setting._click = Mock()
+        with patch.object(anim, "_visible", side_effect=[True, False, True, False, False]):
+            self.setting._ensure_suit_layout()
+            self.setting._ensure_suit_layout()
+            self.setting._click.assert_not_called()
+            self.setting._ensure_suit_layout()
+        self.setting._click.assert_called_once_with([1232, 95])
+        self.setting._wait.assert_called_with(anim.SUIT, guard=anim.FLOAT)
+
     def test_bow_list_scrolls_until_first_title_returns(self):
         frames = [np.full((720, 1280, 3), i, np.uint8) for i in range(3)]
         self.setting._wait = Mock(side_effect=[(frame, None) for frame in frames])
@@ -416,7 +432,7 @@ class FarmingTests(unittest.TestCase):
         self.rt.ui.calendar.assert_not_called()
         self.rt._hold_binding.assert_not_called()
 
-    def test_shadow_checks_element_only_after_route_and_camp_confirmation(self):
+    def test_shadow_checks_element_after_teleport_before_route(self):
         rt = self.rt
         events = []
         camp = SimpleNamespace(x=farm.CAMP_FIGHT_X, y=farm.CAMP_FIGHT_Y)
@@ -438,7 +454,7 @@ class FarmingTests(unittest.TestCase):
             farm.shadow_staff, "ensure_element", side_effect=lambda *args: events.append("element")
         ):
             self.assertTrue(rt.run({"suit": "shadow", "rounds": 1}))
-        self.assertEqual(events, ["locate", "teleport", "plan", "route", "locate", "element", "realm"])
+        self.assertEqual(events, ["locate", "teleport", "plan", "element", "route", "locate", "realm"])
 
     def test_shadow_missing_camp_never_switches_element(self):
         self.rt._locate_camp.return_value = None
@@ -466,27 +482,24 @@ class FarmingTests(unittest.TestCase):
             icon[farm.shadow_staff._ELEMENT > 0] = color
             self.assertGreaterEqual(farm.shadow_staff.element_score(frame), 0.60)
 
-    def test_shadow_staff_missing_box_then_right_edge_reuses_frame(self):
+    def test_shadow_staff_already_selected_does_not_reclick(self):
         rt = self.rt
-        frames = [object(), object(), object()]
-        rt.capture.side_effect = frames
-        rt.recognize.side_effect = [SimpleNamespace(hit=True), SimpleNamespace(hit=True, box=None),
-                                    SimpleNamespace(hit=True, box=[1250, 200, 12, 20]),
-                                    SimpleNamespace(hit=True), SimpleNamespace(hit=True)]
+        frame = np.full((720, 1280, 3), 100, np.uint8)
+        rt.capture.return_value = frame
         farm.shadow_staff.select_staff(rt)
-        checks = rt.recognize.call_args_list
-        self.assertEqual(checks[-2].args[1]["roi"], [1221, 176, 59, 23])
-        self.assertIs(checks[-1].kwargs["image"], frames[-1])
-        self.assertEqual(rt.capture.call_count, 3)
+        self.assertEqual([c.args[0] for c in rt.ui.click_box.call_args_list], [[152, 304]])
 
-    def test_shadow_charges_once_per_realm_and_rechecks_element(self):
+    def test_shadow_shields_before_each_turn_and_checks_element_once(self):
         self.rt._nudge_to_point = Mock()
         self.rt._face_monsters = Mock(return_value=True)
         self.rt._enter_jihua_realm.return_value = "entered"
         self.rt.game_keys.get.return_value = parse_key("Q")
         actions = Mock()
-        actions.attach_mock(self.rt._hold_binding, "key")
-        actions.attach_mock(farm.ForegroundInput.return_value.hold, "hold")
+        inputs = farm.ForegroundInput.return_value
+        attack = inputs.bindings.get.return_value
+        actions.attach_mock(inputs._down, "down")
+        actions.attach_mock(inputs._up, "up")
+        actions.attach_mock(self.rt._face_monsters, "turn")
         with patch.object(farm.shadow_staff, "select_staff") as select, \
              patch.object(farm.shadow_staff, "element_score", return_value=.92) as score:
             self.assertTrue(self.rt.run({"suit": "shadow", "rounds": 2, "batch_size": 1}))
@@ -494,13 +507,15 @@ class FarmingTests(unittest.TestCase):
         self.rt.ui.asset.assert_called_once_with("ButtonAbilitySave", image=self.rt.capture.return_value)
         self.rt.ui.click_box.assert_called_once_with(self.rt.ui.asset.return_value,
                                                      focus_generation=self.rt._focus_generation)
-        self.assertEqual(score.call_count, 6)
+        self.assertEqual(score.call_count, 2)
         self.assertEqual(self.rt._exit_jihua_to_camp.call_count, 2)
         self.assertEqual(actions.mock_calls, [
-            call.key(farm.ForegroundInput.return_value, parse_key("Q"), 1.0),
-            call.hold("attack", 2.5, restore=False),
-            call.hold("attack", 2.5, restore=False),
-        ])
+            call.down(parse_key("Q"), restore=False),
+            call.turn(farm.ForegroundInput.return_value),
+            call.down(attack, restore=False),
+            call.up(parse_key("Q")),
+            call.up(attack),
+        ] * 2)
         self.rt._execute_combat_burst.assert_not_called()
         self.rt._run_batch_reset.assert_called_once()
 
@@ -512,7 +527,7 @@ class FarmingTests(unittest.TestCase):
         events = []
         rt._enter_jihua_realm.side_effect = lambda: events.append("enter") or "entered"
         rt._exit_jihua_to_camp.side_effect = lambda *_: events.append("exit") or True
-        inputs.hold.side_effect = lambda *a, **kw: events.append("charge")
+        inputs.release.side_effect = lambda: events.append("release")
         inputs._down.side_effect = lambda *a, **kw: events.append("down")
         inputs._up.side_effect = lambda *a: events.append("up")
         rt.key = Mock(side_effect=lambda *a: events.append("calendar") or True)
@@ -526,8 +541,8 @@ class FarmingTests(unittest.TestCase):
         with patch.object(farm.shadow_staff, "select_staff"), patch.object(
                 farm.shadow_staff, "element_score", return_value=.92):
             self.assertTrue(rt.run({"suit": "shadow", "rounds": 3, "stop_mode": "bling_cap"}))
-        self.assertEqual(events, ["enter", "exit", "charge", "calendar",
-                                  "enter", "exit", "down", ("check", 1), "up"])
+        self.assertEqual(events, ["enter", "exit", "down", "down", "up", "up", "calendar",
+                                  "enter", "exit", "down", "down", ("check", 1), "release", "release"])
         rt._recover_camp_position.assert_called_once()
         result = farm.write_json.call_args.args[1]
         self.assertEqual((result["completed_rounds"], result["stop_reason"]), (1, "daily_cap_reached"))
@@ -545,25 +560,40 @@ class FarmingTests(unittest.TestCase):
             advance(0.3)
 
         inputs.wait.side_effect = advance
-        inputs._down.side_effect = lambda *a, **k: events.append(("down", now[0]))
-        inputs._up.side_effect = lambda *a: events.append(("up", now[0]))
+        rt._face_monsters.side_effect = lambda _: advance(.25) or True
+        inputs.bindings.get.return_value = parse_key("F")
+        inputs._down.side_effect = lambda key, **k: events.append(("down", key.code, now[0]))
+        inputs._up.side_effect = lambda key: events.append(("up", key.code, now[0]))
         rt._inspect_drops_and_caps.side_effect = inspect
         rt.key = Mock(side_effect=lambda key, delay: events.append((key, now[0])) or True)
         rt.ui.wait_page.return_value = True
-        with patch.object(farm, "time") as clock, patch.object(farm.shadow_staff, "ensure_element"):
+        with patch.object(farm, "time") as clock:
             clock.monotonic.side_effect = lambda: now[0]
             self.assertTrue(rt._execute_shadow_charge(
-                inputs, None, None, 2500, {"completed_rounds": 1, "stop_mode": "rounds_only"},
+                inputs, parse_key("Q"), 2500, {"completed_rounds": 1, "stop_mode": "rounds_only"},
                 previous_drops=True, open_calendar=True))
-        self.assertEqual(events, [("down", 100.0), ("check", 100.0), ("up", 102.5), ("calendar", 102.9)])
+        self.assertEqual(events, [("down", 81, 100.0), ("down", 70, 100.25), ("check", 100.25),
+                                  ("up", 81, 101.0), ("up", 70, 102.75), ("calendar", 103.15)])
+
+    def test_shadow_short_charge_releases_attack_before_shield(self):
+        rt, inputs, now = self.rt, Mock(generation=0), [0.0]
+        rt._face_monsters = Mock(return_value=True)
+        inputs.bindings.get.return_value = parse_key("F")
+        inputs.wait.side_effect = lambda seconds, **kwargs: now.__setitem__(0, now[0] + seconds)
+        releases = []
+        inputs._up.side_effect = lambda key: releases.append((key.code, now[0]))
+        with patch.object(farm, "time") as clock:
+            clock.monotonic.side_effect = lambda: now[0]
+            rt._execute_shadow_charge(inputs, parse_key("Q"), 250, {})
+        self.assertEqual(releases, [(70, .25), (81, 1.0)])
 
     def test_shadow_ocr_failure_releases_attack(self):
         rt, inputs = self.rt, Mock(generation=0)
         rt._face_monsters = Mock(return_value=True)
         rt._inspect_drops_and_caps.side_effect = NavigationError("ocr failed")
-        with patch.object(farm.shadow_staff, "ensure_element"), self.assertRaisesRegex(NavigationError, "ocr failed"):
-            rt._execute_shadow_charge(inputs, None, None, 2500, {"completed_rounds": 1}, previous_drops=True)
-        inputs._up.assert_called_once_with(inputs.bindings.get.return_value)
+        with self.assertRaisesRegex(NavigationError, "ocr failed"):
+            rt._execute_shadow_charge(inputs, parse_key("Q"), 2500, {"completed_rounds": 1}, previous_drops=True)
+        inputs.release.assert_called_once()
 
     def test_shadow_final_attack_checks_once_without_extra_realm(self):
         rt = self.rt
@@ -594,10 +624,9 @@ class FarmingTests(unittest.TestCase):
             self.assertTrue(self.rt.run({"suit": "shadow", "ability_plan": 4, "charge_ms": 2851, "q_key": "F", "rounds": 1}))
         helper.return_value.change_plan.assert_called_once_with(4)
         inputs = farm.ForegroundInput.return_value
-        self.assertEqual(self.rt._hold_binding.call_args_list, [
-            call(inputs, parse_key("E"), .1), call(inputs, parse_key("F"), 1.0),
-        ])
-        inputs.hold.assert_called_once_with("attack", 2.851, restore=False)
+        self.rt._hold_binding.assert_called_once_with(inputs, parse_key("E"), .1)
+        inputs._down.assert_any_call(parse_key("F"), restore=False)
+        inputs._up.assert_any_call(parse_key("F"))
 
     def test_shadow_changed_plan_before_save_aborts(self):
         with patch.object(farm, "Ability") as helper, patch.object(farm.shadow_staff, "select_staff"):
@@ -634,28 +663,29 @@ class FarmingTests(unittest.TestCase):
         self.rt.ui.click_asset.assert_not_called()
         self.rt._enter_jihua_realm.assert_not_called()
 
-    def test_shadow_staff_click_follows_right_label(self):
-        self.rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(
-            hit=fields["expected"] != "^已配置$", box=[980, 193, 34, 20])
-        self.rt.ui.wait_page.side_effect = lambda check: check()
-        farm.shadow_staff.select_staff(self.rt)
-        self.assertEqual([c.args[0] for c in self.rt.ui.click_box.call_args_list], [[152, 304], [997, 155]])
-
-    def test_shadow_staff_accepts_framework_rect_after_malformed_box(self):
-        from maa.define import Rect
-
+    def test_shadow_staff_clicks_icon_in_both_layouts(self):
+        staff = farm.shadow_staff
+        icon = np.clip(120 + staff._staff_templates()[0], 0, 255).astype(np.uint8)
         rt = self.rt
-        rt.recognize.side_effect = [
-            SimpleNamespace(hit=True),
-            SimpleNamespace(hit=True, box=[1086, 193, 34]),
-            SimpleNamespace(hit=True, box=Rect()),
-            SimpleNamespace(hit=True, box=Rect(1086, 193, 34, 20)),
-            SimpleNamespace(hit=False),
-            SimpleNamespace(hit=True),
-        ]
+        rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(hit=fields["expected"] == "^漂浮$")
         rt.ui.wait_page.side_effect = lambda check: check()
-        farm.shadow_staff.select_staff(rt)
-        self.assertEqual([c.args[0] for c in rt.ui.click_box.call_args_list], [[152, 304], [1103, 155]])
+        for x, y in ((1025, 310), (1103, 155)):
+            frame = np.full((720, 1280, 3), 120, np.uint8)
+            frame[y-27:y+27, x-27:x+27] = icon[:, :, None]
+            selected = frame.copy()
+            selected[277:331, 125:179] = icon[:, :, None]
+            rt.capture.side_effect = [frame, frame, selected]
+            rt.ui.click_box.reset_mock()
+            staff.select_staff(rt)
+            self.assertEqual([c.args[0] for c in rt.ui.click_box.call_args_list], [[152, 304], [x, y]])
+
+    def test_shadow_staff_no_blind_click_when_icon_missing(self):
+        rt = self.rt
+        rt.capture.return_value = np.zeros((720, 1280, 3), np.uint8)
+        rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(hit=fields["expected"] == "^漂浮$")
+        with self.assertRaisesRegex(NavigationError, "未找到法杖图标"):
+            farm.shadow_staff.select_staff(rt)
+        self.assertEqual([c.args[0] for c in rt.ui.click_box.call_args_list], [[152, 304]])
 
     def test_shadow_missing_world_never_presses_e(self):
         self.rt.hit.return_value = False
@@ -666,18 +696,21 @@ class FarmingTests(unittest.TestCase):
     def test_shadow_wrong_heading_prevents_charge(self):
         self.rt._face_monsters = Mock(return_value=False)
         inputs = Mock()
-        with patch.object(farm.shadow_staff, "element_score", return_value=.9), self.assertRaises(NavigationError):
-            self.rt._execute_shadow_charge(inputs, parse_key("E"), parse_key("Q"), 2500, {"completed_rounds": 0})
-        self.rt._hold_binding.assert_not_called()
+        with self.assertRaises(NavigationError):
+            self.rt._execute_shadow_charge(inputs, parse_key("Q"), 2500, {"completed_rounds": 0})
+        inputs._down.assert_called_once_with(parse_key("Q"), restore=False)
+        inputs.release.assert_called_once()
         inputs.hold.assert_not_called()
 
-    def test_shadow_interrupted_first_q_prevents_charge(self):
+    def test_shadow_interrupted_q_prevents_turn_and_charge(self):
         self.rt._face_monsters = Mock(return_value=True)
         inputs = Mock(generation=0)
-        self.rt._hold_binding.side_effect = lambda *_: setattr(inputs, "generation", 1)
-        with patch.object(farm.shadow_staff, "element_score", return_value=.9), self.assertRaises(NavigationError):
-            self.rt._execute_shadow_charge(inputs, parse_key("E"), parse_key("Q"), 2500, {"completed_rounds": 0})
-        self.rt._hold_binding.assert_called_once_with(inputs, parse_key("Q"), 1.0)
+        inputs._down.side_effect = lambda *a, **kw: setattr(inputs, "generation", 1)
+        with self.assertRaises(NavigationError):
+            self.rt._execute_shadow_charge(inputs, parse_key("Q"), 2500, {"completed_rounds": 0})
+        inputs._down.assert_called_once_with(parse_key("Q"), restore=False)
+        inputs.release.assert_called_once()
+        self.rt._face_monsters.assert_not_called()
         inputs.hold.assert_not_called()
 
     def test_shadow_element_mismatch_is_bounded(self):

@@ -27,6 +27,16 @@ ANIMATION = ("彼岸无归演出动画", [439, 306, 142, 27])
 SAVE = ("保存搭配", [91, 644, 105, 36])
 
 
+def _layout_button(frame):
+    """Three white horizontal strokes on the ability page, 1280 × 720."""
+    if frame is None or frame.shape[:2] != (720, 1280):
+        return False
+    area = frame[86:106, 1229:1241, :3]
+    bright = np.min(area, axis=2) >= 175
+    return any(all(bright[i+j:i+j+2].sum() >= 14 for j in (0, 6, 12))
+               and all(bright[i+j].sum() <= 3 for j in (3, 9)) for i in range(7))
+
+
 def animation_state(frame):
     """Read only the lower switch. Require both the white thumb and the track."""
     if frame is None or frame.shape[:2] != (720, 1280):
@@ -93,6 +103,21 @@ class DragonAnimation:
         if not rt.ui.unhover():
             raise NavigationError("未能移开弓箭列表上的鼠标。")
 
+    def _ensure_suit_layout(self):
+        # In list mode the labels move above the weapons and 套装配置 is hidden.
+        # Never reuse that frame for the grid's label-to-icon offset.
+        for _ in range(2):
+            frame, _ = self._wait(FLOAT)
+            if _visible(self.rt, frame, SUIT):
+                return
+            if not _layout_button(frame):
+                self._wait(SUIT, guard=FLOAT)
+                return
+            if not self.rt.pause(.2):
+                raise NavigationError("检查能力配置排版时中断。")
+        self._click([1232, 95])
+        self._wait(SUIT, guard=FLOAT)
+
     def _open(self, plan):
         rt = self.rt
         rt.verify_account_uid()
@@ -100,6 +125,7 @@ class DragonAnimation:
         self.generation = rt._focus_generation
         self._wait(FLOAT)
         self._click([152, 304])
+        self._ensure_suit_layout()
         _, (x, y, w, h) = self._wait(RIGHT_BOW, search=[925, 105, 337, 480])
         self._click([x + w // 2, y + h // 2 - 48])
         self._wait(SUIT, guard=BOW)

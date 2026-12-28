@@ -1216,48 +1216,63 @@ class JusenDockFarmRun(Runtime):
             return True
         return False
 
-    def _execute_shadow_charge(self, inputs, skill_binding, q_binding, charge_ms, stats, *,
+    def _execute_shadow_charge(self, inputs, q_binding, charge_ms, stats, *,
                                previous_drops=False, open_calendar=False):
-        shadow_staff.ensure_element(self, inputs, skill_binding)
         if self.stopped:
-            return
-        if not self._face_monsters(inputs):
-            raise NavigationError("未能对准营地怪物，取消影套蓄力。")
+            return False
         generation = inputs.generation
-        if stats["completed_rounds"] == 0:
-            self.log("影套首次攻击前长按 Q 1 秒，避免蓄力被打断。", detail=True)
-            self._hold_binding(inputs, q_binding, 1.0)
-            if self.stopped:
-                return
-            if inputs.generation != generation:
-                raise NavigationError("影套首次攻击准备期间前台输入中断，已停止。")
-        # Keep synchronous OCR out of very short holds. Normal holds absorb its
-        # elapsed time instead of sleeping the entire charge duration afterwards.
-        if previous_drops and charge_ms < 1000:
-            if self._shadow_previous_drops(stats) or self.stopped:
-                return False
-            previous_drops = False
-        start = time.monotonic()
-        if previous_drops:
-            attack = inputs.bindings.get("attack")
-            inputs._down(attack, restore=False)
-            try:
-                deadline = time.monotonic() + charge_ms / 1000
-                if self._shadow_previous_drops(stats) or self.stopped:
+        attack = inputs.bindings.get("attack")
+        if (attack.kind, attack.code) == (q_binding.kind, q_binding.code):
+            raise NavigationError("影套加盾与攻击不能使用相同按键。")
+
+        def check_input():
+            if self.stopped or inputs.generation != generation:
+                raise NavigationError("影套加盾或蓄力期间前台输入中断，已停止。")
+
+        # Both buttons belong to the foreground input session. Keep releases on
+        # this thread, using independent deadlines rather than two serial holds.
+        def release_at(binding, deadline):
+            check_input()
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                inputs.wait(remaining, restore=False)
+            check_input()
+            inputs._up(binding)
+            return time.monotonic()
+
+        completed = False
+        try:
+            inputs._down(q_binding, restore=False)
+            shield_start = time.monotonic()
+            shield_end = shield_start + 1.0
+            check_input()
+            if not self._face_monsters(inputs):
+                raise NavigationError("未能对准营地怪物，取消影套蓄力。")
+            check_input()
+            shield_up = None
+            if time.monotonic() >= shield_end:
+                shield_up = release_at(q_binding, shield_end)
+            # Keep synchronous drop OCR out of very short charges.
+            if previous_drops and charge_ms < 1000:
+                if self._shadow_previous_drops(stats):
                     return False
-                remaining = deadline - time.monotonic()
-                if remaining > 0 and inputs.generation == generation:
-                    inputs.wait(remaining, restore=False)
-            finally:
-                if self.stopped or inputs.generation != generation:
-                    inputs.release()
-                else:
-                    inputs._up(attack)
-        else:
-            inputs.hold("attack", charge_ms / 1000, restore=False)
-        released = time.monotonic()
-        if inputs.generation != generation:
-            raise NavigationError("影套蓄力期间前台输入中断，已停止。")
+                previous_drops = False
+            check_input()
+            inputs._down(attack, restore=False)
+            start = time.monotonic()
+            attack_end = start + charge_ms / 1000
+            if previous_drops and self._shadow_previous_drops(stats):
+                return False
+            if shield_up is None and shield_end <= attack_end:
+                shield_up = release_at(q_binding, shield_end)
+            released = release_at(attack, attack_end)
+            if shield_up is None:
+                shield_up = release_at(q_binding, shield_end)
+            check_input()
+            completed = True
+        finally:
+            if not completed:
+                inputs.release()
         self._toast_tracker.reset()
         if self.stopped:
             return False
@@ -1272,7 +1287,8 @@ class JusenDockFarmRun(Runtime):
         else:
             # No next realm at a batch boundary or on the final attack.
             inputs.wait(0.5, restore=False)
-        self.log(f"影套蓄力设定 {charge_ms} 毫秒，长按调用耗时 {(released - start) * 1000:.1f} 毫秒。", detail=True)
+        self.log(f"影套加盾 {(shield_up - shield_start) * 1000:.0f} 毫秒，按盾后 {(start - shield_start) * 1000:.0f} 毫秒开始蓄力，"
+                 f"蓄力设定 {charge_ms} 毫秒，实际 {(released - start) * 1000:.0f} 毫秒。", detail=True)
         return bool(sent and self.ui.wait_page("MaaNikki_CalendarReady", seconds=2))
 
     def _open_farm_plan(self, inputs, plan):
@@ -1861,6 +1877,11 @@ class JusenDockFarmRun(Runtime):
                         self._apply_plan(fg_inputs, plan)
                     if self.stopped or not self.main():
                         raise NavigationError("刷怪准备后未能返回大世界，停止跑图。")
+                    # Only after teleport and saving the staff, before walking into combat.
+                    if shadow:
+                        shadow_staff.ensure_element(self, fg_inputs, skill_binding)
+                        if self.stopped:
+                            raise NavigationError("影套属性检查中断，停止跑图。")
                     prepared = True
 
                 if shadow:
@@ -1915,12 +1936,6 @@ class JusenDockFarmRun(Runtime):
                         setup()
                         if math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
                             self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
-
-                    # Home and Sea of Stars lack the combat HUD. Check only after camp arrival.
-                    if shadow:
-                        shadow_staff.ensure_element(self, fg_inputs, skill_binding)
-                        if self.stopped:
-                            return False
 
                     strategy = f"影套法杖蓄力 {charge_ms} 毫秒" if shadow else "需已装备神女套装「生于无瑕」"
                     self.log(
@@ -2021,7 +2036,7 @@ class JusenDockFarmRun(Runtime):
                         consecutive_realm_failures = 0
                         if shadow:
                             shadow_calendar_ready = self._execute_shadow_charge(
-                                fg_inputs, skill_binding, q_binding, charge_ms, stats,
+                                fg_inputs, q_binding, charge_ms, stats,
                                 previous_drops=stats["completed_rounds"] % batch_size != 0,
                                 open_calendar=not is_batch_end and next_round < max_rounds,
                             )
