@@ -294,6 +294,14 @@ export function maxScaleFor(viewport: MapViewport, map: MaterialMapInfo): number
   return Math.max(fit, fit * factor);
 }
 
+/** Resize in fit-relative units so window changes cannot silently switch point layers. */
+export function resizeMaterialCamera(
+  camera: MapCamera, previousViewport: MapViewport, viewport: MapViewport, map: MaterialMapInfo,
+): MapCamera {
+  const zoom = camera.scale / fitCamera(previousViewport, map).scale;
+  return clampCamera({ ...camera, scale: zoom * fitCamera(viewport, map).scale }, viewport, map);
+}
+
 /** Convert a wheel delta into one bounded zoom step (trackpad deltas stay smooth). */
 export function wheelZoomFactor(deltaY: number): number {
   if (!Number.isFinite(deltaY) || deltaY === 0) return 1;

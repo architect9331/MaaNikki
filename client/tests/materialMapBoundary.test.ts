@@ -6,7 +6,7 @@ import {
   isMaterialPointInsideMap,
   type MaterialMapInfo,
   type MaterialPoint,
-} from '../src/utils/materialMap.ts';
+} from '../src/components/materials/materialMap.ts';
 
 const map: Pick<MaterialMapInfo, 'width' | 'height'> = { width: 800, height: 400 };
 

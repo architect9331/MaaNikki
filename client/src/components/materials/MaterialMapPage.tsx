@@ -11,7 +11,7 @@ import {
   resolveMaterialMapImages,
   type MaterialCatalogMeta, type MaterialEntry, type MaterialKind, type MaterialMapImageSource,
   type MaterialMapBoundary, type MaterialMapImageVariant, type MaterialMapInfo, type MaterialPoint,
-} from '@/utils/materialMap';
+} from './materialMap';
 import { MaterialMapCanvas, type MaterialMapCanvasHandle } from './MaterialMapCanvas';
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -320,6 +320,18 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     sidebarToggleRef.current?.focus();
   }, []);
 
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const desktop = window.matchMedia('(min-width: 48rem)');
+    const dismissOnDesktop = () => {
+      if (desktop.matches) setSidebarOpen(false);
+    };
+    drawerCloseRef.current?.focus();
+    desktop.addEventListener('change', dismissOnDesktop);
+    return () => desktop.removeEventListener('change', dismissOnDesktop);
+  }, [sidebarOpen]);
+
   const handleQueryChange = (next: string) => {
     setQuery(next);
     setSelectedPoint(null);
@@ -411,10 +423,11 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!inspectPoints && !selectedPoint && !sidebarOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (inspectPoints) setInspectPoints(null);
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      if (sidebarOpen) closeSidebar();
+      else if (inspectPoints) setInspectPoints(null);
       else if (selectedPoint) handleClosePointDetails();
-      else closeSidebar();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -494,7 +507,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
           <div className="space-y-2.5 border-b border-border px-3 py-3">
             <div className="flex items-center justify-between gap-2 md:hidden">
               <span className="text-xs font-medium text-text-secondary">筛选与点位</span>
-              <button type="button" onClick={closeSidebar} title="收起筛选侧栏" aria-label="收起筛选侧栏" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-4 w-4" /></button>
+              <button ref={drawerCloseRef} type="button" onClick={closeSidebar} title="收起筛选侧栏" aria-label="收起筛选侧栏" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-4 w-4" /></button>
             </div>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
@@ -504,7 +517,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
                 onChange={(event) => handleQueryChange(event.target.value)}
                 placeholder="搜索名称或 #编号…"
                 aria-label="搜索采集物名称或编号"
-                className="w-full rounded-lg border border-border bg-bg-primary py-2 pl-8 pr-8 text-sm text-text-primary outline-none placeholder:text-text-muted hover:border-border-strong focus:border-accent"
+                className="w-full rounded-lg border border-border bg-bg-primary py-2 pl-8 pr-8 text-sm text-text-primary [&::-webkit-search-cancel-button]:hidden outline-none placeholder:text-text-muted hover:border-border-strong focus:border-accent"
               />
               {query && <button type="button" onClick={() => handleQueryChange('')} title="清空搜索" aria-label="清空搜索" className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" /></button>}
             </div>
@@ -528,13 +541,12 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               <span>{hasFilters ? (hasSelection ? '筛选命中' : '筛选结果') : `本图 ${mapMaterials.length} 种采集物`}</span>
               <span>全图 {formatNumber(filteredPoints.length)} 个候选点位</span>
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-text-muted">
-              <span className="shrink-0">全图</span>
-              <span>{MATERIAL_KIND_LABEL.plant} {formatNumber(kindCounts.plant)}</span><span>·</span>
-              <span>{MATERIAL_KIND_LABEL.insect} {formatNumber(kindCounts.insect)}</span><span>·</span>
-              <span>{MATERIAL_KIND_LABEL.animal} {formatNumber(kindCounts.animal)}</span><span>·</span>
-              <span>{MATERIAL_KIND_LABEL.fish} {formatNumber(kindCounts.fish)}</span>
-            </div>
+            <dl aria-label="全图类别统计" className="grid grid-cols-4 gap-1 text-center text-[11px] text-text-muted">
+              {MATERIAL_KIND_ORDER.map((kind) => <div key={kind} className="rounded-md bg-bg-tertiary py-1">
+                <dt>{MATERIAL_KIND_LABEL[kind]}</dt>
+                <dd className="font-medium tabular-nums text-text-secondary">{formatNumber(kindCounts[kind])}</dd>
+              </div>)}
+            </dl>
             {hasSelection && <div className="flex items-center justify-between rounded-md bg-bg-tertiary px-2 py-1.5 text-[11px] text-text-secondary">
               <span>地图显示已选并集</span>
               <span>全图 {formatNumber(displayedPoints.length)} 个候选点位</span>
@@ -645,7 +657,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
         </aside>
         {sidebarOpen && <button type="button" tabIndex={-1} aria-label="收起筛选侧栏" onClick={closeSidebar} className="absolute inset-0 z-20 cursor-default bg-black/40 md:hidden" />}
 
-        <main className="relative z-0 flex min-w-0 flex-1 flex-col">
+        <main inert={sidebarOpen} className="relative z-0 flex min-w-0 flex-1 flex-col">
           {/* Floating over the map so checking a material never resizes or recenters the camera. */}
           {hasSelection && <div className="absolute left-3 right-16 top-3 z-10 rounded-xl border border-accent/30 bg-bg-primary/95 px-3.5 py-2.5 shadow-lg backdrop-blur">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">

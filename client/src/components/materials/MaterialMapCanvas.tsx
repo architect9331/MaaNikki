@@ -12,11 +12,11 @@ import {
   detailCameraForPoint, detailClusterRadius, fitCamera, formatCompactCount,
   growMaterialClusterLayer, isMaterialDetailZoom, isMaterialRawPointZoom, maxScaleFor, panCameraBy,
   panCameraByArrowKey,
-  quantizedMaterialRelativeZoom, visibleMaterialClusters, visibleMaterialPoints, wheelZoomFactor, zoomCameraAt,
+  quantizedMaterialRelativeZoom, resizeMaterialCamera, visibleMaterialClusters, visibleMaterialPoints, wheelZoomFactor, zoomCameraAt,
   type MapCamera, type MapViewport, type MaterialCluster, type MaterialClusterLayer,
   type MaterialDetailLayer, type MaterialKind, type MaterialMapImageVariant, type MaterialMapInfo,
   type MaterialPoint, type ScreenMaterialCluster,
-} from '@/utils/materialMap';
+} from './materialMap';
 
 export interface MaterialMapCanvasHandle {
   zoomToPoint: (point: MaterialPoint) => void;
@@ -99,7 +99,7 @@ function drawSelectionRing(
 /**
  * Read-only canvas for the material map. Bubbles progressively split as the user zooms, then the
  * renderer switches to constant-size point dots beyond 6×. All camera math and the cluster
- * hierarchy are pure functions in utils/materialMap.
+ * hierarchy are pure functions in the local map model.
  */
 export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(function MaterialMapCanvas({
   map, image, imageVariant, imageLoading, imageError, imageWarning, onRetryImage,
@@ -111,7 +111,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
   const [camera, setCamera] = useState<MapCamera | null>(null);
   const cameraRef = useRef<MapCamera | null>(null);
   const animation = useRef<number | null>(null);
-  const lastMapId = useRef<string | null>(null);
+  const lastViewport = useRef<MapViewport | null>(null);
   const markers = useRef<MarkerHit[]>([]);
   const lastVisibleEmission = useRef<{
     points: readonly MaterialPoint[];
@@ -232,14 +232,15 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     if (viewport.width < 2 || viewport.height < 2) return;
     stopCameraAnimation();
     const previous = cameraRef.current;
-    const next = !previous || lastMapId.current !== map.id
-      ? fitCamera(viewport, map)
-      : clampCamera(previous, viewport, map, maxScale);
-    lastMapId.current = map.id;
+    // The page keys this canvas by map id, so a new map always starts at fit.
+    const next = previous && lastViewport.current
+      ? resizeMaterialCamera(previous, lastViewport.current, viewport, map)
+      : fitCamera(viewport, map);
+    lastViewport.current = viewport;
     cameraRef.current = next;
     setCamera(next);
     setHover(null);
-  }, [viewport, map, maxScale, stopCameraAnimation]);
+  }, [viewport, map, stopCameraAnimation]);
 
   useEffect(() => {
     setHover(null);

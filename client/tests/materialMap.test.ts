@@ -29,6 +29,7 @@ import {
   panCameraBy,
   panCameraByArrowKey,
   quantizedMaterialRelativeZoom,
+  resizeMaterialCamera,
   resolveMaterialMapImages,
   visibleMaterialClusters,
   visibleMaterialPoints,
@@ -38,10 +39,30 @@ import {
   type MaterialPoint,
   type MapCamera,
   type MapViewport,
-} from '../src/utils/materialMap.ts';
+} from '../src/components/materials/materialMap.ts';
 
 const viewport: MapViewport = { width: 1000, height: 700 };
 const map: MaterialMapInfo = { id: 'test', title: '测试地图', width: 2000, height: 1000, image: 'maps/test.png' };
+
+test('窗口缩窄仍保持全图，恢复窗口后保留原始点位层和相机中心', () => {
+  const narrow = { width: 360, height: 640 };
+  const fit = fitCamera(viewport, map);
+  assert.deepEqual(resizeMaterialCamera(fit, viewport, narrow, map), fitCamera(narrow, map));
+  const detail = { scale: fit.scale * 10, cx: 800, cy: 450 };
+  const resized = resizeMaterialCamera(detail, viewport, narrow, map);
+  assert.ok(isMaterialRawPointZoom(resized.scale, fitCamera(narrow, map).scale));
+  assert.deepEqual(resizeMaterialCamera(resized, narrow, viewport, map), detail);
+});
+
+test('窗口变宽后按新视口限制边缘位置，保持 30× 上限', () => {
+  const narrow = { width: 360, height: 640 };
+  const edge = detailCameraForPoint({ x: 0, y: 0 }, narrow, map);
+  const wide = { width: 1800, height: 450 };
+  const resized = resizeMaterialCamera(edge, narrow, wide, map);
+  assert.ok(Math.abs(resized.scale - maxScaleFor(wide, map)) < 1e-9);
+  assert.ok(Math.abs(resized.cx * resized.scale - wide.width / 2) < 1e-9);
+  assert.equal(resized.cy, edge.cy);
+});
 
 const point = (x: number, y: number, kind: MaterialPoint['kind'] = 'plant', cid = '1'): MaterialPoint => ({
   cid, name: '测试采集物', kind, x, y, z: 0,
