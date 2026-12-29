@@ -23,9 +23,11 @@ import {
   isMaterialDetailZoom,
   isMaterialRawPointZoom,
   matchesMaterialQuery,
+  materialMarkerOuterRadius,
   MARKER_BUDGET,
   maxScaleFor,
   panCameraBy,
+  panCameraByArrowKey,
   quantizedMaterialRelativeZoom,
   resolveMaterialMapImages,
   visibleMaterialClusters,
@@ -108,6 +110,22 @@ test('缩放围绕指针位置，拖动在边缘被限制在地图内', () => {
   const back = panCameraBy(atLimit, 100000, 100000, viewport, map, 2.25);
   assert.equal(back.cx, 500);
   assert.equal(back.cy, 350);
+});
+
+test('方向键朝视野方向平移且不改变缩放，在边缘被限制在地图内', () => {
+  const camera: MapCamera = { scale: 1, cx: 1000, cy: 500 };
+  const right = panCameraByArrowKey(camera, 'ArrowRight', viewport, map);
+  const left = panCameraByArrowKey(camera, 'ArrowLeft', viewport, map);
+  const up = panCameraByArrowKey(camera, 'ArrowUp', viewport, map);
+  const down = panCameraByArrowKey(camera, 'ArrowDown', viewport, map);
+  assert.deepEqual(right, { scale: 1, cx: 1070, cy: 500 });
+  assert.deepEqual(left, { scale: 1, cx: 930, cy: 500 });
+  assert.deepEqual(up, { scale: 1, cx: 1000, cy: 430 });
+  assert.deepEqual(down, { scale: 1, cx: 1000, cy: 570 });
+  const back = panCameraByArrowKey(right, 'ArrowLeft', viewport, map);
+  assert.deepEqual(back, camera);
+  assert.equal(panCameraByArrowKey({ scale: 1, cx: 500, cy: 350 }, 'ArrowLeft', viewport, map).cx, 500);
+  assert.equal(panCameraByArrowKey({ scale: 1, cx: 1500, cy: 650 }, 'ArrowDown', viewport, map).cy, 650);
 });
 
 test('所有地图固定最高到适配规模的 30×，底图分辨率不再降低缩放上限', () => {
@@ -254,7 +272,7 @@ test('点选使用当前视口的聚合结果与命中半径', () => {
   const camera: MapCamera = { scale: 1, cx: 1000, cy: 500 };
   // Far enough apart to stay separate at the hit-test radius, close enough to exercise projection.
   const points = [point(1000, 500, 'plant', 'a'), point(1060, 500, 'plant', 'b'), point(3000, 500, 'plant', 'c')];
-  const visible = visibleMaterialClusters(clusterMaterialPoints(points, camera, viewport, 34), camera, viewport, 20);
+  const visible = visibleMaterialClusters(clusterMaterialPoints(points, camera, viewport, 34), camera, viewport, 'overview');
   assert.equal(visible.length, 2);
   assert.deepEqual(visible.map((cluster) => cluster.representative.cid), ['a', 'b']);
   assert.ok(Math.abs(visible[0].sx - 500) < 1e-9);
@@ -302,7 +320,7 @@ test('聚合锚点在视口外时仍列出视野内成员，并复用原来的�
   assert.deepEqual(layer.clusters[0].members.map((member) => member.cid), ['anchor', 'visible-a', 'visible-b']);
   assert.ok(Math.abs(viewport.width / 2 + (layer.clusters[0].x - camera.cx) * camera.scale) > 20);
 
-  const visible = visibleMaterialClusters(layer.clusters, camera, viewport, 20);
+  const visible = visibleMaterialClusters(layer.clusters, camera, viewport, 'detail');
   assert.equal(visible.length, 1);
   assert.equal(visible[0].count, 2);
   assert.deepEqual(new Set(visible[0].members.map((member) => member.cid)), new Set(['visible-a', 'visible-b']));
@@ -314,11 +332,48 @@ test('聚合锚点在视口外时仍列出视野内成员，并复用原来的�
     layer.clusters.map((cluster) => ({ ...cluster, worldRadius: undefined })),
     camera,
     viewport,
-    20,
+    'detail',
   );
   assert.equal(legacy.length, 2);
   assert.deepEqual(new Set(legacy.map((cluster) => cluster.representative.cid)), new Set(['visible-a', 'visible-b']));
   assert.ok(legacy.every((cluster) => cluster.count === 1));
+});
+
+test('气泡中心落在旧裁剪余量内但完整绘制轮廓在视口外时，拆出视野内成员', () => {
+  const camera: MapCamera = { scale: 1, cx: 1000, cy: 500 };
+  const candidates = [
+    point(1000, 866, 'animal', 'anchor'),
+    point(1000, 850, 'plant', 'visible-a'),
+    point(1000, 840, 'insect', 'visible-b'),
+  ];
+  const overview = buildMaterialClusterLayer(candidates, 1, 1, MARKER_BUDGET);
+  const detail = buildMaterialDetailLayer(candidates, 1, 1);
+  for (const [mode, layer] of [['overview', overview], ['detail', detail]] as const) {
+    assert.equal(layer.worldRadius, 34);
+    assert.equal(layer.clusters.length, 1);
+    assert.deepEqual(layer.clusters[0].members.map((member) => member.cid), ['anchor', 'visible-a', 'visible-b']);
+    const anchorY = viewport.height / 2 + (layer.clusters[0].y - camera.cy) * camera.scale;
+    assert.ok(anchorY > viewport.height && anchorY < viewport.height + 20, '锚点中心在旧边距内');
+    assert.ok(anchorY - materialMarkerOuterRadius(layer.clusters[0], mode) > viewport.height, '气泡完全在视口下方');
+
+    const visible = visibleMaterialClusters(layer.clusters, camera, viewport, mode);
+    assert.equal(visible.length, 1);
+    assert.equal(visible[0].count, 2);
+    assert.deepEqual(new Set(visible[0].members.map((member) => member.cid)), new Set(['visible-a', 'visible-b']));
+    const outerRadius = materialMarkerOuterRadius(visible[0], mode);
+    assert.ok(visible[0].sx + outerRadius >= 0 && visible[0].sx - outerRadius <= viewport.width);
+    assert.ok(visible[0].sy + outerRadius >= 0 && visible[0].sy - outerRadius <= viewport.height);
+  }
+});
+
+test('标记裁剪半径覆盖实际描边、聚合光晕与重合原始点，不包含放大的命中区域', () => {
+  const close = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-12);
+  close(materialMarkerOuterRadius({ count: 1 }, 'overview'), 4 + 1.35 / 2);
+  close(materialMarkerOuterRadius({ count: 1 }, 'detail'), 2.5 + 1.15 / 2);
+  close(materialMarkerOuterRadius({ count: 1 }, 'raw'), 2.5 + 1.15 / 2);
+  close(materialMarkerOuterRadius({ count: 3 }, 'raw'), 3.5 + 1.15 / 2);
+  close(materialMarkerOuterRadius({ count: 100 }, 'overview'), clusterRadius(100) + 1.35);
+  close(materialMarkerOuterRadius({ count: 100 }, 'detail'), detailClusterRadius(100) + 1);
 });
 
 test('总览层受全局预算约束、保留全部点数；密集视口可继续收紧当前聚类半径', () => {
@@ -340,9 +395,9 @@ test('总览层受全局预算约束、保留全部点数；密集视口可继�
   // At 12× the 6× overview layer still has too many visible bubbles in this viewport.
   const camera: MapCamera = { scale: fit.scale * 12, cx: 6000, cy: 4000 };
   assert.ok(visibleMaterialClusters(initial.clusters.map((cluster) => ({ ...cluster, x: cluster.x, y: cluster.y })),
-    camera, viewport, 20).length > MARKER_BUDGET, 'scene should exercise viewport-specific tightening');
+    camera, viewport, 'overview').length > MARKER_BUDGET, 'scene should exercise viewport-specific tightening');
   const fitted = fitMaterialClusterLayerToViewport(dense, camera, viewport, fit.scale, MARKER_BUDGET);
-  const visible = visibleMaterialClusters(fitted.clusters, camera, viewport, 20);
+  const visible = visibleMaterialClusters(fitted.clusters, camera, viewport, 'overview');
   assert.ok(fitted.radiusStep > initial.radiusStep);
   assert.ok(visible.length <= MARKER_BUDGET);
   assert.equal(fitted.clusters.reduce((sum, cluster) => sum + cluster.count, 0), dense.length);

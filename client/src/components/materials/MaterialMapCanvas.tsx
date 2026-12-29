@@ -11,6 +11,7 @@ import {
   buildMaterialDetailLayer, buildRawMaterialDetailLayer, clampCamera, clusterRadius,
   detailCameraForPoint, detailClusterRadius, fitCamera, formatCompactCount,
   growMaterialClusterLayer, isMaterialDetailZoom, isMaterialRawPointZoom, maxScaleFor, panCameraBy,
+  panCameraByArrowKey,
   quantizedMaterialRelativeZoom, visibleMaterialClusters, visibleMaterialPoints, wheelZoomFactor, zoomCameraAt,
   type MapCamera, type MapViewport, type MaterialCluster, type MaterialClusterLayer,
   type MaterialDetailLayer, type MaterialKind, type MaterialMapImageVariant, type MaterialMapInfo,
@@ -283,7 +284,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     if (detailMode) {
       const layer = rawPointMode ? rawDetailLayer : detailClusterLayer;
       return layer
-        ? visibleMaterialClusters(layer.clusters, camera, viewport, 22)
+        ? visibleMaterialClusters(layer.clusters, camera, viewport, rawPointMode ? 'raw' : 'detail')
         : [];
     }
     if (!baseClusterLayer) return [];
@@ -293,12 +294,12 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
       clusterCache.current = cache;
     }
     let layer = cache.active;
-    let visible = visibleMaterialClusters(layer.clusters, camera, viewport, 22);
+    let visible = visibleMaterialClusters(layer.clusters, camera, viewport, 'overview');
     let guard = 0;
     while (visible.length > MARKER_BUDGET && layer.radiusStep < MAX_CLUSTER_STEPS && guard < 16) {
       layer = growMaterialClusterLayer(points, layer, fitScale);
       cache.active = layer;
-      visible = visibleMaterialClusters(layer.clusters, camera, viewport, 22);
+      visible = visibleMaterialClusters(layer.clusters, camera, viewport, 'overview');
       guard += 1;
     }
     return visible;
@@ -608,7 +609,11 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLCanvasElement>) => {
     if (!cameraRef.current) return;
-    if (event.key === '+' || event.key === '=') {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      applyCamera(panCameraByArrowKey(cameraRef.current, event.key, viewport, map, maxScale));
+      onInspectCluster(null);
+    } else if (event.key === '+' || event.key === '=') {
       event.preventDefault();
       zoomBy(MATERIAL_ZOOM.buttonStep);
     } else if (event.key === '-') {
@@ -628,7 +633,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
       ref={canvas}
       className={clsx('block h-full w-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', dragging ? 'cursor-grabbing' : hover ? 'cursor-pointer' : 'cursor-grab')}
       tabIndex={0}
-      aria-label={`${map.title}采集物地图：拖动平移、滚轮缩放，也可用加减键缩放、数字0键复位；数字气泡表示聚合点位数量，放大超过6倍后显示点状候选位置。键盘或读屏用户可从筛选侧栏的视野点位列表逐一查看当前可见的候选点位`}
+      aria-label={`${map.title}采集物地图：拖动或方向键平移、滚轮缩放，也可用加减键缩放、数字0键复位；数字气泡表示聚合点位数量，放大超过6倍后显示点状候选位置。键盘或读屏用户还可从筛选侧栏的视野点位列表逐一查看当前可见的候选点位`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -667,8 +672,8 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
       <button type="button" title="显示整张地图（0）" aria-label="显示整张地图" onClick={() => { resetView(); onInspectCluster(null); }} className="border-t border-border p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary"><Maximize2 className="h-4 w-4" /></button>
     </div>
 
-    <div className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-bg-primary/85 px-2.5 py-1 text-[11px] text-text-secondary backdrop-blur">
-       滚轮缩放 · 拖动平移 · 点击查看点位详情；放大超过 6× 后以点状显示全部候选位置
+    <div className="pointer-events-none absolute bottom-3 left-3 max-w-[calc(100%-6rem)] rounded-md bg-bg-primary/85 px-2.5 py-1 text-[11px] text-text-secondary backdrop-blur">
+       滚轮或 +/- 缩放 · 拖动或方向键平移 · 点击查看点位详情；放大超过 6× 后以点状显示全部候选位置
     </div>
     <div className="pointer-events-none absolute bottom-3 right-3 rounded-md bg-bg-primary/85 px-2 py-1 font-mono text-[11px] text-text-muted backdrop-blur">{zoomRatio.toFixed(1)}×</div>
 

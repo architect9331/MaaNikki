@@ -553,7 +553,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
             <div className="border-b border-border px-3 py-2 text-[11px] text-text-muted">
               <div className="flex items-start gap-1.5 leading-4">
                 <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>仅列出当前地图视野内（含边缘）的候选点位，拖动或缩放地图后会更新。选择点位后会放大并进入详情，窄屏会自动收起筛选栏；每页 {POINT_PAGE_SIZE} 条。</span>
+                <span>仅列出当前地图视野内（含边缘）的候选点位，拖动、缩放或在地图上按方向键平移后会更新。选择点位后会放大并进入详情，窄屏会自动收起筛选栏；每页 {POINT_PAGE_SIZE} 条。</span>
               </div>
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 tabular-nums">
                 <span>当前视野 <span className="font-semibold text-text-secondary">{formatNumber(visiblePoints.length)}</span> 个</span>
@@ -564,7 +564,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               {pagePoints.length === 0 ? <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-xs text-text-muted">
                 <MapPin className="h-6 w-6" />
                 <p>当前视野内没有可列出的候选点位</p>
-                <p className="leading-5">拖动或缩小地图以显示更多点位，也可调整搜索、分类或已选采集物。</p>
+                <p className="leading-5">拖动、缩放或在地图上按方向键平移以显示更多点位，也可调整搜索、分类或已选采集物。</p>
                 <button type="button" onClick={() => setSidebarView('materials')} className="mt-1 rounded-lg border border-border px-3 py-1.5 text-text-secondary hover:bg-bg-hover hover:text-text-primary">返回采集物列表</button>
               </div> : pagePoints.map((point, index) => {
                 const condition = point.cond?.trim() || '未标注特殊出现条件';

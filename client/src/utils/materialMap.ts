@@ -308,6 +308,25 @@ export function panCameraBy(
   );
 }
 
+export type MaterialKeyboardPanKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown';
+
+/**
+ * Move the viewport (not just the content) in the arrow's direction by about a tenth of its
+ * shorter side. One keyboard step is large enough to reach new markers without overshooting them.
+ */
+export function panCameraByArrowKey(
+  camera: MapCamera,
+  key: MaterialKeyboardPanKey,
+  viewport: MapViewport,
+  map: MaterialMapInfo,
+  maxScale = maxScaleFor(viewport, map),
+): MapCamera {
+  const step = Math.max(24, Math.round(Math.min(viewport.width, viewport.height) * 0.1));
+  const dx = key === 'ArrowRight' ? -step : key === 'ArrowLeft' ? step : 0;
+  const dy = key === 'ArrowDown' ? -step : key === 'ArrowUp' ? step : 0;
+  return panCameraBy(camera, dx, dy, viewport, map, maxScale);
+}
+
 /**
  * Jump to one candidate at the full allowed detail scale. This is only a point-local zoom: it
  * never reframes a whole material, and the user remains free to pan away or zoom back out.
@@ -551,23 +570,34 @@ export function growMaterialClusterLayer<T extends Pick<MaterialPoint, 'x' | 'y'
   };
 }
 
+/** The three marker styles drawn by the canvas: overview bubbles, detail bubbles and raw points. */
+export type MaterialMarkerMode = 'overview' | 'detail' | 'raw';
+
 /**
- * Clusters whose anchor (including a marker-radius margin) can intrude into the viewport. When an
- * aggregate bubble is completely outside the padded viewport but some of its members are inside,
- * only those boundary members are split into local aggregates with the same world radius. This
- * keeps a seed that sits just off-screen from hiding the points it represents.
+ * Clusters whose painted marker bounds intersect the viewport. A marker only counts as visible when
+ * its full painted footprint (including the outline and aggregate halo) touches the viewport; the
+ * larger pointer hit areas are deliberately excluded from culling. When an aggregate bubble is
+ * completely off-screen but some of its members are inside, only those boundary members are split
+ * into local aggregates with the same world radius. This keeps an off-screen seed from hiding the
+ * points it represents, even within a few pixels of the viewport edge.
  */
 export function visibleMaterialClusters<T extends Pick<MaterialPoint, 'x' | 'y' | 'kind'>>(
   clusters: readonly MaterialCluster<T>[],
   camera: MapCamera,
   viewport: MapViewport,
-  margin = 20,
+  mode: MaterialMarkerMode = 'overview',
 ): ScreenMaterialCluster<T>[] {
   const visible: ScreenMaterialCluster<T>[] = [];
   for (const cluster of clusters) {
     const sx = viewport.width / 2 + (cluster.x - camera.cx) * camera.scale;
     const sy = viewport.height / 2 + (cluster.y - camera.cy) * camera.scale;
-    if (sx >= -margin && sy >= -margin && sx <= viewport.width + margin && sy <= viewport.height + margin) {
+    const outerRadius = materialMarkerOuterRadius(cluster, mode);
+    if (
+      sx >= -outerRadius
+      && sy >= -outerRadius
+      && sx <= viewport.width + outerRadius
+      && sy <= viewport.height + outerRadius
+    ) {
       visible.push({ ...cluster, sx, sy });
       continue;
     }
@@ -603,6 +633,22 @@ export function visibleMaterialClusters<T extends Pick<MaterialPoint, 'x' | 'y' 
   return visible;
 }
 
+/** Outer painted radius of a marker in CSS pixels, including its halo and centred outline. */
+export function materialMarkerOuterRadius(
+  cluster: Pick<MaterialCluster, 'count'>,
+  mode: MaterialMarkerMode,
+): number {
+  if (mode === 'raw' || cluster.count === 1) {
+    const radius = mode === 'overview'
+      ? SINGLE_POINT_RADIUS
+      : DETAIL_SINGLE_POINT_RADIUS + (mode === 'raw' && cluster.count > 1 ? 1 : 0);
+    return radius + (mode === 'overview' ? 1.35 : 1.15) / 2;
+  }
+  return mode === 'overview'
+    ? clusterRadius(cluster.count) + 1.35
+    : detailClusterRadius(cluster.count) + 1;
+}
+
 /** Candidate points whose marker centres project inside the viewport, including its edges. */
 export function visibleMaterialPoints<T extends Pick<MaterialPoint, 'x' | 'y'>>(
   points: readonly T[],
@@ -633,10 +679,10 @@ export function fitMaterialClusterLayerToViewport<T extends Pick<MaterialPoint, 
   budget = MARKER_BUDGET,
 ): MaterialClusterLayer<T> {
   let layer = buildMaterialClusterLayer(points, camera.scale, fitScale, budget);
-  let visible = visibleMaterialClusters(layer.clusters, camera, viewport, 20).length;
+  let visible = visibleMaterialClusters(layer.clusters, camera, viewport, 'overview').length;
   while (visible > budget && layer.radiusStep < MAX_CLUSTER_STEPS) {
     layer = growMaterialClusterLayer(points, layer, fitScale);
-    visible = visibleMaterialClusters(layer.clusters, camera, viewport, 20).length;
+    visible = visibleMaterialClusters(layer.clusters, camera, viewport, 'overview').length;
   }
   return layer;
 }
