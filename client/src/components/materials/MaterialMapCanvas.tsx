@@ -27,11 +27,10 @@ interface Props {
   map: MaterialMapInfo;
   /** A decoded overview image. Coordinates always stay in the map's logical 1× coordinate space. */
   image: HTMLImageElement | null;
-  /** Color cutouts bypass the legacy CSS filter; previews and unknown maps keep it. */
+  /** Terrain color maps bypass the legacy CSS filter; standard monochrome maps keep it. */
   imageVariant: MaterialMapImageVariant;
   imageLoading: boolean;
   imageError: string | null;
-  imageWarning: string | null;
   onRetryImage: () => void;
   /** All candidate markers to show: the filtered points, or the union selected in the sidebar. */
   points: readonly MaterialPoint[];
@@ -67,6 +66,7 @@ const EMPTY_VIEWPORT: MapViewport = { width: 0, height: 0 };
 const TAU = Math.PI * 2;
 const CAMERA_GLIDE_MS = 160;
 const MAX_CLUSTER_STEPS = 40;
+const VISIBLE_POINTS_DEBOUNCE_MS = 120;
 
 function pointKey(point: MaterialPoint): string {
   return `${point.cid}|${point.x}|${point.y}|${point.z}`;
@@ -102,7 +102,7 @@ function drawSelectionRing(
  * hierarchy are pure functions in the local map model.
  */
 export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(function MaterialMapCanvas({
-  map, image, imageVariant, imageLoading, imageError, imageWarning, onRetryImage,
+  map, image, imageVariant, imageLoading, imageError, onRetryImage,
   points, selectedPoint, onSelectPoint, onInspectCluster, onVisiblePointsChange,
 }, ref) {
   const wrapper = useRef<HTMLDivElement>(null);
@@ -111,6 +111,13 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
   const [camera, setCamera] = useState<MapCamera | null>(null);
   const cameraRef = useRef<MapCamera | null>(null);
   const animation = useRef<number | null>(null);
+  const [glidingScale, setGlidingScale] = useState<number | null>(null);
+  const dragRaf = useRef<number | null>(null);
+  const pendingDragDelta = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const hoverRaf = useRef<number | null>(null);
+  const pendingHoverPoint = useRef<{ x: number; y: number } | null>(null);
+  const visibleTimer = useRef<number | null>(null);
+  const wasInteracting = useRef(false);
   const lastViewport = useRef<MapViewport | null>(null);
   const markers = useRef<MarkerHit[]>([]);
   const lastVisibleEmission = useRef<{
@@ -132,11 +139,13 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
   );
   const fitScale = useMemo(() => fitCamera(viewport, map).scale, [viewport, map]);
 
-  const currentScale = camera?.scale ?? fitScale;
-  const relativeZoom = fitScale > 0 ? currentScale / fitScale : 1;
+  // While gliding across multiple zoom buckets, keep the existing cluster layer frozen so the
+  // 160ms animation does not synchronously re-cluster 50k+ points on every intermediate frame.
+  const clusterScale = glidingScale ?? camera?.scale ?? fitScale;
+  const relativeZoom = fitScale > 0 ? clusterScale / fitScale : 1;
   const quantizedRelativeZoom = quantizedMaterialRelativeZoom(relativeZoom);
-  const detailMode = isMaterialDetailZoom(currentScale, fitScale);
-  const rawPointMode = isMaterialRawPointZoom(currentScale, fitScale);
+  const detailMode = isMaterialDetailZoom(clusterScale, fitScale);
+  const rawPointMode = isMaterialRawPointZoom(clusterScale, fitScale);
   const quantizedScale = fitScale * quantizedRelativeZoom;
   const baseClusterLayer = useMemo(
     () => detailMode ? null : buildMaterialClusterLayer(points, quantizedScale, fitScale, MARKER_BUDGET),
@@ -155,28 +164,51 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     [rawPointMode, points],
   );
 
+  const cancelPendingDragFrame = useCallback(() => {
+    if (dragRaf.current !== null) {
+      cancelAnimationFrame(dragRaf.current);
+      dragRaf.current = null;
+    }
+    pendingDragDelta.current.dx = 0;
+    pendingDragDelta.current.dy = 0;
+  }, []);
+
+  const cancelPendingHoverFrame = useCallback(() => {
+    if (hoverRaf.current !== null) {
+      cancelAnimationFrame(hoverRaf.current);
+      hoverRaf.current = null;
+    }
+    pendingHoverPoint.current = null;
+  }, []);
+
   const stopCameraAnimation = useCallback(() => {
     if (animation.current !== null) {
       cancelAnimationFrame(animation.current);
       animation.current = null;
     }
+    setGlidingScale(null);
   }, []);
 
   const applyCamera = useCallback((next: MapCamera) => {
     stopCameraAnimation();
+    cancelPendingDragFrame();
     cameraRef.current = next;
     setCamera(next);
     setHover(null);
-  }, [stopCameraAnimation]);
+  }, [stopCameraAnimation, cancelPendingDragFrame]);
 
   /** Short eased transition for button/cluster moves; wheel and drag stay immediate. */
-  const glideTo = useCallback((target: MapCamera) => {
+  const glideTo = useCallback((target: MapCamera, targetViewport?: MapViewport) => {
+    const activeViewport = targetViewport ?? viewport;
+    const activeMaxScale = maxScaleFor(activeViewport, map);
     const from = cameraRef.current;
     if (!from || prefersReducedMotion()) {
       applyCamera(target);
       return;
     }
     stopCameraAnimation();
+    cancelPendingDragFrame();
+    setGlidingScale(from.scale);
     const startedAt = performance.now();
     const tick = (now: number) => {
       const progress = Math.min(1, (now - startedAt) / CAMERA_GLIDE_MS);
@@ -185,7 +217,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
         scale: from.scale * (target.scale / from.scale) ** eased,
         cx: from.cx + (target.cx - from.cx) * eased,
         cy: from.cy + (target.cy - from.cy) * eased,
-      }, viewport, map, maxScale);
+      }, activeViewport, map, activeMaxScale);
       cameraRef.current = next;
       setCamera(next);
       setHover(null);
@@ -194,13 +226,41 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
       } else {
         animation.current = null;
         cameraRef.current = target;
+        setGlidingScale(null);
         setCamera(target);
       }
     };
     animation.current = requestAnimationFrame(tick);
-  }, [viewport, map, maxScale, applyCamera, stopCameraAnimation]);
+  }, [viewport, map, applyCamera, stopCameraAnimation, cancelPendingDragFrame]);
 
-  useEffect(() => () => stopCameraAnimation(), [stopCameraAnimation]);
+  useEffect(() => {
+    const canvasEl = canvas.current;
+    return () => {
+      if (animation.current !== null) {
+        cancelAnimationFrame(animation.current);
+        animation.current = null;
+      }
+      if (dragRaf.current !== null) {
+        cancelAnimationFrame(dragRaf.current);
+        dragRaf.current = null;
+      }
+      if (hoverRaf.current !== null) {
+        cancelAnimationFrame(hoverRaf.current);
+        hoverRaf.current = null;
+      }
+      if (visibleTimer.current !== null) {
+        window.clearTimeout(visibleTimer.current);
+        visibleTimer.current = null;
+      }
+      markers.current = [];
+      clusterCache.current = null;
+      lastVisibleEmission.current = null;
+      if (canvasEl) {
+        canvasEl.width = 0;
+        canvasEl.height = 0;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setDark(document.documentElement.classList.contains('dark'));
@@ -230,6 +290,16 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
 
   useEffect(() => {
     if (viewport.width < 2 || viewport.height < 2) return;
+    // Skip re-clamping or cancelling an in-flight glide when zoomToPoint/resetView already
+    // synchronized lastViewport to this exact layout measurement.
+    if (
+      lastViewport.current
+      && lastViewport.current.width === viewport.width
+      && lastViewport.current.height === viewport.height
+      && cameraRef.current
+    ) {
+      return;
+    }
     stopCameraAnimation();
     const previous = cameraRef.current;
     // The page keys this canvas by map id, so a new map always starts at fit.
@@ -268,12 +338,14 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
   const zoomToPoint = useCallback((point: MaterialPoint) => {
     const liveViewport = measureViewport() ?? viewport;
     if (liveViewport.width < 2 || liveViewport.height < 2) return;
-    glideTo(detailCameraForPoint(point, liveViewport, map));
+    lastViewport.current = liveViewport;
+    glideTo(detailCameraForPoint(point, liveViewport, map), liveViewport);
   }, [viewport, map, glideTo, measureViewport]);
 
   const resetView = useCallback(() => {
     const liveViewport = measureViewport() ?? viewport;
     if (liveViewport.width < 2 || liveViewport.height < 2) return;
+    lastViewport.current = liveViewport;
     applyCamera(fitCamera(liveViewport, map));
   }, [viewport, map, applyCamera, measureViewport]);
 
@@ -328,21 +400,35 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     context.fillStyle = dark ? '#0b1220' : '#dce2e8';
     context.fillRect(0, 0, width, height);
 
-    if (image) {
-      context.save();
-      context.translate(width / 2, height / 2);
-      context.scale(scale, scale);
-      context.translate(-cx, -cy);
-      // Slightly lower contrast keeps terrain as context instead of competing with markers.
-      if (imageVariant === 'preview') {
-        context.filter = dark
-          ? 'invert(0.86) hue-rotate(180deg) brightness(0.86) contrast(1.04) saturate(0.72)'
-          : 'sepia(0.16) saturate(0.7) brightness(1.02) contrast(0.94)';
+    if (image && image.naturalWidth > 0 && image.naturalHeight > 0) {
+      // Crop the source image to the visible map intersection so high-magnification draws (up to
+      // 30×) avoid sampling giant off-screen coordinates or hitting GPU texture size limits.
+      const viewLeft = Math.max(0, cx - width / (2 * scale));
+      const viewTop = Math.max(0, cy - height / (2 * scale));
+      const viewRight = Math.min(map.width, cx + width / (2 * scale));
+      const viewBottom = Math.min(map.height, cy + height / (2 * scale));
+      if (viewRight > viewLeft && viewBottom > viewTop) {
+        const imgScaleX = image.naturalWidth / map.width;
+        const imgScaleY = image.naturalHeight / map.height;
+        const sx = viewLeft * imgScaleX;
+        const sy = viewTop * imgScaleY;
+        const sw = (viewRight - viewLeft) * imgScaleX;
+        const sh = (viewBottom - viewTop) * imgScaleY;
+        const dx = screenX(viewLeft);
+        const dy = screenY(viewTop);
+        const dw = (viewRight - viewLeft) * scale;
+        const dh = (viewBottom - viewTop) * scale;
+        context.save();
+        if (imageVariant === 'preview') {
+          context.filter = dark
+            ? 'invert(0.86) hue-rotate(180deg) brightness(0.86) contrast(1.04) saturate(0.72)'
+            : 'sepia(0.16) saturate(0.7) brightness(1.02) contrast(0.94)';
+        }
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh);
+        context.restore();
       }
-      context.imageSmoothingEnabled = true;
-      context.imageSmoothingQuality = 'high';
-      context.drawImage(image, 0, 0, map.width, map.height);
-      context.restore();
     }
 
     // A subtle frame makes the bounds of the world explicit after zooming in.
@@ -363,7 +449,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
         let color = MATERIAL_KIND_COLOR[point.kind] ?? '#94a3b8';
         let radius = detailMode ? DETAIL_SINGLE_POINT_RADIUS : SINGLE_POINT_RADIUS;
         if (rawPointMode && cluster.count > 1) {
-           // Above 6× every location is a dot, including exact coordinate collisions. The
+          // Above 6× every location is a dot, including exact coordinate collisions. The
           // co-located candidates stay grouped only for hover and the click-to-inspect list.
           let dominant: MaterialKind = MATERIAL_KIND_ORDER[0];
           for (const kind of MATERIAL_KIND_ORDER) {
@@ -432,26 +518,68 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
         drawSelectionRing(context, sx, sy, SINGLE_POINT_RADIUS + 1, color, dark);
       }
     }
-  }, [camera, viewport, dark, image, imageVariant, map, selectedPoint, detailMode, activeClusterView]);
+  }, [camera, viewport, dark, image, imageVariant, map, selectedPoint, detailMode, rawPointMode, activeClusterView]);
 
   useEffect(() => {
     draw();
   }, [draw]);
 
-  /** Publish the viewport subset only when its members or its source actually change. */
-  useEffect(() => {
-    const visible = camera && viewport.width >= 2 && viewport.height >= 2
-      ? visibleMaterialPoints(points, camera, viewport)
+  const emitVisiblePoints = useCallback((
+    targetCamera: MapCamera | null,
+    targetViewport: MapViewport,
+    targetPoints: readonly MaterialPoint[],
+  ) => {
+    const visible = targetCamera && targetViewport.width >= 2 && targetViewport.height >= 2
+      ? visibleMaterialPoints(targetPoints, targetCamera, targetViewport)
       : [];
     const previous = lastVisibleEmission.current;
     if (previous
-      && previous.points === points
+      && previous.points === targetPoints
       && previous.listener === onVisiblePointsChange
       && previous.visible.length === visible.length
       && previous.visible.every((point, index) => point === visible[index])) return;
-    lastVisibleEmission.current = { points, listener: onVisiblePointsChange, visible };
+    lastVisibleEmission.current = { points: targetPoints, listener: onVisiblePointsChange, visible };
     onVisiblePointsChange(visible);
-  }, [camera, viewport, points, onVisiblePointsChange]);
+  }, [onVisiblePointsChange]);
+
+  /**
+   * Publish the viewport subset without re-rendering the entire page on every drag or glide frame:
+   * - Dataset/filter changes flush immediately so the sidebar stays consistent.
+   * - Active drags and glide animations defer scanning 50k+ points until interaction finishes.
+   * - Rapid wheel / arrow pans debounce briefly before updating the parent snapshot.
+   */
+  useEffect(() => {
+    if (visibleTimer.current !== null) {
+      window.clearTimeout(visibleTimer.current);
+      visibleTimer.current = null;
+    }
+    const previous = lastVisibleEmission.current;
+    const sourceChanged = !previous || previous.points !== points || previous.listener !== onVisiblePointsChange;
+    if (sourceChanged) {
+      wasInteracting.current = dragging || glidingScale !== null;
+      emitVisiblePoints(camera, viewport, points);
+      return;
+    }
+    if (dragging || glidingScale !== null) {
+      wasInteracting.current = true;
+      return;
+    }
+    if (wasInteracting.current) {
+      wasInteracting.current = false;
+      emitVisiblePoints(camera, viewport, points);
+      return;
+    }
+    visibleTimer.current = window.setTimeout(() => {
+      visibleTimer.current = null;
+      emitVisiblePoints(camera, viewport, points);
+    }, VISIBLE_POINTS_DEBOUNCE_MS);
+    return () => {
+      if (visibleTimer.current !== null) {
+        window.clearTimeout(visibleTimer.current);
+        visibleTimer.current = null;
+      }
+    };
+  }, [camera, viewport, points, dragging, glidingScale, onVisiblePointsChange, emitVisiblePoints]);
 
   const localPoint = useCallback((event: { clientX: number; clientY: number }) => {
     const rect = canvas.current?.getBoundingClientRect();
@@ -521,9 +649,25 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     return () => element.removeEventListener('wheel', onWheel);
   }, [viewport, map, maxScale, applyCamera, localPoint, stopCameraAnimation, onInspectCluster]);
 
+  const flushPendingDrag = useCallback(() => {
+    if (dragRaf.current !== null) {
+      cancelAnimationFrame(dragRaf.current);
+      dragRaf.current = null;
+    }
+    const { dx, dy } = pendingDragDelta.current;
+    pendingDragDelta.current.dx = 0;
+    pendingDragDelta.current.dy = 0;
+    if ((dx || dy) && cameraRef.current) {
+      cameraRef.current = panCameraBy(cameraRef.current, dx, dy, viewport, map, maxScale);
+      setCamera(cameraRef.current);
+      setHover(null);
+    }
+  }, [viewport, map, maxScale]);
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0 || !camera) return;
     stopCameraAnimation();
+    cancelPendingHoverFrame();
     const { x, y } = localPoint(event);
     drag.current = { pointerId: event.pointerId, startX: x, startY: y, lastX: x, lastY: y, moved: false };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -536,8 +680,17 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     const state = drag.current;
     if (!state) {
       if (!camera) return;
-      const next = describeHover(x, y);
-      setHover((previous) => previous?.key === next?.key ? previous : next);
+      pendingHoverPoint.current = { x, y };
+      if (hoverRaf.current === null) {
+        hoverRaf.current = requestAnimationFrame(() => {
+          hoverRaf.current = null;
+          const nextPoint = pendingHoverPoint.current;
+          pendingHoverPoint.current = null;
+          if (!nextPoint || drag.current) return;
+          const next = describeHover(nextPoint.x, nextPoint.y);
+          setHover((previous) => previous?.key === next?.key ? previous : next);
+        });
+      }
       return;
     }
     if (state.pointerId !== event.pointerId) return;
@@ -548,15 +701,21 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     state.lastY = y;
     if (Math.hypot(x - state.startX, y - state.startY) > 4) state.moved = true;
     if (dx || dy) {
-      cameraRef.current = panCameraBy(cameraRef.current, dx, dy, viewport, map, maxScale);
-      setCamera(cameraRef.current);
-      setHover(null);
+      pendingDragDelta.current.dx += dx;
+      pendingDragDelta.current.dy += dy;
+      if (dragRaf.current === null) {
+        dragRaf.current = requestAnimationFrame(() => {
+          dragRaf.current = null;
+          flushPendingDrag();
+        });
+      }
     }
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const state = drag.current;
     if (!state || state.pointerId !== event.pointerId) return;
+    flushPendingDrag();
     drag.current = null;
     setDragging(false);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
@@ -598,6 +757,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
 
   const handlePointerCancel = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (drag.current?.pointerId !== event.pointerId) return;
+    flushPendingDrag();
     drag.current = null;
     setDragging(false);
   };
@@ -639,7 +799,10 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
-      onPointerLeave={() => { if (!drag.current) setHover(null); }}
+      onPointerLeave={() => {
+        cancelPendingHoverFrame();
+        if (!drag.current) setHover(null);
+      }}
       onKeyDown={handleKeyDown}
     />
 
@@ -652,22 +815,15 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
       <div>
         <p className="font-medium text-text-primary">地图底图加载失败</p>
         <p className="mt-1 max-w-md break-words text-xs text-text-muted">{imageError}</p>
+        <p className="mt-1 text-xs text-text-muted">侧栏仍可正常浏览和筛选目录中的候选采集物点位。</p>
       </div>
       <button type="button" onClick={onRetryImage} className="flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-sm hover:bg-bg-hover">
         <RefreshCw className="h-3.5 w-3.5" />重新加载
       </button>
     </div>}
     {!image && !imageLoading && !imageError && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-text-muted">暂无地图底图</div>}
-    {image && imageWarning && <div
-      role="status"
-      className="absolute right-14 top-3 z-10 flex max-w-[calc(100%-5rem)] items-center gap-1.5 rounded-md border border-border bg-bg-primary/95 px-2.5 py-1.5 text-[11px] text-text-secondary shadow-sm backdrop-blur"
-    >
-      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
-      <span className="truncate" title={imageWarning}>{imageWarning}</span>
-      <button type="button" onClick={onRetryImage} className="shrink-0 font-medium text-accent hover:underline">重试</button>
-    </div>}
 
-    <div className="absolute right-3 top-3 flex flex-col overflow-hidden rounded-lg border border-border bg-bg-primary/95 shadow-sm backdrop-blur">
+    <div className="absolute right-3 top-3 z-20 flex flex-col overflow-hidden rounded-lg border border-border bg-bg-primary/95 shadow-sm backdrop-blur">
       <button type="button" title="放大（+）" aria-label="放大地图" onClick={() => zoomBy(MATERIAL_ZOOM.buttonStep)} className="p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary"><Plus className="h-4 w-4" /></button>
       <button type="button" title="缩小（-）" aria-label="缩小地图" onClick={() => zoomBy(1 / MATERIAL_ZOOM.buttonStep)} className="border-t border-border p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary"><Minus className="h-4 w-4" /></button>
       <button type="button" title="显示整张地图（0）" aria-label="显示整张地图" onClick={() => { resetView(); onInspectCluster(null); }} className="border-t border-border p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary"><Maximize2 className="h-4 w-4" /></button>
@@ -681,7 +837,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     {hover && <div
       ref={tooltip}
       role="tooltip"
-      className="pointer-events-none absolute z-10 w-max rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs shadow-lg"
+      className="pointer-events-none absolute z-30 w-max rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs shadow-lg"
       style={{
         left: tooltipPosition?.left ?? 0,
         top: tooltipPosition?.top ?? 0,

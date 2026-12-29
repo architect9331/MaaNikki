@@ -2,15 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Info, ListFilter, Loader2, MapPin, RefreshCw, Search, Sprout, X } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import clsx from 'clsx';
-import { loadMaterialCatalog } from '@/components/routes/routeTerrain';
+import { loadMaterialCatalog, releaseRouteCaches } from '@/components/routes/routeTerrain';
 import { readLocalFile } from '@/services/routeStudioService';
+import { isTauri } from '@/utils/paths';
 import {
   MATERIAL_KIND_COLOR, MATERIAL_KIND_LABEL, MATERIAL_KIND_ORDER,
-  buildMaterialMapBoundary, filterMaterialMapPoints,
+  filterValidMaterialPoints,
   matchesMaterialQuery, normalizeMaterialQuery,
   resolveMaterialMapImages,
   type MaterialCatalogMeta, type MaterialEntry, type MaterialKind, type MaterialMapImageSource,
-  type MaterialMapBoundary, type MaterialMapImageVariant, type MaterialMapInfo, type MaterialPoint,
+  type MaterialMapImageVariant, type MaterialMapInfo, type MaterialPoint,
 } from './materialMap';
 import { MaterialMapCanvas, type MaterialMapCanvasHandle } from './MaterialMapCanvas';
 
@@ -31,8 +32,6 @@ type MapImageState =
 
 const NO_POINTS: readonly MaterialPoint[] = [];
 const POINT_PAGE_SIZE = 48;
-/** Sampling the alpha contour needs far fewer pixels than the artwork; this bounds readback memory. */
-const MATERIAL_BOUNDARY_MAX_WIDTH = 2048;
 const KIND_FILTERS: readonly { value: KindFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   ...MATERIAL_KIND_ORDER.map((kind) => ({ value: kind, label: MATERIAL_KIND_LABEL[kind] })),
@@ -46,34 +45,17 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function createMaterialMapBoundary(
-  image: HTMLImageElement,
-): MaterialMapBoundary {
-  if (!image.naturalWidth || !image.naturalHeight) throw new Error('地图底图尺寸无效。');
-  const scale = Math.min(1, MATERIAL_BOUNDARY_MAX_WIDTH / image.naturalWidth);
-  const width = Math.max(1, Math.round(image.naturalWidth * scale));
-  const height = Math.max(1, Math.round(image.naturalHeight * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  if (!context) throw new Error('无法读取地图轮廓，页面无法过滤地图外的点位。');
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(image, 0, 0, width, height);
-  return buildMaterialMapBoundary(context.getImageData(0, 0, width, height).data, width, height);
-}
-
 /**
  * Offline material marker atlas built from the navigation catalog. Everything shown here is a
  * candidate location from that shared catalog — never a live account or in-game state.
  */
 export function MaterialMapPage({ onClose }: { onClose: () => void }) {
+  const desktopMode = isTauri();
   const [maps, setMaps] = useState<MaterialMapInfo[]>([]);
   const [catalogs, setCatalogs] = useState<Record<string, MaterialCatalogMeta>>({});
   const [spawnersByMap, setSpawnersByMap] = useState<Record<string, MaterialPoint[]>>({});
   const [mapId, setMapId] = useState('');
-  const [loadState, setLoadState] = useState<LoadState>('loading');
+  const [loadState, setLoadState] = useState<LoadState>(desktopMode ? 'loading' : 'ready');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -96,13 +78,15 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
 
   const [imageState, setImageState] = useState<MapImageState | null>(null);
   const [imageReloadNonce, setImageReloadNonce] = useState(0);
-  const [insideMapPointsByMap, setInsideMapPointsByMap] = useState<Record<string, MaterialPoint[]>>({});
+
+  // Release the shared 50k+ spawner cache when leaving the page, matching RouteEditorPage.
+  useEffect(() => releaseRouteCaches, []);
 
   useEffect(() => {
+    if (!desktopMode) return;
     let cancelled = false;
     setLoadState('loading');
     setLoadError(null);
-    setInsideMapPointsByMap({});
     Promise.all([
       readLocalFile('resource/navigation/maps.json'),
       loadMaterialCatalog(),
@@ -130,18 +114,29 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
       setLoadError(errorText(error));
     });
     return () => { cancelled = true; };
-  }, [reloadNonce]);
+  }, [desktopMode, reloadNonce]);
 
-  const pointCountForMap = (id: string): number =>
-    insideMapPointsByMap[id]?.length ?? spawnersByMap[id]?.length ?? 0;
+  const validPointsByMap = useMemo(() => {
+    const result: Record<string, MaterialPoint[]> = {};
+    for (const item of maps) {
+      const raw = spawnersByMap[item.id];
+      if (raw && raw.length > 0) result[item.id] = filterValidMaterialPoints(raw, item);
+    }
+    return result;
+  }, [maps, spawnersByMap]);
+
+  const pointCountForMap = useCallback(
+    (id: string): number => validPointsByMap[id]?.length ?? spawnersByMap[id]?.length ?? 0,
+    [validPointsByMap, spawnersByMap],
+  );
   const availableMaps = useMemo(() => maps
-    .filter((item) => (spawnersByMap[item.id]?.length ?? 0) > 0)
-    .sort((a, b) => pointCountForMap(b.id) - pointCountForMap(a.id)), [maps, spawnersByMap, insideMapPointsByMap]);
+    .filter((item) => pointCountForMap(item.id) > 0)
+    .sort((a, b) => pointCountForMap(b.id) - pointCountForMap(a.id)), [maps, pointCountForMap]);
   const currentMap = availableMaps.find((item) => item.id === mapId) ?? null;
-  const mapPoints = insideMapPointsByMap[mapId] ?? NO_POINTS;
+  const mapPoints = currentMap ? (validPointsByMap[currentMap.id] ?? NO_POINTS) : NO_POINTS;
 
   useEffect(() => {
-    if (!currentMap) {
+    if (!desktopMode || !currentMap) {
       setImageState(null);
       return;
     }
@@ -164,29 +159,20 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
         next.onerror = () => {
           next.onload = null;
           next.onerror = null;
+          next.src = '';
+          if (activeImage === next) activeImage = null;
           reject(new Error('无法解码地图底图文件。'));
         };
         next.src = `data:${source.mime};base64,${base64}`;
       });
     };
     // Decode only one image at a time. The 11264×7168 color artwork already needs ~308 MiB
-    // while decoding; loading the legacy preview simultaneously would roughly double the peak.
-    const publishReady = (
-      decoded: HTMLImageElement,
-      variant: MaterialMapImageVariant,
-      colorError: string | null,
-    ) => {
-      const boundary = createMaterialMapBoundary(decoded);
-      const inside = filterMaterialMapPoints(spawnersByMap[imageMapId] ?? NO_POINTS, currentMap, boundary);
-      if (cancelled) return;
-      setInsideMapPointsByMap((previous) => ({ ...previous, [imageMapId]: inside }));
-      setImageState({ mapId: imageMapId, status: 'ready', image: decoded, variant, colorError });
-    };
+    // while decoding; loading the standard fallback simultaneously would roughly double the peak.
     const loadFallback = async (colorError: string | null) => {
       try {
         const decoded = await decode(images.fallback);
         if (cancelled) return;
-        publishReady(decoded, 'preview', colorError);
+        setImageState({ mapId: imageMapId, status: 'ready', image: decoded, variant: 'preview', colorError });
       } catch (error: unknown) {
         if (cancelled) return;
         setImageState({
@@ -198,7 +184,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     if (images.color) {
       void decode(images.color).then((decoded) => {
         if (cancelled) return;
-        publishReady(decoded, 'color', null);
+        setImageState({ mapId: imageMapId, status: 'ready', image: decoded, variant: 'color', colorError: null });
       }).catch((error: unknown) => {
         if (cancelled) return;
         void loadFallback(errorText(error));
@@ -215,7 +201,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
         activeImage = null;
       }
     };
-  }, [currentMap, imageReloadNonce, spawnersByMap]);
+  }, [desktopMode, currentMap, imageReloadNonce]);
 
   const imageForCurrentMap = imageState?.mapId === currentMap?.id ? imageState : null;
   const image = imageForCurrentMap?.status === 'ready' ? imageForCurrentMap.image : null;
@@ -223,7 +209,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
   const imageLoading = Boolean(currentMap) && (!imageForCurrentMap || imageForCurrentMap.status === 'loading');
   const imageError = imageForCurrentMap?.status === 'error' ? imageForCurrentMap.error : null;
   const imageWarning = imageForCurrentMap?.status === 'ready' && imageForCurrentMap.variant === 'preview' && imageForCurrentMap.colorError
-    ? '彩色底图加载失败，已回退简版底图。'
+    ? '彩色地形底图加载失败，已回退标准底图。'
     : null;
 
   const mapMaterials = useMemo(() => {
@@ -297,8 +283,10 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
       .map(([condition, points]) => ({ condition, points }))
       .sort((a, b) => b.points.length - a.points.length || a.condition.localeCompare(b.condition, 'zh-Hans-CN'));
   }, [inspectPoints]);
-  const totalCatalogPoints = useMemo(() => Object.keys(spawnersByMap)
-    .reduce((sum, id) => sum + pointCountForMap(id), 0), [spawnersByMap, insideMapPointsByMap]);
+  const totalCatalogPoints = useMemo(
+    () => availableMaps.reduce((sum, item) => sum + pointCountForMap(item.id), 0),
+    [availableMaps, pointCountForMap],
+  );
   const pointPageCount = Math.max(1, Math.ceil(visiblePoints.length / POINT_PAGE_SIZE));
   const currentPointPage = Math.min(pointPage, pointPageCount - 1);
   const pointPageStart = currentPointPage * POINT_PAGE_SIZE;
@@ -435,6 +423,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
 
   const hiddenConditions = conditionStats.slice(2);
   const selectedPointCondition = selectedPoint?.cond?.trim() || '未标注特殊出现条件';
+  const showOverlayStack = Boolean(imageWarning || hasSelection || selectedPoint || (inspectPoints && inspectPoints.length > 1));
 
   return <div className="flex min-h-0 flex-1 flex-col bg-bg-primary text-text-primary">
     <header className="flex flex-wrap items-center gap-3 border-b border-border bg-bg-secondary px-4 py-2.5">
@@ -446,7 +435,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
           <p className="text-[11px] text-text-muted">公共采集物候选点位 · 离线地图标注</p>
         </div>
       </div>
-      {loadState === 'ready' && currentMap && <button
+      {desktopMode && loadState === 'ready' && currentMap && <button
         ref={sidebarToggleRef}
         type="button"
         onClick={() => setSidebarOpen((open) => !open)}
@@ -459,7 +448,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
       >
         <ListFilter className="h-4 w-4" /><span>筛选</span>
       </button>}
-      {loadState === 'ready' && currentMap && <div className="ml-auto flex flex-wrap items-center gap-2">
+      {desktopMode && loadState === 'ready' && currentMap && <div className="ml-auto flex flex-wrap items-center gap-2">
         <span className="hidden items-center gap-1 text-[11px] text-text-muted sm:flex"><MapPin className="h-3.5 w-3.5" />{formatNumber(totalCatalogPoints)} 个候选点位</span>
         <select
           aria-label="选择地图"
@@ -472,12 +461,20 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
       </div>}
     </header>
 
-    {loadState === 'loading' && <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-text-secondary">
+    {!desktopMode && <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+      <MapPin className="h-8 w-8 text-text-muted" />
+      <div>
+        <p className="font-medium text-text-primary">请在桌面客户端查看采集物地图</p>
+        <p className="mt-1 max-w-md text-xs leading-5 text-text-muted">离线采集物地图需要直接读取本地高清底图与采集目录文件，暂不支持在浏览器远程页面中加载。</p>
+      </div>
+    </div>}
+
+    {desktopMode && loadState === 'loading' && <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-text-secondary">
       <Loader2 className="h-6 w-6 animate-spin text-accent" />
       正在读取采集物目录和地图元数据…
     </div>}
 
-    {loadState === 'error' && <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+    {desktopMode && loadState === 'error' && <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
       <AlertTriangle className="h-8 w-8 text-warning" />
       <div>
         <p className="font-medium text-text-primary">采集物目录加载失败</p>
@@ -488,12 +485,12 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
       </button>
     </div>}
 
-    {loadState === 'ready' && !currentMap && <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-text-secondary">
+    {desktopMode && loadState === 'ready' && !currentMap && <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-text-secondary">
       <MapPin className="h-7 w-7 text-text-muted" />
       <p>当前采集物目录中还没有地图点位。</p>
     </div>}
 
-    {loadState === 'ready' && currentMap && <>
+    {desktopMode && loadState === 'ready' && currentMap && <>
       <div className="relative flex min-h-0 flex-1">
         <aside
           id="material-map-sidebar"
@@ -658,37 +655,6 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
         {sidebarOpen && <button type="button" tabIndex={-1} aria-label="收起筛选侧栏" onClick={closeSidebar} className="absolute inset-0 z-20 cursor-default bg-black/40 md:hidden" />}
 
         <main inert={sidebarOpen} className="relative z-0 flex min-w-0 flex-1 flex-col">
-          {/* Floating over the map so checking a material never resizes or recenters the camera. */}
-          {hasSelection && <div className="absolute left-3 right-16 top-3 z-10 rounded-xl border border-accent/30 bg-bg-primary/95 px-3.5 py-2.5 shadow-lg backdrop-blur">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-              {selectedSingleMaterial ? <>
-                <span className="h-3 w-3 rounded-full" style={{ background: MATERIAL_KIND_COLOR[selectedSingleMaterial.kind] }} />
-                <h2 className="text-base font-semibold">{selectedSingleMaterial.name}</h2>
-                <span className="rounded-md bg-bg-secondary px-1.5 py-0.5 text-[11px] text-text-secondary">{MATERIAL_KIND_LABEL[selectedSingleMaterial.kind]} · 编号 {selectedSingleMaterial.id}</span>
-                <span className="text-xs text-text-secondary">本图 {formatNumber(selectedSingleMaterial.mapCount)} 个候选点位</span>
-              </> : <>
-                <h2 className="text-base font-semibold">已选择 {selectedMaterials.length} 种采集物</h2>
-                <span className="text-xs text-text-secondary">本图共 {formatNumber(displayedPoints.length)} 个候选点位</span>
-              </>}
-              <button type="button" onClick={resetSelection} className="ml-auto flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" />取消选择</button>
-            </div>
-            {selectedMaterials.length > 1 && <div className="mt-2 flex max-h-16 flex-wrap gap-1.5 overflow-y-auto" aria-label="已选采集物">
-              {selectedMaterials.map((entry) => <span key={entry.id} className="inline-flex items-center gap-1.5 rounded-md bg-bg-secondary py-1 pl-2 pr-1 text-[11px] text-text-secondary">
-                <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: MATERIAL_KIND_COLOR[entry.kind] }} />
-                <span className="max-w-[180px] truncate">{entry.name}</span>
-                <span className="text-text-muted">#{entry.id}</span>
-                <button type="button" onClick={() => handleToggleMaterial(entry.id)} title={`取消选择 ${entry.name}`} aria-label={`取消选择 ${entry.name}`} className="rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3 w-3" /></button>
-              </span>)}
-            </div>}
-            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="text-text-muted">出现条件</span>
-              {conditionStats.slice(0, 2).map((condition) => <span key={condition.text} title={condition.text} className="max-w-[min(100%,430px)] truncate rounded-md bg-bg-secondary px-2 py-1 text-text-secondary">
-                {condition.text} <span className="text-text-muted">×{formatNumber(condition.count)}</span>
-              </span>)}
-              {hiddenConditions.length > 0 && <span title={hiddenConditions.map((condition) => `${condition.text} ×${formatNumber(condition.count)}`).join('\n')} className="cursor-help rounded-md bg-bg-secondary px-2 py-1 text-text-muted">另有 {hiddenConditions.length} 类条件，点击点位查看</span>}
-            </div>
-          </div>}
-
           <div className="relative min-h-0 flex-1 p-3">
             <MaterialMapCanvas
               key={currentMap.id}
@@ -698,7 +664,6 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               imageVariant={imageVariant}
               imageLoading={imageLoading}
               imageError={imageError}
-              imageWarning={imageWarning}
               onRetryImage={() => setImageReloadNonce((value) => value + 1)}
               points={displayedPoints}
               selectedPoint={selectedPoint}
@@ -706,53 +671,98 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               onInspectCluster={handleInspectCluster}
               onVisiblePointsChange={handleVisiblePointsChange}
             />
-            {selectedPoint && <div role="dialog" aria-modal="false" aria-label="点位详情" className="absolute left-6 top-6 z-30 w-[min(310px,calc(100%-3rem))] rounded-xl border border-border bg-bg-primary/95 p-3.5 text-sm shadow-lg backdrop-blur">
-              <div className="flex items-start gap-2">
-                <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: MATERIAL_KIND_COLOR[selectedPoint.kind] }} />
-                <div className="min-w-0 flex-1">
-                  <h3 className="truncate font-semibold">{selectedPoint.name}</h3>
-                  <p className="mt-0.5 text-[11px] text-text-muted">{MATERIAL_KIND_LABEL[selectedPoint.kind]} · 编号 {selectedPoint.cid}</p>
+
+            {/* Single top-left vertical stack so fallback warnings, multi-select summary and point
+                detail/list cards never overlap each other or the top-right zoom controls. */}
+            {showOverlayStack && <div className="pointer-events-none absolute bottom-14 left-6 right-[4.25rem] top-6 z-20 flex flex-col items-start gap-2.5">
+              {imageWarning && <div
+                role="status"
+                className="pointer-events-auto flex max-w-full shrink-0 items-center gap-1.5 rounded-lg border border-border bg-bg-primary/95 px-2.5 py-1.5 text-[11px] text-text-secondary shadow-sm backdrop-blur"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
+                <span className="truncate" title={imageWarning}>{imageWarning}</span>
+                <button type="button" onClick={() => setImageReloadNonce((value) => value + 1)} className="shrink-0 font-medium text-accent hover:underline">重试</button>
+              </div>}
+
+              {hasSelection && <div className="pointer-events-auto w-full shrink-0 rounded-xl border border-accent/30 bg-bg-primary/95 px-3.5 py-2.5 shadow-lg backdrop-blur">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                  {selectedSingleMaterial ? <>
+                    <span className="h-3 w-3 rounded-full" style={{ background: MATERIAL_KIND_COLOR[selectedSingleMaterial.kind] }} />
+                    <h2 className="text-base font-semibold">{selectedSingleMaterial.name}</h2>
+                    <span className="rounded-md bg-bg-secondary px-1.5 py-0.5 text-[11px] text-text-secondary">{MATERIAL_KIND_LABEL[selectedSingleMaterial.kind]} · 编号 {selectedSingleMaterial.id}</span>
+                    <span className="text-xs text-text-secondary">本图 {formatNumber(selectedSingleMaterial.mapCount)} 个候选点位</span>
+                  </> : <>
+                    <h2 className="text-base font-semibold">已选择 {selectedMaterials.length} 种采集物</h2>
+                    <span className="text-xs text-text-secondary">本图共 {formatNumber(displayedPoints.length)} 个候选点位</span>
+                  </>}
+                  <button type="button" onClick={resetSelection} className="ml-auto flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" />取消选择</button>
                 </div>
-                <button ref={pointDetailsCloseRef} type="button" onClick={handleClosePointDetails} title="关闭点位详情" aria-label="关闭点位详情" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" /></button>
-              </div>
-              <div className="mt-2.5 flex items-center text-xs text-text-secondary">
-                <button type="button" onClick={() => canvas.current?.zoomToPoint(selectedPoint)} className="rounded-md px-2 py-1 text-accent hover:bg-accent/10">定位放大</button>
-              </div>
-              <div className="mt-2 rounded-lg bg-bg-tertiary px-2.5 py-2 text-xs leading-5 text-text-secondary">
-                <div className="mb-0.5 flex items-center gap-1 text-[11px] font-medium text-text-muted"><Info className="h-3.5 w-3.5" />出现条件</div>
-                {selectedPointCondition}
-              </div>
-              <p className="mt-2 text-[11px] leading-4 text-text-muted">公共候选点位，不保证当前场景中一定刷新。</p>
-            </div>}
-            {inspectPoints && inspectPoints.length > 1 && <div className="absolute left-6 top-6 z-30 flex max-h-[min(420px,calc(100%-3rem))] w-[min(340px,calc(100%-3rem))] flex-col rounded-xl border border-border bg-bg-primary/95 text-sm shadow-lg backdrop-blur">
-              <div className="flex items-start gap-2 border-b border-border px-3.5 py-3">
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-semibold">点位列表</h3>
-                  <p className="mt-0.5 text-[11px] leading-4 text-text-muted">这一处密集区域包含 {formatNumber(inspectPoints.length)} 个候选点位，选择一条查看详情。</p>
+                {selectedMaterials.length > 1 && <div className="mt-2 flex max-h-16 flex-wrap gap-1.5 overflow-y-auto" aria-label="已选采集物">
+                  {selectedMaterials.map((entry) => <span key={entry.id} className="inline-flex items-center gap-1.5 rounded-md bg-bg-secondary py-1 pl-2 pr-1 text-[11px] text-text-secondary">
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: MATERIAL_KIND_COLOR[entry.kind] }} />
+                    <span className="max-w-[180px] truncate">{entry.name}</span>
+                    <span className="text-text-muted">#{entry.id}</span>
+                    <button type="button" onClick={() => handleToggleMaterial(entry.id)} title={`取消选择 ${entry.name}`} aria-label={`取消选择 ${entry.name}`} className="rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3 w-3" /></button>
+                  </span>)}
+                </div>}
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-text-muted">出现条件</span>
+                  {conditionStats.slice(0, 2).map((condition) => <span key={condition.text} title={condition.text} className="max-w-[min(100%,430px)] truncate rounded-md bg-bg-secondary px-2 py-1 text-text-secondary">
+                    {condition.text} <span className="text-text-muted">×{formatNumber(condition.count)}</span>
+                  </span>)}
+                  {hiddenConditions.length > 0 && <span title={hiddenConditions.map((condition) => `${condition.text} ×${formatNumber(condition.count)}`).join('\n')} className="cursor-help rounded-md bg-bg-secondary px-2 py-1 text-text-muted">另有 {hiddenConditions.length} 类条件，点击点位查看</span>}
                 </div>
-                <button type="button" onClick={() => setInspectPoints(null)} title="关闭点位列表（Esc）" aria-label="关闭点位列表" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" /></button>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto p-2">
-                {inspectGroups.map((group) => <section key={group.condition} className="mb-2 last:mb-0">
-                  <div className="flex items-start gap-1.5 rounded-md bg-bg-tertiary px-2 py-1.5 text-[11px] leading-4 text-text-secondary">
-                    <span className="min-w-0 flex-1">{group.condition}</span>
-                    <span className="shrink-0 text-text-muted">×{formatNumber(group.points.length)}</span>
+              </div>}
+
+              {selectedPoint && <div role="dialog" aria-modal="false" aria-label="点位详情" className="pointer-events-auto max-h-full w-[min(310px,100%)] shrink-0 overflow-y-auto rounded-xl border border-border bg-bg-primary/95 p-3.5 text-sm shadow-lg backdrop-blur">
+                <div className="flex items-start gap-2">
+                  <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: MATERIAL_KIND_COLOR[selectedPoint.kind] }} />
+                  <div className="min-w-0 flex-1">
+                    <h3 className="truncate font-semibold">{selectedPoint.name}</h3>
+                    <p className="mt-0.5 text-[11px] text-text-muted">{MATERIAL_KIND_LABEL[selectedPoint.kind]} · 编号 {selectedPoint.cid}</p>
                   </div>
-                  <div className="mt-1">
-                    {group.points.map((point, index) => <button
-                      key={`${point.cid}|${point.x}|${point.y}|${point.z}|${index}`}
-                      type="button"
-                      onClick={() => handleSelectPoint(point)}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-bg-hover"
-                    >
-                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: MATERIAL_KIND_COLOR[point.kind] }} />
-                      <span className="min-w-0 flex-1 truncate">{point.name}</span>
-                      <span className="shrink-0 text-[10px] text-text-muted">#{point.cid}</span>
-                    </button>)}
+                  <button ref={pointDetailsCloseRef} type="button" onClick={handleClosePointDetails} title="关闭点位详情" aria-label="关闭点位详情" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" /></button>
+                </div>
+                <div className="mt-2.5 flex items-center text-xs text-text-secondary">
+                  <button type="button" onClick={() => canvas.current?.zoomToPoint(selectedPoint)} className="rounded-md px-2 py-1 text-accent hover:bg-accent/10">定位放大</button>
+                </div>
+                <div className="mt-2 rounded-lg bg-bg-tertiary px-2.5 py-2 text-xs leading-5 text-text-secondary">
+                  <div className="mb-0.5 flex items-center gap-1 text-[11px] font-medium text-text-muted"><Info className="h-3.5 w-3.5" />出现条件</div>
+                  {selectedPointCondition}
+                </div>
+                <p className="mt-2 text-[11px] leading-4 text-text-muted">公共候选点位，不保证当前场景中一定刷新。</p>
+              </div>}
+
+              {inspectPoints && inspectPoints.length > 1 && <div className="pointer-events-auto flex min-h-0 max-h-[420px] w-[min(340px,100%)] flex-1 flex-col rounded-xl border border-border bg-bg-primary/95 text-sm shadow-lg backdrop-blur">
+                <div className="flex items-start gap-2 border-b border-border px-3.5 py-3">
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-semibold">点位列表</h3>
+                    <p className="mt-0.5 text-[11px] leading-4 text-text-muted">这一处密集区域包含 {formatNumber(inspectPoints.length)} 个候选点位，选择一条查看详情。</p>
                   </div>
-                </section>)}
-              </div>
-              <div className="border-t border-border px-3 py-2 text-[11px] leading-4 text-text-muted">同一密集区域中的候选位置不表示当前一定刷新。</div>
+                  <button type="button" onClick={() => setInspectPoints(null)} title="关闭点位列表（Esc）" aria-label="关闭点位列表" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-3.5 w-3.5" /></button>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                  {inspectGroups.map((group) => <section key={group.condition} className="mb-2 last:mb-0">
+                    <div className="flex items-start gap-1.5 rounded-md bg-bg-tertiary px-2 py-1.5 text-[11px] leading-4 text-text-secondary">
+                      <span className="min-w-0 flex-1">{group.condition}</span>
+                      <span className="shrink-0 text-text-muted">×{formatNumber(group.points.length)}</span>
+                    </div>
+                    <div className="mt-1">
+                      {group.points.map((point, index) => <button
+                        key={`${point.cid}|${point.x}|${point.y}|${point.z}|${index}`}
+                        type="button"
+                        onClick={() => handleSelectPoint(point)}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-bg-hover"
+                      >
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: MATERIAL_KIND_COLOR[point.kind] }} />
+                        <span className="min-w-0 flex-1 truncate">{point.name}</span>
+                        <span className="shrink-0 text-[10px] text-text-muted">#{point.cid}</span>
+                      </button>)}
+                    </div>
+                  </section>)}
+                </div>
+                <div className="border-t border-border px-3 py-2 text-[11px] leading-4 text-text-muted">同一密集区域中的候选位置不表示当前一定刷新。</div>
+              </div>}
             </div>}
           </div>
         </main>

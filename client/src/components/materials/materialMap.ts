@@ -38,7 +38,7 @@ export interface MaterialMapImageSource {
 
 export type MaterialMapImageVariant = 'color' | 'preview';
 
-/** Color artwork is preferred; the old transparent preview stays available as the fallback. */
+/** Color terrain artwork is preferred; the standard navigation map stays available as fallback. */
 export interface MaterialMapImages {
   readonly color: MaterialMapImageSource | null;
   readonly fallback: MaterialMapImageSource;
@@ -55,61 +55,22 @@ export interface MaterialPoint {
   cond?: string;
 }
 
-/** A downscaled alpha mask sampled from the transparent material artwork. */
-export interface MaterialMapBoundary {
-  readonly width: number;
-  readonly height: number;
-  /** Row-major one-byte coverage values; 1 means "on the map", 0 means transparent outside it. */
-  readonly inside: Uint8Array;
-}
-
-/**
- * Downsampling averages the artwork's anti-aliased fringe into the mask. A coverage of at least
- * half keeps the boundary inclusive without letting the faint transparent halo count as terrain.
- */
-export const MATERIAL_BOUNDARY_ALPHA_THRESHOLD = 128;
-
-/** Convert RGBA pixels (for example from a downscaled map canvas) into a reusable terrain mask. */
-export function buildMaterialMapBoundary(
-  rgba: Uint8Array | Uint8ClampedArray,
-  width: number,
-  height: number,
-): MaterialMapBoundary {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
-    throw new RangeError('地图轮廓尺寸无效。');
-  }
-  const pixelCount = width * height;
-  if (rgba.length < pixelCount * 4) throw new RangeError('地图轮廓像素数据不完整。');
-  const inside = new Uint8Array(pixelCount);
-  for (let index = 0; index < pixelCount; index += 1) {
-    inside[index] = rgba[index * 4 + 3] >= MATERIAL_BOUNDARY_ALPHA_THRESHOLD ? 1 : 0;
-  }
-  return { width, height, inside };
-}
-
-/**
- * Test a catalog coordinate (map-image pixels) against the artwork mask. The mask is deliberately
- * independent of the viewport: zooming or moving the camera never reveals candidates outside it.
- */
-export function isMaterialPointInsideMap(
+/** Test whether a catalog coordinate is finite and falls within the map's [0, width]×[0, height] bounds. */
+export function isMaterialPointInBounds(
   point: Pick<MaterialPoint, 'x' | 'y'>,
   map: Pick<MaterialMapInfo, 'width' | 'height'>,
-  boundary: MaterialMapBoundary,
 ): boolean {
-  if (point.x < 0 || point.y < 0 || point.x > map.width || point.y > map.height) return false;
-  if (map.width <= 0 || map.height <= 0) return false;
-  const x = Math.min(boundary.width - 1, Math.floor((point.x / map.width) * boundary.width));
-  const y = Math.min(boundary.height - 1, Math.floor((point.y / map.height) * boundary.height));
-  return boundary.inside[y * boundary.width + x] === 1;
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
+  if (!Number.isFinite(map.width) || !Number.isFinite(map.height) || map.width <= 0 || map.height <= 0) return false;
+  return point.x >= 0 && point.y >= 0 && point.x <= map.width && point.y <= map.height;
 }
 
-/** Remove catalog candidates outside the rendered terrain while preserving their order. */
-export function filterMaterialMapPoints<T extends Pick<MaterialPoint, 'x' | 'y'>>(
+/** Keep catalog candidates whose coordinates fall within the map bounds, preserving their order. */
+export function filterValidMaterialPoints<T extends Pick<MaterialPoint, 'x' | 'y'>>(
   points: readonly T[],
   map: Pick<MaterialMapInfo, 'width' | 'height'>,
-  boundary: MaterialMapBoundary,
 ): T[] {
-  return points.filter((point) => isMaterialPointInsideMap(point, map, boundary));
+  return points.filter((point) => isMaterialPointInBounds(point, map));
 }
 
 export interface MaterialCatalogMeta {
@@ -194,62 +155,25 @@ const CLUSTER_RADIUS_GROWTH = 1.25;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-/**
- * Explicit material-map artwork. Do not infer the color path from the legacy map filename: these
- * are pre-rendered WebP cutouts, not the opaque route-editor artwork. All maps share the same
- * 30× ceiling from MATERIAL_ZOOM.
- */
-export const MATERIAL_MAP_SPECS = {
-  danqing: {
-    color: { path: 'resource/navigation/maps/material_color/danqing.webp', mime: 'image/webp' },
-    preview: { path: 'resource/navigation/maps/material_preview/danqing.png', mime: 'image/png' },
-    maxFitFactor: MATERIAL_ZOOM.maxFitFactor,
-  },
-  firework: {
-    color: { path: 'resource/navigation/maps/material_color/firework.webp', mime: 'image/webp' },
-    preview: { path: 'resource/navigation/maps/material_preview/firework.png', mime: 'image/png' },
-    maxFitFactor: MATERIAL_ZOOM.maxFitFactor,
-  },
-  miraland: {
-    color: { path: 'resource/navigation/maps/material_color/miraland.webp', mime: 'image/webp' },
-    preview: { path: 'resource/navigation/maps/material_preview/miraland.png', mime: 'image/png' },
-    maxFitFactor: MATERIAL_ZOOM.maxFitFactor,
-  },
-  serenity: {
-    color: { path: 'resource/navigation/maps/material_color/serenity.webp', mime: 'image/webp' },
-    preview: { path: 'resource/navigation/maps/material_preview/serenity.png', mime: 'image/png' },
-    maxFitFactor: MATERIAL_ZOOM.maxFitFactor,
-  },
-  wanxiang: {
-    color: { path: 'resource/navigation/maps/material_color/wanxiang.webp', mime: 'image/webp' },
-    preview: { path: 'resource/navigation/maps/material_preview/wanxiang.png', mime: 'image/png' },
-    maxFitFactor: MATERIAL_ZOOM.maxFitFactor,
-  },
-} as const satisfies Record<string, {
-  color: MaterialMapImageSource;
-  preview: MaterialMapImageSource;
-  maxFitFactor: number;
-}>;
+const SAFE_MAP_ID = /^[a-z0-9_-]+$/i;
 
-/** Material art is a transparent cutout; unknown maps keep the route editor's legacy fallback. */
+/**
+ * Reuse the existing navigation terrain color WebP and standard navigation PNG fallback, matching
+ * RouteEditorPage without shipping duplicate derived map images. All maps share the same 30×
+ * ceiling from MATERIAL_ZOOM.
+ */
 export function resolveMaterialMapImages(
   map: Pick<MaterialMapInfo, 'id' | 'width' | 'image'>,
 ): MaterialMapImages {
-  const spec = MATERIAL_MAP_SPECS[map.id as keyof typeof MATERIAL_MAP_SPECS];
-  if (spec) {
-    return { color: spec.color, fallback: spec.preview, maxFitFactor: spec.maxFitFactor };
-  }
   const relative = map.image.replace(/^\/+/, '');
-  const image = map.width > 8192 ? relative.replace(/\.png(?=$|\?)/i, '_bigmap.png') : relative;
+  const fallbackImage = map.width > 8192 ? relative.replace(/\.png(?=$|\?)/i, '_bigmap.png') : relative;
   return {
-    color: null,
-    fallback: { path: `resource/navigation/${image}`, mime: 'image/png' },
+    color: SAFE_MAP_ID.test(map.id)
+      ? { path: `resource/navigation/terrain/${map.id}_color.webp`, mime: 'image/webp' }
+      : null,
+    fallback: { path: `resource/navigation/${fallbackImage}`, mime: 'image/png' },
     maxFitFactor: MATERIAL_ZOOM.maxFitFactor,
   };
-}
-
-function materialFitFactor(mapId: string): number {
-  return MATERIAL_MAP_SPECS[mapId as keyof typeof MATERIAL_MAP_SPECS]?.maxFitFactor ?? MATERIAL_ZOOM.maxFitFactor;
 }
 
 export function normalizeMaterialQuery(query: string): string {
@@ -290,8 +214,7 @@ export function fitCamera(viewport: MapViewport, map: MaterialMapInfo): MapCamer
  */
 export function maxScaleFor(viewport: MapViewport, map: MaterialMapInfo): number {
   const fit = fitCamera(viewport, map).scale;
-  const factor = materialFitFactor(map.id);
-  return Math.max(fit, fit * factor);
+  return Math.max(fit, fit * MATERIAL_ZOOM.maxFitFactor);
 }
 
 /** Resize in fit-relative units so window changes cannot silently switch point layers. */
@@ -652,10 +575,14 @@ export function visibleMaterialClusters<T extends Pick<MaterialPoint, 'x' | 'y' 
   viewport: MapViewport,
   mode: MaterialMarkerMode = 'overview',
 ): ScreenMaterialCluster<T>[] {
+  if (!Number.isFinite(camera.scale) || camera.scale <= 0 || viewport.width <= 0 || viewport.height <= 0) return [];
+  const halfWidth = viewport.width / 2;
+  const halfHeight = viewport.height / 2;
+  const { cx, cy, scale } = camera;
   const visible: ScreenMaterialCluster<T>[] = [];
   for (const cluster of clusters) {
-    const sx = viewport.width / 2 + (cluster.x - camera.cx) * camera.scale;
-    const sy = viewport.height / 2 + (cluster.y - camera.cy) * camera.scale;
+    const sx = halfWidth + (cluster.x - cx) * scale;
+    const sy = halfHeight + (cluster.y - cy) * scale;
     const outerRadius = materialMarkerOuterRadius(cluster, mode);
     if (
       sx >= -outerRadius
@@ -667,24 +594,46 @@ export function visibleMaterialClusters<T extends Pick<MaterialPoint, 'x' | 'y' 
       continue;
     }
 
-    const inViewport = cluster.members.filter((member) => {
-      const memberX = viewport.width / 2 + (member.x - camera.cx) * camera.scale;
-      const memberY = viewport.height / 2 + (member.y - camera.cy) * camera.scale;
-      return memberX >= 0 && memberX <= viewport.width && memberY >= 0 && memberY <= viewport.height;
-    });
-    if (inViewport.length === 0) continue;
+    // Raw-mode clusters only merge exact coordinate collisions, and single-point clusters only
+    // contain their own anchor; if the marker itself is off-screen, no member can be in view.
+    if (mode === 'raw' || cluster.count <= 1) continue;
 
+    // Coarse bounding-box prune: every member lies within worldRadius of the cluster seed.
     const worldRadius = cluster.worldRadius;
-    if (worldRadius !== undefined && Number.isFinite(worldRadius) && worldRadius > 0) {
+    const hasWorldRadius = worldRadius !== undefined && Number.isFinite(worldRadius) && worldRadius > 0;
+    if (hasWorldRadius) {
+      const reach = worldRadius * scale;
+      if (
+        sx + reach < 0
+        || sy + reach < 0
+        || sx - reach > viewport.width
+        || sy - reach > viewport.height
+      ) {
+        continue;
+      }
+    }
+
+    let inViewport: T[] | null = null;
+    for (const member of cluster.members) {
+      const memberX = halfWidth + (member.x - cx) * scale;
+      const memberY = halfHeight + (member.y - cy) * scale;
+      if (memberX >= 0 && memberX <= viewport.width && memberY >= 0 && memberY <= viewport.height) {
+        if (inViewport) inViewport.push(member);
+        else inViewport = [member];
+      }
+    }
+    if (!inViewport) continue;
+
+    if (hasWorldRadius) {
       visible.push(...projectClusters(clusterByWorldRadius(inViewport, worldRadius), camera, viewport));
       continue;
     }
-    // A raw/legacy group has no visual merging radius to reuse. Cover its in-view members
-    // individually instead of discarding them with the off-screen anchor.
+    // A legacy group without a recorded merge radius cannot preserve its merge geometry. Cover
+    // its in-view members individually instead of discarding them with the off-screen anchor.
     for (const member of inViewport) {
       const kinds: Record<MaterialKind, number> = { plant: 0, insect: 0, animal: 0, fish: 0 };
       kinds[member.kind] += 1;
-      visible.push(...projectClusters([{
+      visible.push({
         x: member.x,
         y: member.y,
         count: 1,
@@ -692,7 +641,9 @@ export function visibleMaterialClusters<T extends Pick<MaterialPoint, 'x' | 'y' 
         representative: member,
         members: [member],
         worldRadius: 0,
-      }], camera, viewport));
+        sx: halfWidth + (member.x - cx) * scale,
+        sy: halfHeight + (member.y - cy) * scale,
+      });
     }
   }
   return visible;
@@ -721,15 +672,18 @@ export function visibleMaterialPoints<T extends Pick<MaterialPoint, 'x' | 'y'>>(
   viewport: MapViewport,
 ): T[] {
   if (!Number.isFinite(camera.scale) || camera.scale <= 0 || viewport.width <= 0 || viewport.height <= 0) return [];
-  const halfWidth = viewport.width / 2;
-  const halfHeight = viewport.height / 2;
-  const epsilon = 1e-6;
-  return points.filter((point) => {
-    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
-    const x = halfWidth + (point.x - camera.cx) * camera.scale;
-    const y = halfHeight + (point.y - camera.cy) * camera.scale;
-    return x >= -epsilon && x <= viewport.width + epsilon && y >= -epsilon && y <= viewport.height + epsilon;
-  });
+  const halfWorldWidth = (viewport.width / 2 + 1e-6) / camera.scale;
+  const halfWorldHeight = (viewport.height / 2 + 1e-6) / camera.scale;
+  const minX = camera.cx - halfWorldWidth;
+  const maxX = camera.cx + halfWorldWidth;
+  const minY = camera.cy - halfWorldHeight;
+  const maxY = camera.cy + halfWorldHeight;
+  const result: T[] = [];
+  for (const point of points) {
+    const { x, y } = point;
+    if (x >= minX && x <= maxX && y >= minY && y <= maxY) result.push(point);
+  }
+  return result;
 }
 
 /**

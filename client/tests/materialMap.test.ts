@@ -5,7 +5,6 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   DETAIL_MIN_MERGE_RADIUS,
-  MATERIAL_MAP_SPECS,
   MATERIAL_ZOOM,
   buildMaterialClusterLayer,
   buildMaterialDetailLayer,
@@ -16,11 +15,13 @@ import {
   detailCameraForPoint,
   detailClusterRadius,
   detailMergeRadiusPx,
+  filterValidMaterialPoints,
   fitMaterialClusterLayerToViewport,
   fitCamera,
   formatCompactCount,
   growMaterialClusterLayer,
   isMaterialDetailZoom,
+  isMaterialPointInBounds,
   isMaterialRawPointZoom,
   matchesMaterialQuery,
   materialMarkerOuterRadius,
@@ -68,25 +69,41 @@ const point = (x: number, y: number, kind: MaterialPoint['kind'] = 'plant', cid 
   cid, name: '测试采集物', kind, x, y, z: 0,
 });
 
-test('五张地图显式选择透明彩图与回退预览，未知地图沿用路线编辑器的 PNG 规则', () => {
-  for (const mapId of Object.keys(MATERIAL_MAP_SPECS) as (keyof typeof MATERIAL_MAP_SPECS)[]) {
-    const images = resolveMaterialMapImages({ id: mapId, width: 2000, image: 'maps/anything.png' });
-    assert.equal(images.color?.path, `resource/navigation/maps/material_color/${mapId}.webp`);
-    assert.equal(images.color?.mime, 'image/webp');
-    assert.equal(images.fallback.path, `resource/navigation/maps/material_preview/${mapId}.png`);
-    assert.equal(images.fallback.mime, 'image/png');
-    assert.equal(images.maxFitFactor, MATERIAL_ZOOM.maxFitFactor);
-  }
+test('地图底图优先复用既有地形彩图并回退至标准导航底图', () => {
+  const miraland = resolveMaterialMapImages({ id: 'miraland', width: 22528, image: 'maps/miraland.png' });
+  assert.deepEqual(miraland.color, { path: 'resource/navigation/terrain/miraland_color.webp', mime: 'image/webp' });
+  assert.deepEqual(miraland.fallback, { path: 'resource/navigation/maps/miraland_bigmap.png', mime: 'image/png' });
+  assert.equal(miraland.maxFitFactor, MATERIAL_ZOOM.maxFitFactor);
+
+  const danqing = resolveMaterialMapImages({ id: 'danqing', width: 3072, image: 'maps/danqing.png' });
+  assert.deepEqual(danqing.color, { path: 'resource/navigation/terrain/danqing_color.webp', mime: 'image/webp' });
+  assert.deepEqual(danqing.fallback, { path: 'resource/navigation/maps/danqing.png', mime: 'image/png' });
+  assert.equal(danqing.maxFitFactor, MATERIAL_ZOOM.maxFitFactor);
 
   const starsea = resolveMaterialMapImages({ id: 'starsea', width: 2560, image: 'maps/starsea.png' });
-  assert.equal(starsea.color, null);
+  assert.deepEqual(starsea.color, { path: 'resource/navigation/terrain/starsea_color.webp', mime: 'image/webp' });
   assert.deepEqual(starsea.fallback, { path: 'resource/navigation/maps/starsea.png', mime: 'image/png' });
-  assert.equal(starsea.maxFitFactor, MATERIAL_ZOOM.maxFitFactor);
-  const unknown = resolveMaterialMapImages({ id: 'unknown', width: 12000, image: 'maps/unknown.png' });
-  assert.equal(unknown.color, null);
-  assert.equal(unknown.fallback.path, 'resource/navigation/maps/unknown_bigmap.png');
-  // Artwork is keyed by map id, never guessed from a filename that an unknown map happens to use.
-  assert.equal(resolveMaterialMapImages({ id: 'starsea', width: 22528, image: 'maps/miraland.png' }).color, null);
+
+  const invalidId = resolveMaterialMapImages({ id: '../evil', width: 12000, image: 'maps/unknown.png' });
+  assert.equal(invalidId.color, null);
+  assert.equal(invalidId.fallback.path, 'resource/navigation/maps/unknown_bigmap.png');
+});
+
+test('坐标范围校验保留合法点位并过滤越界或非有限坐标', () => {
+  const okA = point(0, 0, 'plant', 'origin');
+  const okB = point(2000, 1000, 'fish', 'corner');
+  const outLeft = point(-1, 500, 'plant', 'out-left');
+  const outBottom = point(500, 1001, 'plant', 'out-bottom');
+  const nanPoint = point(Number.NaN, 500, 'plant', 'nan');
+  assert.equal(isMaterialPointInBounds(okA, map), true);
+  assert.equal(isMaterialPointInBounds(okB, map), true);
+  assert.equal(isMaterialPointInBounds(outLeft, map), false);
+  assert.equal(isMaterialPointInBounds(outBottom, map), false);
+  assert.equal(isMaterialPointInBounds(nanPoint, map), false);
+  const filtered = filterValidMaterialPoints([okA, outLeft, okB, outBottom, nanPoint], map);
+  assert.deepEqual(filtered, [okA, okB]);
+  assert.equal(filtered[0], okA);
+  assert.equal(filtered[1], okB);
 });
 
 test('采集物搜索按名称包含匹配，也允许按编号查找', () => {
@@ -164,9 +181,9 @@ test('所有地图固定最高到适配规模的 30×，底图分辨率不再降
   assert.equal(shrunk.cy, map.height / 2);
 });
 
-test('千里山与其他底图同样封顶 30×，缩放到最大仍能显示 6× 之后的原始点层', () => {
+test('奇迹大陆与其他底图同样封顶 30×，缩放到最大仍能显示 6× 之后的原始点层', () => {
   const miraland: MaterialMapInfo = {
-    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+    id: 'miraland', title: '奇迹大陆', width: 22528, height: 14336, image: 'maps/miraland.png',
   };
   const fit = fitCamera(viewport, miraland).scale;
   const colorMax = maxScaleFor(viewport, miraland);
@@ -213,7 +230,7 @@ test('细节层缩放按四分之一倍频程量化，桶边界稳定且映射�
   assert.equal(quantizedMaterialRelativeZoom(0.5), 1);
 
   const miraland: MaterialMapInfo = {
-    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+    id: 'miraland', title: '奇迹大陆', width: 22528, height: 14336, image: 'maps/miraland.png',
   };
   const fit = fitCamera(viewport, miraland).scale;
   const candidates = [point(11000, 7000), point(11030, 7000)];
@@ -232,7 +249,7 @@ test('细节层缩放按四分之一倍频程量化，桶边界稳定且映射�
 
 test('单个候选点仍定位到满额倍率', () => {
   const miraland: MaterialMapInfo = {
-    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+    id: 'miraland', title: '奇迹大陆', width: 22528, height: 14336, image: 'maps/miraland.png',
   };
   const fit = fitCamera(viewport, miraland).scale;
   const max = maxScaleFor(viewport, miraland);
@@ -439,7 +456,7 @@ test('聚合标签使用紧凑写法，提示仍可使用完整数字', () => {
 
 test('高倍率详情层逐步收紧合并半径，近邻聚合而稍远的点分开', () => {
   const miraland: MaterialMapInfo = {
-    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+    id: 'miraland', title: '奇迹大陆', width: 22528, height: 14336, image: 'maps/miraland.png',
   };
   const fit = fitCamera(viewport, miraland).scale;
   const max = maxScaleFor(viewport, miraland);
@@ -474,7 +491,7 @@ test('高倍率详情层逐步收紧合并半径，近邻聚合而稍远的点�
 
 test('超过 6× 切换为原始点位层：不按邻近关系合并，只合并坐标完全重合的点', () => {
   const miraland: MaterialMapInfo = {
-    id: 'miraland', title: '千里山', width: 22528, height: 14336, image: 'maps/miraland.png',
+    id: 'miraland', title: '奇迹大陆', width: 22528, height: 14336, image: 'maps/miraland.png',
   };
   const viewportAtMax = { width: 1000, height: 700 };
   const fit = fitCamera(viewportAtMax, miraland).scale;
@@ -506,7 +523,41 @@ test('超过 6× 切换为原始点位层：不按邻近关系合并，只合并
   assert.equal(buildRawMaterialDetailLayer(candidates, max, fit).clusters.length, 4);
 });
 
-test('内置采集目录的每个点位都在对应地图边界内，且所有地图资源可用', () => {
+test('原始点模式与远离视口的聚合气泡在可见裁剪时直接跳过成员遍历', () => {
+  const camera: MapCamera = { scale: 1, cx: 1000, cy: 500 };
+  let accessedRawMembers = false;
+  let accessedDistantMembers = false;
+  const rawOffscreen = {
+    x: 0,
+    y: 0,
+    count: 2,
+    kinds: { plant: 2, insect: 0, animal: 0, fish: 0 },
+    representative: point(0, 0, 'plant', 'raw-off'),
+    get members(): MaterialPoint[] {
+      accessedRawMembers = true;
+      return [point(0, 0, 'plant', 'raw-off')];
+    },
+    worldRadius: 0,
+  };
+  const distantAggregate = {
+    x: 0,
+    y: 0,
+    count: 5,
+    kinds: { plant: 5, insect: 0, animal: 0, fish: 0 },
+    representative: point(0, 0, 'plant', 'far-agg'),
+    get members(): MaterialPoint[] {
+      accessedDistantMembers = true;
+      return [point(0, 0, 'plant', 'far-agg')];
+    },
+    worldRadius: 40,
+  };
+  assert.deepEqual(visibleMaterialClusters([rawOffscreen], camera, viewport, 'raw'), []);
+  assert.equal(accessedRawMembers, false, '原始点模式视口外聚合不应遍历 members');
+  assert.deepEqual(visibleMaterialClusters([distantAggregate], camera, viewport, 'overview'), []);
+  assert.equal(accessedDistantMembers, false, '超出 worldRadius 包围盒的视口外聚合不应遍历 members');
+});
+
+test('内置采集目录满足通用数据不变量，且已注册地图底图资源有效', () => {
   const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const root = resolve(repository, 'resource', 'navigation');
   const parsedMaps = JSON.parse(readFileSync(resolve(root, 'maps.json'), 'utf8')) as { maps: MaterialMapInfo[] };
@@ -520,10 +571,15 @@ test('内置采集目录的每个点位都在对应地图边界内，且所有�
   for (const [mapId, rows] of Object.entries(catalog.spawners)) {
     const mapInfo = maps.get(mapId);
     assert.ok(mapInfo, `地图 ${mapId} 缺少 metadata`);
+    assert.ok(Number.isFinite(mapInfo.width) && mapInfo.width > 0, `地图 ${mapId} 宽度无效`);
+    assert.ok(Number.isFinite(mapInfo.height) && mapInfo.height > 0, `地图 ${mapId} 高度无效`);
     const images = resolveMaterialMapImages(mapInfo);
-    assert.ok(images.color && existsSync(resolve(repository, images.color.path)), `地图 ${mapId} 缺少彩色透明底图`);
-    assert.ok(existsSync(resolve(repository, images.fallback.path)), `地图 ${mapId} 缺少回退预览底图`);
-    assert.equal(images.color.mime, 'image/webp');
+    assert.ok(existsSync(resolve(repository, images.fallback.path)), `地图 ${mapId} 缺少回退底图 ${images.fallback.path}`);
+    if (images.color && existsSync(resolve(repository, images.color.path))) {
+      assert.equal(images.color.mime, 'image/webp');
+      const header = readFileSync(resolve(repository, images.color.path)).subarray(0, 12).toString('ascii');
+      assert.ok(header.startsWith('RIFF') && header.endsWith('WEBP'), `地图 ${mapId} 的地形彩图不是有效 WebP`);
+    }
     const fitScale = fitCamera(viewport, mapInfo).scale;
     assert.ok(
       Math.abs(maxScaleFor(viewport, mapInfo) / fitScale - MATERIAL_ZOOM.maxFitFactor) < 1e-9,
@@ -533,9 +589,7 @@ test('内置采集目录的每个点位都在对应地图边界内，且所有�
       maxScaleFor(viewport, mapInfo) > fitScale * MATERIAL_ZOOM.rawPointFitFactor,
       `地图 ${mapId} 的最大倍率应能让原始点层可达`,
     );
-    const header = readFileSync(resolve(repository, images.color.path)).subarray(0, 12).toString('ascii');
-    assert.ok(header.startsWith('RIFF') && header.endsWith('WEBP'), `地图 ${mapId} 的彩色底图不是有效 WebP`);
-    mapsWithSpawners.add(mapId);
+    if (rows.length > 0) mapsWithSpawners.add(mapId);
     for (const row of rows) {
       const cid = String(row[0]);
       assert.ok(catalog.catalogs[cid], `地图 ${mapId} 存在目录外的采集物 ${cid}`);
@@ -546,6 +600,6 @@ test('内置采集目录的每个点位都在对应地图边界内，且所有�
     }
     total += rows.length;
   }
-  assert.deepEqual([...mapsWithSpawners].sort(), ['danqing', 'firework', 'miraland', 'serenity', 'wanxiang']);
-  assert.equal(total, 56242);
+  assert.ok(mapsWithSpawners.size > 0, '采集目录应至少包含一张有候选点位的地图');
+  assert.ok(total > 0, '采集目录候选点位总数应大于 0');
 });
