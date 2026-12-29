@@ -23,6 +23,7 @@ import {
   FileText,
   BarChart3,
   Route,
+  Sprout,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -561,6 +562,14 @@ export function TabBar() {
           aria-label="路线编辑器"
         >
           <Route className="w-5 h-5" />
+        </button>
+        <button
+          onClick={() => setCurrentPage('materials')}
+          className="p-2 rounded-lg hover:bg-bg-hover transition-colors text-text-secondary"
+          title="采集物地图"
+          aria-label="采集物地图"
+        >
+          <Sprout className="w-5 h-5" />
         </button>
         <button
           onClick={() => setCurrentPage('statistics')}
