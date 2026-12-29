@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Info, Loader2, MapPin, RefreshCw, Search, Sprout, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Info, ListFilter, Loader2, MapPin, RefreshCw, Search, Sprout, X } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import clsx from 'clsx';
 import { loadMaterialCatalog } from '@/components/routes/routeTerrain';
@@ -16,6 +16,10 @@ import { MaterialMapCanvas, type MaterialMapCanvasHandle } from './MaterialMapCa
 type LoadState = 'loading' | 'ready' | 'error';
 type KindFilter = 'all' | MaterialKind;
 type SidebarView = 'materials' | 'points';
+interface ViewportPointSnapshot {
+  source: readonly MaterialPoint[];
+  points: readonly MaterialPoint[];
+}
 type MapImageState =
   | { mapId: string; status: 'loading' }
   | {
@@ -58,11 +62,16 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
   const [selectedPoint, setSelectedPoint] = useState<MaterialPoint | null>(null);
   const [inspectPoints, setInspectPoints] = useState<readonly MaterialPoint[] | null>(null);
   const [sidebarView, setSidebarView] = useState<SidebarView>('materials');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pointPage, setPointPage] = useState(0);
+  const [visibleSnapshot, setVisibleSnapshot] = useState<ViewportPointSnapshot | null>(null);
   const canvas = useRef<MaterialMapCanvasHandle>(null);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const viewportListTabRef = useRef<HTMLButtonElement>(null);
   const pointDetailsCloseRef = useRef<HTMLButtonElement>(null);
   const pointListTriggerRef = useRef<HTMLButtonElement | null>(null);
   const focusPointDetailsRef = useRef(false);
+  const restoreListFocusRef = useRef<HTMLButtonElement | null>(null);
 
   const [imageState, setImageState] = useState<MapImageState | null>(null);
   const [imageReloadNonce, setImageReloadNonce] = useState(0);
@@ -223,6 +232,12 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     if (!hasSelection) return filteredPoints;
     return mapPoints.filter((point) => selectedMaterialIds.has(point.cid));
   }, [filteredPoints, hasSelection, mapPoints, selectedMaterialIds]);
+  // Canvas publishes viewport candidates against the exact `points` array it received. The
+  // source-identity guard prevents an old viewport result from being shown after a filter change.
+  const visiblePoints = visibleSnapshot?.source === displayedPoints ? visibleSnapshot.points : NO_POINTS;
+  const handleVisiblePointsChange = useCallback((points: readonly MaterialPoint[]) => {
+    setVisibleSnapshot({ source: displayedPoints, points });
+  }, [displayedPoints]);
 
   const conditionStats = useMemo(() => {
     if (!hasSelection) return [] as { text: string; count: number }[];
@@ -249,20 +264,25 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
       .sort((a, b) => b.points.length - a.points.length || a.condition.localeCompare(b.condition, 'zh-Hans-CN'));
   }, [inspectPoints]);
   const totalCatalogPoints = useMemo(() => Object.values(spawnersByMap).reduce((sum, list) => sum + list.length, 0), [spawnersByMap]);
-  const pointPageCount = Math.max(1, Math.ceil(displayedPoints.length / POINT_PAGE_SIZE));
+  const pointPageCount = Math.max(1, Math.ceil(visiblePoints.length / POINT_PAGE_SIZE));
   const currentPointPage = Math.min(pointPage, pointPageCount - 1);
   const pointPageStart = currentPointPage * POINT_PAGE_SIZE;
-  const pointPageEnd = Math.min(displayedPoints.length, pointPageStart + POINT_PAGE_SIZE);
-  const pagePoints = displayedPoints.slice(pointPageStart, pointPageEnd);
+  const pointPageEnd = Math.min(visiblePoints.length, pointPageStart + POINT_PAGE_SIZE);
+  const pagePoints = visiblePoints.slice(pointPageStart, pointPageEnd);
 
   useEffect(() => {
     setPointPage(0);
-  }, [displayedPoints]);
+  }, [visiblePoints]);
 
   const resetSelection = useCallback(() => {
     setSelectedMaterialIds(new Set());
     setSelectedPoint(null);
     setInspectPoints(null);
+  }, []);
+
+  const closeSidebar = useCallback(() => {
+    setSidebarOpen(false);
+    sidebarToggleRef.current?.focus();
   }, []);
 
   const handleQueryChange = (next: string) => {
@@ -321,15 +341,16 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
 
   const handleSelectPointFromList = useCallback((point: MaterialPoint, trigger: HTMLButtonElement) => {
     pointListTriggerRef.current = trigger;
+    setSidebarOpen(false);
     handleSelectPoint(point, true);
   }, [handleSelectPoint]);
 
   const handleClosePointDetails = useCallback(() => {
     const trigger = pointListTriggerRef.current;
+    restoreListFocusRef.current = trigger;
     pointListTriggerRef.current = null;
     focusPointDetailsRef.current = false;
     setSelectedPoint(null);
-    if (trigger?.isConnected) trigger.focus();
   }, []);
 
   useEffect(() => {
@@ -339,15 +360,30 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
   }, [selectedPoint]);
 
   useEffect(() => {
-    if (!inspectPoints && !selectedPoint) return;
+    if (selectedPoint) return;
+    const trigger = restoreListFocusRef.current;
+    if (!trigger) return;
+    restoreListFocusRef.current = null;
+    // Zooming into a row resets the viewport list, so the original row may unmount after this
+    // render. Wait until that render is committed, then fall back to the visible drawer toggle
+    // on narrow screens or the points tab on desktop (where the toggle is CSS-hidden).
+    const fallback = [sidebarToggleRef.current, viewportListTabRef.current]
+      .find((element) => element && element.getClientRects().length > 0);
+    const target = trigger.isConnected && trigger.getClientRects().length > 0 ? trigger : fallback;
+    target?.focus();
+  }, [selectedPoint]);
+
+  useEffect(() => {
+    if (!inspectPoints && !selectedPoint && !sidebarOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (inspectPoints) setInspectPoints(null);
-      else handleClosePointDetails();
+      else if (selectedPoint) handleClosePointDetails();
+      else closeSidebar();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inspectPoints, selectedPoint, handleClosePointDetails]);
+  }, [inspectPoints, selectedPoint, sidebarOpen, handleClosePointDetails, closeSidebar]);
 
   const hiddenConditions = conditionStats.slice(2);
   const selectedPointCondition = selectedPoint?.cond?.trim() || '未标注特殊出现条件';
@@ -362,6 +398,19 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
           <p className="text-[11px] text-text-muted">公共采集物候选点位 · 离线地图标注</p>
         </div>
       </div>
+      {loadState === 'ready' && currentMap && <button
+        ref={sidebarToggleRef}
+        type="button"
+        onClick={() => setSidebarOpen((open) => !open)}
+        aria-label={sidebarOpen ? '收起筛选侧栏' : '打开筛选侧栏'}
+        aria-controls="material-map-sidebar"
+        aria-expanded={sidebarOpen}
+        title={sidebarOpen ? '收起筛选侧栏' : '打开筛选侧栏'}
+        className={clsx('flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs transition-colors md:hidden',
+          sidebarOpen ? 'bg-accent/10 font-medium text-accent' : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary')}
+      >
+        <ListFilter className="h-4 w-4" /><span>筛选</span>
+      </button>}
       {loadState === 'ready' && currentMap && <div className="ml-auto flex flex-wrap items-center gap-2">
         <span className="hidden items-center gap-1 text-[11px] text-text-muted sm:flex"><MapPin className="h-3.5 w-3.5" />{formatNumber(totalCatalogPoints)} 个候选点位</span>
         <select
@@ -397,9 +446,21 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     </div>}
 
     {loadState === 'ready' && currentMap && <>
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[332px] shrink-0 flex-col border-r border-border bg-bg-secondary">
+      <div className="relative flex min-h-0 flex-1">
+        <aside
+          id="material-map-sidebar"
+          aria-label="采集物筛选栏"
+          className={clsx(
+            'flex w-[332px] max-w-[calc(100%_-_3rem)] shrink-0 flex-col border-r border-border bg-bg-secondary',
+            'max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:shadow-xl',
+            !sidebarOpen && 'max-md:hidden',
+          )}
+        >
           <div className="space-y-2.5 border-b border-border px-3 py-3">
+            <div className="flex items-center justify-between gap-2 md:hidden">
+              <span className="text-xs font-medium text-text-secondary">筛选与点位</span>
+              <button type="button" onClick={closeSidebar} title="收起筛选侧栏" aria-label="收起筛选侧栏" className="rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"><X className="h-4 w-4" /></button>
+            </div>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
               <input
@@ -429,8 +490,8 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               })}
             </div>
             <div className="flex items-center justify-between text-[11px] text-text-muted">
-              <span>{hasSelection ? '筛选命中' : hasFilters ? '筛选结果' : `本图 ${mapMaterials.length} 种采集物`}</span>
-              <span>{formatNumber(filteredPoints.length)} 个候选点位</span>
+              <span>{hasFilters ? (hasSelection ? '筛选命中' : '筛选结果') : `本图 ${mapMaterials.length} 种采集物`}</span>
+              <span>全图 {formatNumber(filteredPoints.length)} 个候选点位</span>
             </div>
             <div className="flex items-center gap-1.5 text-[11px] text-text-muted">
               <span className="shrink-0">全图</span>
@@ -441,7 +502,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
             </div>
             {hasSelection && <div className="flex items-center justify-between rounded-md bg-bg-tertiary px-2 py-1.5 text-[11px] text-text-secondary">
               <span>地图显示已选并集</span>
-              <span>{formatNumber(displayedPoints.length)} 个候选点位</span>
+              <span>全图 {formatNumber(displayedPoints.length)} 个候选点位</span>
             </div>}
             <div className="grid grid-cols-2 gap-1 rounded-lg bg-bg-tertiary p-1 text-xs" role="group" aria-label="侧栏列表视图">
               <button
@@ -452,12 +513,13 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
                   sidebarView === 'materials' ? 'bg-bg-primary font-medium text-text-primary shadow-sm' : 'text-text-secondary hover:text-text-primary')}
               >采集物</button>
               <button
+                ref={viewportListTabRef}
                 type="button"
                 aria-pressed={sidebarView === 'points'}
                 onClick={() => setSidebarView('points')}
                 className={clsx('rounded-md px-2 py-1.5 transition-colors',
                   sidebarView === 'points' ? 'bg-bg-primary font-medium text-text-primary shadow-sm' : 'text-text-secondary hover:text-text-primary')}
-              >点位 {formatNumber(displayedPoints.length)}</button>
+              >视野点位 {formatNumber(visiblePoints.length)}</button>
             </div>
           </div>
 
@@ -488,15 +550,21 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               </label>;
             })}
           </div> : <>
-            <div className="flex items-start gap-1.5 border-b border-border px-3 py-2 text-[11px] leading-4 text-text-muted">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>列出地图当前显示的点位。回车选择后会放大并进入详情，按 Esc 关闭详情并回到此列表；每页 {POINT_PAGE_SIZE} 条。</span>
+            <div className="border-b border-border px-3 py-2 text-[11px] text-text-muted">
+              <div className="flex items-start gap-1.5 leading-4">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>仅列出当前地图视野内（含边缘）的候选点位，拖动或缩放地图后会更新。选择点位后会放大并进入详情，窄屏会自动收起筛选栏；每页 {POINT_PAGE_SIZE} 条。</span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 tabular-nums">
+                <span>当前视野 <span className="font-semibold text-text-secondary">{formatNumber(visiblePoints.length)}</span> 个</span>
+                <span>全图 <span className="font-semibold text-text-secondary">{formatNumber(displayedPoints.length)}</span> 个候选点位</span>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto px-2 py-2" role="region" aria-label="候选点位列表">
               {pagePoints.length === 0 ? <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-xs text-text-muted">
                 <MapPin className="h-6 w-6" />
-                <p>当前没有可列出的候选点位</p>
-                <p className="leading-5">调整搜索或分类，或取消已选采集物后再试。</p>
+                <p>当前视野内没有可列出的候选点位</p>
+                <p className="leading-5">拖动或缩小地图以显示更多点位，也可调整搜索、分类或已选采集物。</p>
                 <button type="button" onClick={() => setSidebarView('materials')} className="mt-1 rounded-lg border border-border px-3 py-1.5 text-text-secondary hover:bg-bg-hover hover:text-text-primary">返回采集物列表</button>
               </div> : pagePoints.map((point, index) => {
                 const condition = point.cond?.trim() || '未标注特殊出现条件';
@@ -540,8 +608,9 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
             <div className="flex items-start gap-1.5"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>标记来自公共采集目录，仅表示候选点位，不代表实时存在或账号内可采集状态。</span></div>
           </div>
         </aside>
+        {sidebarOpen && <button type="button" tabIndex={-1} aria-label="收起筛选侧栏" onClick={closeSidebar} className="absolute inset-0 z-20 cursor-default bg-black/40 md:hidden" />}
 
-        <main className="relative flex min-w-0 flex-1 flex-col">
+        <main className="relative z-0 flex min-w-0 flex-1 flex-col">
           {/* Floating over the map so checking a material never resizes or recenters the camera. */}
           {hasSelection && <div className="absolute left-3 right-16 top-3 z-10 rounded-xl border border-accent/30 bg-bg-primary/95 px-3.5 py-2.5 shadow-lg backdrop-blur">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
@@ -588,6 +657,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
               selectedPoint={selectedPoint}
               onSelectPoint={handleSelectPoint}
               onInspectCluster={handleInspectCluster}
+              onVisiblePointsChange={handleVisiblePointsChange}
             />
             {selectedPoint && <div role="dialog" aria-modal="false" aria-label="点位详情" className="absolute left-6 top-6 z-30 w-[min(310px,calc(100%-3rem))] rounded-xl border border-border bg-bg-primary/95 p-3.5 text-sm shadow-lg backdrop-blur">
               <div className="flex items-start gap-2">

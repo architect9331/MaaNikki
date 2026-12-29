@@ -29,6 +29,7 @@ import {
   quantizedMaterialRelativeZoom,
   resolveMaterialMapImages,
   visibleMaterialClusters,
+  visibleMaterialPoints,
   wheelZoomFactor,
   zoomCameraAt,
   type MaterialMapInfo,
@@ -258,6 +259,66 @@ test('点选使用当前视口的聚合结果与命中半径', () => {
   assert.deepEqual(visible.map((cluster) => cluster.representative.cid), ['a', 'b']);
   assert.ok(Math.abs(visible[0].sx - 500) < 1e-9);
   assert.ok(Math.abs(visible[1].sx - 560) < 1e-9);
+});
+
+test('视野点位列表只返回标记中心位于当前视口（含边缘）内的候选点', () => {
+  const camera: MapCamera = { scale: 1, cx: 1000, cy: 500 };
+  const onEdges = [
+    point(500, 150, 'plant', 'top-left'),
+    point(1000, 500, 'insect', 'center'),
+    point(1500, 850, 'animal', 'bottom-right'),
+  ];
+  const outside = [
+    point(499.99, 500, 'plant', 'left'),
+    point(1000, 149.99, 'plant', 'top'),
+    point(1500.01, 500, 'plant', 'right'),
+    point(1000, 850.01, 'plant', 'bottom'),
+    point(Number.NaN, 500, 'plant', 'invalid'),
+  ];
+  assert.deepEqual(
+    visibleMaterialPoints([...onEdges, ...outside], camera, viewport).map((entry) => entry.cid),
+    ['top-left', 'center', 'bottom-right'],
+  );
+  // At 2× the view covers map x∈[750,1250], y∈[325,675]: edge markers leave the list.
+  assert.deepEqual(
+    visibleMaterialPoints(onEdges, { ...camera, scale: 2 }, viewport).map((entry) => entry.cid),
+    ['center'],
+  );
+  assert.deepEqual(visibleMaterialPoints(onEdges, { ...camera, scale: 0 }, viewport), []);
+});
+
+test('聚合锚点在视口外时仍列出视野内成员，并复用原来的世界合并半径', () => {
+  const camera: MapCamera = { scale: 1, cx: 1000, cy: 500 };
+  // The detail layer merges points within 34 world units here. The anchor sits 22 px to the
+  // left of the viewport; both remaining members project to x=0 and are still within that radius
+  // of the anchor, so the global cluster contains only one bubble anchored just off-screen.
+  const layer = buildMaterialDetailLayer([
+    point(478, 500, 'animal', 'anchor'),
+    point(500, 500, 'plant', 'visible-a'),
+    point(500, 508, 'insect', 'visible-b'),
+  ], 1, 1);
+  assert.equal(layer.worldRadius, 34);
+  assert.equal(layer.clusters.length, 1);
+  assert.deepEqual(layer.clusters[0].members.map((member) => member.cid), ['anchor', 'visible-a', 'visible-b']);
+  assert.ok(Math.abs(viewport.width / 2 + (layer.clusters[0].x - camera.cx) * camera.scale) > 20);
+
+  const visible = visibleMaterialClusters(layer.clusters, camera, viewport, 20);
+  assert.equal(visible.length, 1);
+  assert.equal(visible[0].count, 2);
+  assert.deepEqual(new Set(visible[0].members.map((member) => member.cid)), new Set(['visible-a', 'visible-b']));
+  assert.ok(visible[0].sx >= 0 && visible[0].sx <= viewport.width && visible[0].sy >= 0 && visible[0].sy <= viewport.height);
+
+  // Hand-written / legacy clusters without a radius cannot preserve their merge geometry, but
+  // their in-view members must still be listed individually rather than disappearing with the anchor.
+  const legacy = visibleMaterialClusters(
+    layer.clusters.map((cluster) => ({ ...cluster, worldRadius: undefined })),
+    camera,
+    viewport,
+    20,
+  );
+  assert.equal(legacy.length, 2);
+  assert.deepEqual(new Set(legacy.map((cluster) => cluster.representative.cid)), new Set(['visible-a', 'visible-b']));
+  assert.ok(legacy.every((cluster) => cluster.count === 1));
 });
 
 test('总览层受全局预算约束、保留全部点数；密集视口可继续收紧当前聚类半径', () => {

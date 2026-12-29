@@ -86,6 +86,8 @@ export interface MaterialCluster<T extends Pick<MaterialPoint, 'x' | 'y' | 'kind
   kinds: Record<MaterialKind, number>;
   representative: T;
   members: T[];
+  /** World-space merge radius used to build this cluster; zero for raw (unmerged) layers. */
+  worldRadius?: number;
 }
 
 export interface ScreenMaterialCluster<T extends Pick<MaterialPoint, 'x' | 'y' | 'kind'> = MaterialPoint> extends MaterialCluster<T> {
@@ -372,6 +374,7 @@ function clusterByWorldRadius<T extends Pick<MaterialPoint, 'x' | 'y' | 'kind'>>
       kinds,
       representative: point,
       members: [point],
+      worldRadius: radius,
     });
     const key = keyOf(gx, gy);
     const bucket = grid.get(key);
@@ -548,7 +551,12 @@ export function growMaterialClusterLayer<T extends Pick<MaterialPoint, 'x' | 'y'
   };
 }
 
-/** Count clusters whose anchor (including a marker-radius margin) can intrude into the viewport. */
+/**
+ * Clusters whose anchor (including a marker-radius margin) can intrude into the viewport. When an
+ * aggregate bubble is completely outside the padded viewport but some of its members are inside,
+ * only those boundary members are split into local aggregates with the same world radius. This
+ * keeps a seed that sits just off-screen from hiding the points it represents.
+ */
 export function visibleMaterialClusters<T extends Pick<MaterialPoint, 'x' | 'y' | 'kind'>>(
   clusters: readonly MaterialCluster<T>[],
   camera: MapCamera,
@@ -559,10 +567,58 @@ export function visibleMaterialClusters<T extends Pick<MaterialPoint, 'x' | 'y' 
   for (const cluster of clusters) {
     const sx = viewport.width / 2 + (cluster.x - camera.cx) * camera.scale;
     const sy = viewport.height / 2 + (cluster.y - camera.cy) * camera.scale;
-    if (sx < -margin || sy < -margin || sx > viewport.width + margin || sy > viewport.height + margin) continue;
-    visible.push({ ...cluster, sx, sy });
+    if (sx >= -margin && sy >= -margin && sx <= viewport.width + margin && sy <= viewport.height + margin) {
+      visible.push({ ...cluster, sx, sy });
+      continue;
+    }
+
+    const inViewport = cluster.members.filter((member) => {
+      const memberX = viewport.width / 2 + (member.x - camera.cx) * camera.scale;
+      const memberY = viewport.height / 2 + (member.y - camera.cy) * camera.scale;
+      return memberX >= 0 && memberX <= viewport.width && memberY >= 0 && memberY <= viewport.height;
+    });
+    if (inViewport.length === 0) continue;
+
+    const worldRadius = cluster.worldRadius;
+    if (worldRadius !== undefined && Number.isFinite(worldRadius) && worldRadius > 0) {
+      visible.push(...projectClusters(clusterByWorldRadius(inViewport, worldRadius), camera, viewport));
+      continue;
+    }
+    // A raw/legacy group has no visual merging radius to reuse. Cover its in-view members
+    // individually instead of discarding them with the off-screen anchor.
+    for (const member of inViewport) {
+      const kinds: Record<MaterialKind, number> = { plant: 0, insect: 0, animal: 0, fish: 0 };
+      kinds[member.kind] += 1;
+      visible.push(...projectClusters([{
+        x: member.x,
+        y: member.y,
+        count: 1,
+        kinds,
+        representative: member,
+        members: [member],
+        worldRadius: 0,
+      }], camera, viewport));
+    }
   }
   return visible;
+}
+
+/** Candidate points whose marker centres project inside the viewport, including its edges. */
+export function visibleMaterialPoints<T extends Pick<MaterialPoint, 'x' | 'y'>>(
+  points: readonly T[],
+  camera: MapCamera,
+  viewport: MapViewport,
+): T[] {
+  if (!Number.isFinite(camera.scale) || camera.scale <= 0 || viewport.width <= 0 || viewport.height <= 0) return [];
+  const halfWidth = viewport.width / 2;
+  const halfHeight = viewport.height / 2;
+  const epsilon = 1e-6;
+  return points.filter((point) => {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
+    const x = halfWidth + (point.x - camera.cx) * camera.scale;
+    const y = halfHeight + (point.y - camera.cy) * camera.scale;
+    return x >= -epsilon && x <= viewport.width + epsilon && y >= -epsilon && y <= viewport.height + epsilon;
+  });
 }
 
 /**

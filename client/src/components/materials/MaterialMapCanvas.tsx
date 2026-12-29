@@ -11,7 +11,7 @@ import {
   buildMaterialDetailLayer, buildRawMaterialDetailLayer, clampCamera, clusterRadius,
   detailCameraForPoint, detailClusterRadius, fitCamera, formatCompactCount,
   growMaterialClusterLayer, isMaterialDetailZoom, isMaterialRawPointZoom, maxScaleFor, panCameraBy,
-  quantizedMaterialRelativeZoom, visibleMaterialClusters, wheelZoomFactor, zoomCameraAt,
+  quantizedMaterialRelativeZoom, visibleMaterialClusters, visibleMaterialPoints, wheelZoomFactor, zoomCameraAt,
   type MapCamera, type MapViewport, type MaterialCluster, type MaterialClusterLayer,
   type MaterialDetailLayer, type MaterialKind, type MaterialMapImageVariant, type MaterialMapInfo,
   type MaterialPoint, type ScreenMaterialCluster,
@@ -38,6 +38,8 @@ interface Props {
   onSelectPoint: (point: MaterialPoint | null) => void;
   /** A bubble at the zoom limit opens a grouped point picker instead of choosing arbitrarily. */
   onInspectCluster: (points: readonly MaterialPoint[] | null) => void;
+  /** Candidates whose marker centres are inside the current viewport, for the visible-point list. */
+  onVisiblePointsChange: (points: readonly MaterialPoint[]) => void;
 }
 
 interface HoverCard {
@@ -100,7 +102,7 @@ function drawSelectionRing(
  */
 export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(function MaterialMapCanvas({
   map, image, imageVariant, imageLoading, imageError, imageWarning, onRetryImage,
-  points, selectedPoint, onSelectPoint, onInspectCluster,
+  points, selectedPoint, onSelectPoint, onInspectCluster, onVisiblePointsChange,
 }, ref) {
   const wrapper = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -110,6 +112,11 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
   const animation = useRef<number | null>(null);
   const lastMapId = useRef<string | null>(null);
   const markers = useRef<MarkerHit[]>([]);
+  const lastVisibleEmission = useRef<{
+    points: readonly MaterialPoint[];
+    listener: (points: readonly MaterialPoint[]) => void;
+    visible: readonly MaterialPoint[];
+  } | null>(null);
   const clusterCache = useRef<ClusterCache | null>(null);
   const drag = useRef<{ pointerId: number; startX: number; startY: number; lastX: number; lastY: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -429,6 +436,21 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
     draw();
   }, [draw]);
 
+  /** Publish the viewport subset only when its members or its source actually change. */
+  useEffect(() => {
+    const visible = camera && viewport.width >= 2 && viewport.height >= 2
+      ? visibleMaterialPoints(points, camera, viewport)
+      : [];
+    const previous = lastVisibleEmission.current;
+    if (previous
+      && previous.points === points
+      && previous.listener === onVisiblePointsChange
+      && previous.visible.length === visible.length
+      && previous.visible.every((point, index) => point === visible[index])) return;
+    lastVisibleEmission.current = { points, listener: onVisiblePointsChange, visible };
+    onVisiblePointsChange(visible);
+  }, [camera, viewport, points, onVisiblePointsChange]);
+
   const localPoint = useCallback((event: { clientX: number; clientY: number }) => {
     const rect = canvas.current?.getBoundingClientRect();
     return rect ? { x: event.clientX - rect.left, y: event.clientY - rect.top } : { x: 0, y: 0 };
@@ -606,7 +628,7 @@ export const MaterialMapCanvas = forwardRef<MaterialMapCanvasHandle, Props>(func
       ref={canvas}
       className={clsx('block h-full w-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', dragging ? 'cursor-grabbing' : hover ? 'cursor-pointer' : 'cursor-grab')}
       tabIndex={0}
-      aria-label={`${map.title}采集物地图：拖动平移、滚轮缩放，也可用加减键缩放、数字0键复位；数字气泡表示聚合点位数量，放大超过6倍后显示点状候选位置。键盘或读屏用户可从左侧点位列表逐一查看候选点位`}
+      aria-label={`${map.title}采集物地图：拖动平移、滚轮缩放，也可用加减键缩放、数字0键复位；数字气泡表示聚合点位数量，放大超过6倍后显示点状候选位置。键盘或读屏用户可从筛选侧栏的视野点位列表逐一查看当前可见的候选点位`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
