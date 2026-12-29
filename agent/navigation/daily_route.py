@@ -62,7 +62,7 @@ def preflight(resource, route, executor):
     for point in route.points:
         if point.action == "teleport" and not point.params.get("checkpoint"):
             raise NavigationError("路线内的传送动作未指定传送点。")
-        if point.action in {"fishing_star", "fishing", "macro", "key"}:
+        if point.action in {"fishing_star", "fishing", "fishing_coin", "macro", "key", "face"}:
             heading = (point.params or {}).get("facing_heading")
             if heading is not None and (type(heading) not in (int, float)
                     or not math.isfinite(heading) or not 0 <= heading < 360):
@@ -107,9 +107,10 @@ class RouteActions:
         if self.executor == "home":
             from .fishing import StarFishing
             self.fishing = StarFishing(self)
-        elif any(point.action == "fishing" for point in route.points):
+        elif any(point.action in {"fishing", "fishing_coin"} for point in route.points):
             from .fishing import Fishing
-            self.fishing = Fishing(self)
+            kind = "coin" if any(point.action == "fishing_coin" for point in route.points) else "fish"
+            self.fishing = Fishing(self, kind)
         from .insect import Insect
         self.insect = Insect(self)
         self.home_shortcut = None
@@ -663,6 +664,17 @@ class RouteActions:
                 self.inputs.wait(wait_sec)
                 from .position_review import compare_map_positions
                 compare_map_positions(self.rt, self.teleporter, point, self.event)
+            elif point.params.get("fixed_wait") is True:
+                # 金灯交互后镜头拉远、金币掉落没有左侧拾取 toast，姜饼人自适应
+                # 会按“无 toast”提前结束（实测只等 8.36s / 设定 16s）。这类点
+                # 固定等满设定秒数，确保金币全部掉落后才跑同心圆。
+                # inputs.wait() 单次上限 8 秒（controller.py），16s 必须分批，
+                # 否则直接抛“动作等待时间超出限制”中断整条路线。
+                remaining = wait_sec
+                while remaining > 0 and not self.rt.stopped:
+                    step = min(8.0, remaining)
+                    self.inputs.wait(step)
+                    remaining -= step
             elif self.gb_analyzer is not None and self.gb_toast_reader is not None and wait_sec >= 1.5:
                 self.wait_gingerbread(point, wait_sec)
             elif self.count_materials and wait_sec > 0:
@@ -680,12 +692,17 @@ class RouteActions:
         elif kind == "teleport":
             # Navigation's preparation hook already handled this point.
             ok = True
-        elif kind in {"fishing_star", "fishing"}:
+        elif kind in {"fishing_star", "fishing", "fishing_coin"}:
+            label = {"fishing_star": "钓星", "fishing_coin": "钓金币"}.get(kind, "钓鱼")
             try:
                 heading = (point.params or {}).get("facing_heading")
-                with self.rt.foreground_task("钓星" if kind == "fishing_star" else "钓鱼"):
+                with self.rt.foreground_task(label):
                     if kind == "fishing_star":
                         ok = self.fishing.run(facing_heading=heading)
+                    elif kind == "fishing_coin":
+                        # 金币钓获没有鱼名/重量提示，由独立模式记录固定材料名。
+                        ok = self.fishing.run(max_cast_count=(point.params or {}).get("cast_count"),
+                                              facing_heading=heading)
                     else:
                         settings = self.rt.setting("fishing")
                         limit = settings.get("route_cast_count")
@@ -694,6 +711,7 @@ class RouteActions:
                         ok = self.fishing.run(max_cast_count=limit,
                                               use_rhythms=settings.get("use_rhythms", False),
                                               facing_heading=heading)
+                    if kind != "fishing_star":
                         names = self.count_materials or list(self.fishing.materials)
                         self.count = sum(self.fishing.materials.get(name, 0) for name in names)
             except NavigationError as error:
@@ -701,7 +719,7 @@ class RouteActions:
                 # failures retain upstream's continue-to-next-point behavior.
                 self.inputs.check()
                 self.event({"type": "fishing_failed", "reason": str(error)})
-                self.rt.log(f"此{'钓星' if kind == 'fishing_star' else '钓鱼'}点未完成：{error}")
+                self.rt.log(f"此{label}点未完成：{error}")
                 ok = False
             if not ok:
                 # Record a failed action and continue the remaining points.
@@ -756,13 +774,22 @@ class RouteActions:
             key_name = point.params["key"]
             heading = (point.params or {}).get("facing_heading")
             key_uses_mouse = self.rt.game_keys.get(key_name).kind == "mouse"
-            needs_fg = key_uses_mouse or (heading is not None and key_name == "attack")
+            target = point.params.get("face_target") if key_name == "interact" else None
+            needs_fg = key_uses_mouse or target is not None or (heading is not None and key_name == "attack")
             scope = (
-                self.rt.foreground_task("执行鼠标按键动作" if key_uses_mouse else "调整攻击朝向并执行按键动作")
+                self.rt.foreground_task("执行鼠标按键动作" if key_uses_mouse else "调整朝向并执行按键动作")
                 if needs_fg else nullcontext()
             )
             with scope:
-                if heading is not None and key_name == "attack":
+                if target is not None:
+                    # 以停稳后的实际位置为准，避免最后一步回调使角色背对交互点。
+                    pose = self.navigator.locator.previous if self.navigator is not None else None
+                    if (pose is None or not isinstance(target, (list, tuple)) or len(target) != 2
+                            or not all(type(v) in (int, float) and math.isfinite(v) for v in target)):
+                        raise NavigationError("无法确认交互点朝向。")
+                    heading = math.degrees(math.atan2(target[0] - pose.x, pose.y - target[1])) % 360
+                    self.navigator.face_heading(heading, tolerance=10)
+                elif heading is not None and key_name == "attack":
                     if self.navigator is None:
                         raise NavigationError("指定攻击朝向需要路线导航器。")
                     self.navigator.face_heading(heading, tolerance=10)
@@ -770,7 +797,32 @@ class RouteActions:
                     if index:
                         self.inputs.wait(.2)
                     self.inputs.hold(key_name, max(.05, point.params.get("hold", .1)))
+            # 金灯当天已领过金币时，按 F 不会触发掉币，2 秒后“交互”提示仍在。
+            # 这时跳过本段后续等待与同心圆，交给上层直接进入钓鱼阶段。
+            prompt = (point.params or {}).get("no_response_prompt")
+            if prompt:
+                self.inputs.wait(float((point.params or {}).get("no_response_delay", 2)))
+                frame = self.rt.capture()
+                result = self.rt.recognize(prompt, image=frame) if frame is not None else None
+                hit = bool(result and getattr(result, "hit", False))
+                self.event({"type": "key_no_response_check", "node": prompt, "prompt_still_visible": hit})
+                if hit:
+                    self.rt.log("交互后提示仍在，判定今日已领过金币，跳过本段后续动作。", detail=True)
+                    return "done"
             ok = True
+        elif kind == "face":
+            heading = (point.params or {}).get("facing_heading")
+            if heading is None or self.navigator is None:
+                raise NavigationError("转向动作缺少朝向或路线导航器。")
+            try:
+                with self.rt.foreground_task("调整朝向"):
+                    self.navigator.face_heading(heading, tolerance=10)
+                ok = True
+            except NavigationError as error:
+                # 到店转向失败不能中断路线，否则后面的购买流程接不上。
+                self.event({"type": "face_failed", "heading": heading, "reason": str(error)})
+                self.rt.log(f"转向 {heading} 度未完成，继续路线：{error}", detail=True)
+                ok = True
         elif kind == "photo":
             ok = self.rt.photo(self.mode)
         elif kind == "place":
@@ -839,10 +891,13 @@ class RouteActions:
                     **({"count": self.count} if self.executor != "crystal" else {})})
         if ok and kind != "wait":
             self.successes += 1
-        if kind not in {"wait", "collect", "insect", "bottle", "fishing_star", "fishing", "aoe_gather"} and not ok:
+        if kind not in {"wait", "collect", "insect", "bottle", "fishing_star", "fishing", "fishing_coin", "aoe_gather"} and not ok:
             raise NavigationError("点位动作未确认成功，已停止本项。")
         if not main_ok:
             raise NavigationError("动作后未能回到可移动主界面。")
+        if kind == "fishing_coin" and self.fishing.materials.get("菲狄斯金币", 0) >= 3:
+            self.rt.log("已成功钓获菲狄斯金币 3 次，结束钓鱼。")
+            return "done"
         if self.executor != "crystal" and self.quota is not None and self.count >= self.quota:
             return "done"
         return "continue"

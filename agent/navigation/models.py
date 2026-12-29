@@ -111,6 +111,7 @@ class Route:
     timeout: float
     capacity: int | None
     document: dict
+    allow_recovery_jump: bool = True
 
 
 def parse_route(value: dict, name: str | None = None) -> Route:

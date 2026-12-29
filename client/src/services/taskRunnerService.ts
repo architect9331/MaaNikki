@@ -2,6 +2,7 @@
 // 统一承载手动启动、定时触发、快捷键触发、托盘触发与任务卡片单步运行的
 // 设备发现/连接、前置动作、资源加载、Tasker 提交、停止控制与全局事件监听。
 
+import { addDailyGraphics } from '@/utils/dailyGraphics';
 import { create } from 'zustand';
 import i18n, { getInterfaceLangKey } from '@/i18n';
 import { useConfigStore } from '@/stores/configStore';
@@ -41,7 +42,7 @@ import {
 import { isTaskAvailable } from '@/utils/developerTasks';
 import { loggers, generateTaskPipelineOverride, requiresUnlockedWorkstation } from '@/utils';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
-import { isTauri } from '@/utils/paths';
+import { getConfigDir, isTauri, joinPath } from '@/utils/paths';
 import { resolveStartTaskTarget } from '@/utils/startTaskTarget';
 import { filterTasksForRun } from '@/utils/taskRunFilter';
 import { resolveI18nText } from './contentResolver';
@@ -1070,6 +1071,20 @@ export async function startTasksForInstance(
         },
       );
 
+      const graphics = globalOptionValues.DailySmoothGraphics;
+      const smooth = graphics?.type === 'switch' && graphics.value;
+      if (projectInterface.global_option?.includes('DailySmoothGraphics')) {
+        const firstDaily = runnableTasks.findIndex(({ taskDef }) =>
+          taskDef.group?.some(group => group === 'daily' || group === 'periodic'));
+        if (firstDaily >= 0 && (smooth || await pendingGraphicsRestore())) {
+          const pipeline = generateTaskPipelineOverride(
+            runnableTasks[firstDaily].selectedTask, projectInterface, controllerName,
+            resourceName, globalOptionValues, true,
+          );
+          addDailyGraphics(taskConfigs, taskDisplayNames, firstDaily, pipeline, !smooth);
+        }
+      }
+
       setInstanceTaskStatus(targetId, 'Running');
       updateInstance(targetId, { isRunning: true });
       setShowAddTaskPanel(false);
@@ -1451,4 +1466,27 @@ export function mountTaskRunnerListeners(): () => void {
     document.removeEventListener('mxu-start-tasks', handleStartTasks);
     document.removeEventListener('mxu-stop-tasks', handleStopTasks);
   };
+}
+
+// Only the agent can verify the in-game UID. Avoid posting recovery for empty directories.
+async function pendingGraphicsRestore(): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    const { exists, readDir } = await import('@tauri-apps/plugin-fs');
+    const root = joinPath(await getConfigDir(), 'daily_graphics');
+    if (!await exists(root)) return false;
+    const scan = async (dir: string, depth: number): Promise<boolean> => {
+      if (!depth) return exists(joinPath(dir, 'restore.json'));
+      for (const item of await readDir(dir)) {
+        if (item.isDirectory && !item.isSymlink && await scan(joinPath(dir, item.name), depth - 1)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    return await scan(root, 3); // platform / region / UID
+  } catch {
+    // A restricted filesystem scope must not strand a pending backup.
+    return true;
+  }
 }

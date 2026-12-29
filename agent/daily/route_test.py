@@ -57,7 +57,7 @@ def _route_teleport_targets(model) -> list[tuple[str, str, str]]:
 
 NAVIGATION_ACTIONS = {"", "teleport", "wait"}
 # Actions a user route may run. Others need task-specific setup from their daily task.
-USER_ACTIONS = NAVIGATION_ACTIONS | {"collect", "insect", "fishing", "bottle", "macro", "key", "aoe_gather"}
+USER_ACTIONS = NAVIGATION_ACTIONS | {"collect", "insect", "fishing", "fishing_coin", "face", "bottle", "macro", "key", "aoe_gather"}
 USER_MACROS = {"starsea_fall", "zhaoxi_attack"}
 MAX_COLLECTION_ROUTES = 1024
 TRIAL_FILE = config_dir(ROOT) / "route_trial.json"
@@ -593,6 +593,9 @@ class RouteTest(Runtime):
             self.publish_trial(force=True)
         self.log(f"{self.label}：{message}", live=True)
 
+    def after_route_reteleport(self):
+        """Restore temporary movement abilities lost on a map-mismatch retry."""
+
     def prepare_route(self, settings, actions, inputs):
         """Task-specific setup after arriving at the route start, before walking."""
         route_doc = getattr(getattr(actions, "route", None), "document", None)
@@ -1123,6 +1126,8 @@ class RouteTest(Runtime):
                         retry=mismatch_attempts,
                         max_retries=map_mismatch_retries,
                     )
+                    if not self.stopped:
+                        self.after_route_reteleport()
             success = actions.complete() if mode == "home" else True
             result.update(success=success, final=pose.dict())
             if not success:

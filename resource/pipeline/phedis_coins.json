@@ -1,0 +1,91 @@
+{
+  "MaaNikki_PhedisCoins": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.gameplay",
+    "custom_action_param": {
+      "kind": "phedis_coins"
+    },
+    "post_delay": 0,
+    "next": []
+  },
+  "MaaNikki_Phedis_Phase": {
+    "action": "Custom",
+    "custom_action": "nikki.feature_settings",
+    "custom_action_param": {
+      "value": "collect"
+    }
+  },
+  "MaaNikki_Phedis_LampDelay": {
+    "action": "Custom",
+    "custom_action": "nikki.feature_settings",
+    "custom_action_param": {
+      "value": 16
+    }
+  },
+  "MaaNikki_Phedis_LampLaps": {
+    "action": "Custom",
+    "custom_action": "nikki.feature_settings",
+    "custom_action_param": {
+      "value": 2
+    }
+  },
+  "MaaNikki_Phedis_BuyCount": {
+    "action": "Custom",
+    "custom_action": "nikki.feature_settings",
+    "custom_action_param": {
+      "value": 5
+    }
+  },
+  "MaaNikki_Phedis_LampPrompt": {
+    "recognition": "OCR",
+    "roi": [
+      265,
+      97,
+      897,
+      534
+    ],
+    "expected": "交互",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Phedis_NoFishPrompt": {
+    "recognition": "OCR",
+    "roi": [
+      300,
+      70,
+      700,
+      120
+    ],
+    "expected": "去了别的地方|钓鱼点再试",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Phedis_ToyShop": {
+    "recognition": "OCR",
+    "roi": [
+      890,
+      78,
+      225,
+      40
+    ],
+    "expected": "分享快乐玩具屋",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Phedis_BuyDialog": {
+    "recognition": "OCR",
+    "roi": [
+      300,
+      100,
+      660,
+      470
+    ],
+    "expected": "购买数量|今日剩余|合计",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Phedis_BuyMode": {
+    "action": "Custom",
+    "custom_action": "nikki.feature_settings",
+    "custom_action_param": {
+      "value": "count"
+    }
+  }
+}

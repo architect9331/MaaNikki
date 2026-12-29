@@ -294,7 +294,32 @@ fn save_stats_unlocked(stats: &TaskStatisticsFile) {
     let _ = write_atomic(&path, bytes);
 }
 
+pub(super) fn is_graphics_coordination(entry: &str) -> bool {
+    matches!(
+        entry,
+        "MaaNikki_DailyGraphicsPrepare" | "MaaNikki_DailyGraphicsRestore"
+    )
+}
+
+#[test]
+fn graphics_steps_do_not_register_runs() {
+    for name in [
+        "MaaNikki_DailyGraphicsPrepare",
+        "MaaNikki_DailyGraphicsRestore",
+    ] {
+        register_posted_task("graphics-test", 1, name);
+        assert!(!ACTIVE_TASKS
+            .lock()
+            .unwrap()
+            .contains_key(&("graphics-test".into(), 1)));
+    }
+    assert!(!is_graphics_coordination("MaaNikki_CloseGame"));
+}
+
 pub fn register_posted_task(instance_id: &str, maa_task_id: i64, task_name: &str) {
+    if is_graphics_coordination(task_name) {
+        return;
+    }
     if let Ok(mut guard) = ACTIVE_TASKS.lock() {
         guard.insert(
             (instance_id.to_string(), maa_task_id),
