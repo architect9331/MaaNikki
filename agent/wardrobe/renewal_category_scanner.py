@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Callable
 
 import numpy as np
@@ -167,11 +168,11 @@ class RenewalCategoryScanner:
         crop = extract_card_crop(src_frame, FIRST_X + col * COL_PITCH, by)
         if lv is not None and crop is not None:
             state.unmatched_crops[slot_key] = crop
-        # A background bubble can read as "0" in either OCR band. Never discard
-        # a slot mid-scroll, or reconsider it if any view had stronger evidence.
+        # One or two bubbles may read as 0, O or o in the name band.
+        # Stronger evidence in any view still protects the slot.
         if (
             renewed or lv not in (None, 0) or merged_style is not None
-            or any(clean_clothing_name(v) not in ("", "0") for v in merged_vars)
+            or any(re.fullmatch(r"[0Oo]{0,2}", clean_clothing_name(v)) is None for v in merged_vars)
             or not is_blank_card_crop(crop)
         ):
             state.blank_candidates.discard(slot_key)

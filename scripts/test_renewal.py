@@ -159,6 +159,38 @@ class BlankTailTests(unittest.TestCase):
         self.retry(result=("0", None, False, None))
         self.assertFalse(self.state.unmatched_slots)
 
+    def test_short_bubble_variants_do_not_count_as_names(self):
+        for name in ("O", "o", "00", ":00", "0o", "O0", "OO"):
+            with self.subTest(name=name):
+                self.state = scanner.CategoryScanState("210", set(), {})
+                self.record(name=name, level=None)
+                self.retry(result=(":00", None, False, None))
+                self.assertFalse(self.state.unmatched_slots)
+
+    def test_rightmost_double_bubble_does_not_block_an_earlier_zero(self):
+        self.record(name="0", level=0)
+        self.scanner._record_unmatched_slot(
+            self.state, (0, 2), 100, 2, "00", None, False, ["00"], None, self.frame,
+        )
+        readings = {(100, 0): ("", None, False, None), (100, 2): (":00", None, False, None)}
+        with patch.object(scanner, "detect_rejuv_rows", return_value=[100]), patch.object(
+            scanner, "batch_read_rows_ocr", return_value=readings,
+        ):
+            self.scanner._retry_final_viewport_unmatched(
+                self.state, [(100, [0, 1, 2])], 0, 100, incremental=False,
+            )
+        self.assertFalse(self.state.unmatched_slots)
+        self.assertFalse(self.state.unmatched_crops)
+        self.assertFalse(self.state.blank_candidates)
+
+    def test_name_with_other_characters_or_more_than_two_symbols_is_protected(self):
+        for name in ("0花", "O2", "01", "000", "Ooo"):
+            with self.subTest(name=name):
+                self.state = scanner.CategoryScanState("210", set(), {})
+                self.record(name=name)
+                self.retry(result=("O", None, False, None))
+                self.assertIn((0, 0), self.state.unmatched_slots)
+
     def test_shifted_or_missing_retry_keeps_previous_record(self):
         self.record()
         self.retry(row=223)
