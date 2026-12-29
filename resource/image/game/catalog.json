@@ -1322,6 +1322,15 @@
         33
       ]
     },
+    "PhedisFishingSpotGlow": {
+      "template": "nikki/phedis/fishing_spot_glow.png",
+      "roi": [
+        350,
+        120,
+        650,
+        380
+      ]
+    },
     "AreaFishingIcons": {
       "template": "game/ui/AreaFishingIcons.png",
       "roi": [

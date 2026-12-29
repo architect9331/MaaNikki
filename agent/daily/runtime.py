@@ -585,6 +585,7 @@ class Runtime:
                     _capture_once,
                     capture_size=cap_size,
                     settle_s=settle_s,
+                    lease_ms=max(450, round(settle_s * 1000) + 350),
                 )
                 self.check_focus()
                 if (image is not None and image.size > 0

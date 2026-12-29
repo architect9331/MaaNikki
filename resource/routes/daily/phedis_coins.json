@@ -1,0 +1,222 @@
+{
+  "id": "phedis_coins",
+  "map": "miraland",
+  "material": "菲狄斯金币",
+  "phedis": {
+    "shop_waypoint": [
+      3994.65,
+      3943.15
+    ],
+    "circles": [
+      {
+        "a": [
+          4276.93,
+          3916.88
+        ],
+        "b": [
+          4283.88,
+          3917.88
+        ]
+      },
+      {
+        "a": [
+          4285.23,
+          3917.93
+        ],
+        "b": [
+          4275.48,
+          3916.88
+        ]
+      }
+    ]
+  },
+  "points": [
+    {
+      "jump": false,
+      "radius": 1,
+      "x": 4257.2,
+      "y": 3926.95
+    },
+    {
+      "jump": false,
+      "radius": 0.6,
+      "x": 4266.88,
+      "y": 3920.03
+    },
+    {
+      "action": "key",
+      "jump": false,
+      "params": {
+        "hold": 0.1,
+        "key": "interact",
+        "times": 1
+      },
+      "radius": 0.5,
+      "x": 4277.57,
+      "y": 3916.88
+    },
+    {
+      "action": "teleport",
+      "jump": false,
+      "params": {
+        "checkpoint": {
+          "name": "晨曦集市",
+          "province": "伊赞之土",
+          "region": "磐城",
+          "x": 4026.351,
+          "y": 3950.481
+        }
+      },
+      "radius": 1,
+      "x": 4028.03,
+      "y": 3954.62
+    },
+    {
+      "jump": false,
+      "radius": 1,
+      "x": 4028.56,
+      "y": 3950.23
+    },
+    {
+      "jump": false,
+      "radius": 0.6,
+      "x": 4028.03,
+      "y": 3950.82
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3997.22,
+      "y": 3977.53
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 103.2
+      },
+      "radius": 0.5,
+      "x": 3997.78,
+      "y": 3980.97
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 184.4
+      },
+      "radius": 0.5,
+      "x": 4004.07,
+      "y": 3991.47
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 241.8
+      },
+      "radius": 0.5,
+      "x": 3998.62,
+      "y": 4002.47
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 299.1
+      },
+      "radius": 0.5,
+      "x": 3987.18,
+      "y": 4003.72
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 351.2
+      },
+      "radius": 0.5,
+      "x": 3979.47,
+      "y": 3993.07
+    },
+    {
+      "action": "fishing_coin",
+      "jump": false,
+      "params": {
+        "cast_count": 1,
+        "facing_heading": 49.4
+      },
+      "radius": 0.5,
+      "x": 3983.72,
+      "y": 3982.62
+    },
+    {
+      "jump": false,
+      "radius": 1,
+      "x": 3995.32,
+      "y": 3979.82
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3985.43,
+      "y": 3978.68
+    },
+    {
+      "jump": true,
+      "radius": 1,
+      "x": 3981.93,
+      "y": 3974.28
+    },
+    {
+      "jump": false,
+      "radius": 1,
+      "x": 3972.18,
+      "y": 3961.47
+    },
+    {
+      "jump": false,
+      "radius": 1,
+      "x": 3970.53,
+      "y": 3955.28
+    },
+    {
+      "jump": false,
+      "radius": 1,
+      "x": 3969.97,
+      "y": 3936.47
+    },
+    {
+      "jump": false,
+      "radius": 0.6,
+      "x": 3978,
+      "y": 3913
+    },
+    {
+      "action": "face",
+      "jump": false,
+      "params": {
+        "facing_heading": 0
+      },
+      "radius": 0.6,
+      "x": 3978,
+      "y": 3913
+    }
+  ],
+  "schema_version": 3,
+  "start_radius": 6,
+  "teleport": {
+    "name": "演乐花庭",
+    "province": "伊赞之土",
+    "region": "磐城",
+    "x": 4257.17,
+    "y": 3928.688
+  },
+  "timeout": 900,
+  "title": "菲狄斯金币（固定路线：金灯 + 钓鱼 + 托佩）"
+}

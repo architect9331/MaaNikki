@@ -72,6 +72,9 @@ class GameplayAction(CustomAction):
             if kind == "home":
                 from daily.home import Home
                 return Home(runtime).run()
+            if kind == "phedis_coins":
+                from daily.phedis_coins import PhedisCoins
+                return PhedisCoins(runtime).run()
             if kind == "fishing":
                 from daily.fishing import current_fishing
                 return current_fishing(runtime)

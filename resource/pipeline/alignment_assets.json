@@ -2934,6 +2934,19 @@
     "action": "DoNothing",
     "method": 3
   },
+  "MaaNikki_Asset_phedisfishingspotglow": {
+    "recognition": "TemplateMatch",
+    "template": "nikki/phedis/fishing_spot_glow.png",
+    "roi": [
+      350,
+      120,
+      650,
+      380
+    ],
+    "threshold": 0.55,
+    "action": "DoNothing",
+    "method": 3
+  },
   "MaaNikki_Asset_areafishingicons": {
     "recognition": "TemplateMatch",
     "template": "game/ui/AreaFishingIcons.png",
