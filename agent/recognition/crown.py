@@ -1,10 +1,10 @@
 """Recognize Mira Crown arrival, mode, match, and summit pages in one frame pass."""
 from __future__ import annotations
 
-import json
 import re
 
 from maa.custom_recognition import CustomRecognition
+from client_config import parse_custom_param
 from registration import agent_recognition
 
 
@@ -14,12 +14,15 @@ _RE_MATCH_TITLE = re.compile(r"奇迹之冠搭配赛")
 _RE_SUMMIT_TITLE = re.compile(r"奇迹之冠巅峰赛")
 
 
-def _parse_param(raw) -> dict:
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str) and raw.strip():
-        return json.loads(raw)
-    return {}
+def _unpack_box(box) -> list[int] | None:
+    if box is None:
+        return None
+    # MaaFramework Rect is iterable but does not implement len().
+    try:
+        coords = [int(v) for v in box]
+    except (TypeError, ValueError):
+        return None
+    return coords[:4] if len(coords) >= 4 else None
 
 
 def _ocr_items(result) -> list:
@@ -36,10 +39,10 @@ def _ocr_items(result) -> list:
 
 
 def _item_box(item, fallback_result) -> list[int] | None:
-    box = getattr(item, "box", None) or getattr(fallback_result, "box", None)
-    if not box or len(box) < 4:
-        return None
-    return [int(v) for v in box[:4]]
+    return (
+        _unpack_box(getattr(item, "box", None))
+        or _unpack_box(getattr(fallback_result, "box", None))
+    )
 
 
 @agent_recognition("nikki.crown_ready")
@@ -58,16 +61,20 @@ class CrownReadyRecognition(CustomRecognition):
         if image is None or image.size == 0:
             return None
 
-        param = _parse_param(getattr(argv, "custom_recognition_param", None))
+        try:
+            param = parse_custom_param(getattr(argv, "custom_recognition_param", None))
+        except (ValueError, TypeError):
+            param = {}
         mode = param.get("mode", "summit")
         if mode not in ("summit", "summit_arrival", "match_ready", "entry_ready"):
             return None
 
         if mode == "entry_ready":
             mode_res = context.run_recognition("MaaNikki_Crown_ModeReady", image)
-            if mode_res and mode_res.hit and mode_res.box:
+            mode_box = _unpack_box(getattr(mode_res, "box", None)) if mode_res and mode_res.hit else None
+            if mode_box is not None:
                 return CustomRecognition.AnalyzeResult(
-                    box=list(mode_res.box),
+                    box=mode_box,
                     detail={"page": "mode"},
                 )
 
@@ -93,7 +100,7 @@ class CrownReadyRecognition(CustomRecognition):
             claim = context.run_recognition("MaaNikki_Crown_ReportClaim", image)
             if claim and claim.hit:
                 return CustomRecognition.AnalyzeResult(
-                    box=list(claim.box) if claim.box else list(report_box),
+                    box=_unpack_box(getattr(claim, "box", None)) or list(report_box),
                     detail={"page": "report"},
                 )
             summit_blocked = True
@@ -107,7 +114,7 @@ class CrownReadyRecognition(CustomRecognition):
             cont = context.run_recognition("MaaNikki_Crown_EntryRewardContinue", image)
             if cont and cont.hit:
                 return CustomRecognition.AnalyzeResult(
-                    box=list(cont.box) if cont.box else list(reward_box),
+                    box=_unpack_box(getattr(cont, "box", None)) or list(reward_box),
                     detail={"page": "entry_reward"},
                 )
             summit_blocked = True
@@ -136,9 +143,10 @@ class CrownReadyRecognition(CustomRecognition):
                     detail={"page": "summit", "entry_popup": False},
                 )
             legacy = context.run_recognition("MaaNikki_Crown_SummitLegacyFeature", image)
-            if legacy and legacy.hit and legacy.box:
+            legacy_box = _unpack_box(getattr(legacy, "box", None)) if legacy and legacy.hit else None
+            if legacy_box is not None:
                 return CustomRecognition.AnalyzeResult(
-                    box=list(legacy.box),
+                    box=legacy_box,
                     detail={"page": "summit", "entry_popup": False},
                 )
 
@@ -149,9 +157,14 @@ class CrownReadyRecognition(CustomRecognition):
                     detail={"page": "match"},
                 )
             legacy_page = context.run_recognition("MaaNikki_Crown_LegacyPageReady", image)
-            if legacy_page and legacy_page.hit and legacy_page.box:
+            legacy_page_box = (
+                _unpack_box(getattr(legacy_page, "box", None))
+                if legacy_page and legacy_page.hit
+                else None
+            )
+            if legacy_page_box is not None:
                 return CustomRecognition.AnalyzeResult(
-                    box=list(legacy_page.box),
+                    box=legacy_page_box,
                     detail={"page": "legacy_match"},
                 )
 

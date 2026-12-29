@@ -8,12 +8,12 @@ same frame so tab detection never depends on theme-specific templates.
 """
 from __future__ import annotations
 
-import json
 import re
 import cv2
 import numpy as np
 
 from maa.custom_recognition import CustomRecognition
+from client_config import parse_custom_param
 from registration import agent_recognition
 
 
@@ -31,12 +31,15 @@ _TAB_BAR_Y1 = 85
 _MIN_GOLD_PIXELS = 500
 
 
-def _parse_param(raw) -> dict:
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str) and raw.strip():
-        return json.loads(raw)
-    return {}
+def _unpack_box(box) -> list[int] | None:
+    if box is None:
+        return None
+    # MaaFramework Rect is iterable but does not implement len().
+    try:
+        coords = [int(v) for v in box]
+    except (TypeError, ValueError):
+        return None
+    return coords[:4] if len(coords) >= 4 else None
 
 
 def _ocr_items(result) -> list:
@@ -96,7 +99,10 @@ class DailyTabReadyRecognition(CustomRecognition):
         image = argv.image
         if image is None or image.size == 0:
             return None
-        param = _parse_param(getattr(argv, "custom_recognition_param", None))
+        try:
+            param = parse_custom_param(getattr(argv, "custom_recognition_param", None))
+        except (ValueError, TypeError):
+            param = {}
         tab = param.get("tab")
         if tab not in ("zhaoxi", "xinghai"):
             return None
@@ -124,8 +130,8 @@ class DailyTabReadyRecognition(CustomRecognition):
         merged_single_box = False
         for item in _ocr_items(tabs_res):
             text = str(getattr(item, "text", "") or "")
-            box = getattr(item, "box", None)
-            if not box or len(box) < 4:
+            box = _unpack_box(getattr(item, "box", None))
+            if box is None:
                 continue
             has_z = bool(_RE_ZHAOXI.search(text))
             has_x = bool(_RE_XINGHAI.search(text))
@@ -133,18 +139,18 @@ class DailyTabReadyRecognition(CustomRecognition):
                 merged_single_box = True
                 break
             if has_z and zhaoxi_box is None:
-                zhaoxi_box = [int(v) for v in box[:4]]
+                zhaoxi_box = box
             if has_x and xinghai_box is None:
-                xinghai_box = [int(v) for v in box[:4]]
+                xinghai_box = box
 
         if merged_single_box:
             # Rare fallback if OCR merges both adjacent labels into one wide box.
             zhaoxi = context.run_recognition("MaaNikki_Daily_ZhaoxiTab", image)
             xinghai = context.run_recognition("MaaNikki_Daily_XinghaiTab", image)
-            if not (zhaoxi and zhaoxi.hit and zhaoxi.box and xinghai and xinghai.hit and xinghai.box):
+            zhaoxi_box = _unpack_box(getattr(zhaoxi, "box", None)) if zhaoxi and zhaoxi.hit else None
+            xinghai_box = _unpack_box(getattr(xinghai, "box", None)) if xinghai and xinghai.hit else None
+            if zhaoxi_box is None or xinghai_box is None:
                 return None
-            zhaoxi_box = [int(v) for v in zhaoxi.box[:4]]
-            xinghai_box = [int(v) for v in xinghai.box[:4]]
         elif zhaoxi_box is None or xinghai_box is None:
             return None
 

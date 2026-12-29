@@ -8,11 +8,11 @@ anchored to live OCR boxes rather than fixed theme-sensitive templates.
 """
 from __future__ import annotations
 
-import json
 import re
 import numpy as np
 
 from maa.custom_recognition import CustomRecognition
+from client_config import parse_custom_param
 from registration import agent_recognition
 
 
@@ -25,12 +25,15 @@ _RE_QUIET_ANCHOR = re.compile(
 )
 
 
-def _parse_param(raw) -> dict:
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str) and raw.strip():
-        return json.loads(raw)
-    return {}
+def _unpack_box(box) -> list[int] | None:
+    if box is None:
+        return None
+    # MaaFramework Rect is iterable but does not implement len().
+    try:
+        coords = [int(v) for v in box]
+    except (TypeError, ValueError):
+        return None
+    return coords[:4] if len(coords) >= 4 else None
 
 
 def _ocr_items(result) -> list:
@@ -63,7 +66,10 @@ class ShopTabSelectedRecognition(CustomRecognition):
         image = argv.image
         if image is None or image.size == 0:
             return None
-        param = _parse_param(getattr(argv, "custom_recognition_param", None))
+        try:
+            param = parse_custom_param(getattr(argv, "custom_recognition_param", None))
+        except (ValueError, TypeError):
+            param = {}
         tab_node = param.get("tab_node")
         if not tab_node:
             return None
@@ -71,9 +77,10 @@ class ShopTabSelectedRecognition(CustomRecognition):
         if not page or not page.hit:
             return None
         tab = context.run_recognition(tab_node, image)
-        if not tab or not tab.hit or not tab.box:
+        tab_box = _unpack_box(getattr(tab, "box", None)) if tab and tab.hit else None
+        if tab_box is None:
             return None
-        bx, by, bw, bh = [int(v) for v in tab.box]
+        bx, by, bw, bh = tab_box
         h, w = image.shape[:2]
         if bx + bw > min(w, 138):
             return None
@@ -117,13 +124,13 @@ class ShopQuietReadyRecognition(CustomRecognition):
         quiet_box = None
         for item in _ocr_items(subtabs):
             text = str(getattr(item, "text", "") or "")
-            box = getattr(item, "box", None)
-            if not box or len(box) < 4:
+            box = _unpack_box(getattr(item, "box", None))
+            if box is None:
                 continue
             if surge_box is None and _RE_SURGE_TAB.search(text):
-                surge_box = [int(v) for v in box[:4]]
+                surge_box = box
             if quiet_box is None and _RE_QUIET_TAB.search(text):
-                quiet_box = [int(v) for v in box[:4]]
+                quiet_box = box
         if surge_box is None or quiet_box is None:
             return None
         sx, sy, sw, sh = surge_box
