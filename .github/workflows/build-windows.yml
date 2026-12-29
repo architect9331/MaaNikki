@@ -8,11 +8,12 @@ on:
         required: false
         default: ''
       macos_runner:
-        description: 'Preferred macOS Apple Silicon runner image for the first attempt.'
+        description: 'macOS Apple Silicon runner pool strategy (auto races macos-15 and macos-26 in parallel).'
         required: false
-        default: 'macos-15'
+        default: 'auto'
         type: choice
         options:
+          - auto
           - macos-15
           - macos-26
 
@@ -88,78 +89,101 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
-  build-macos-1:
+  build-macos-15:
+    name: Build macOS (macos-15)
     needs: prepare
-    if: needs.prepare.outputs.should_build == 'true'
-    uses: ./.github/workflows/build-macos.yml
-    with:
-      sha: ${{ needs.prepare.outputs.sha }}
-      runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
-    secrets:
-      MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
-      MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+    if: >-
+      needs.prepare.outputs.should_build == 'true' &&
+      inputs.macos_runner != 'macos-26'
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_name: ${{ steps.pkg.outputs.artifact_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - id: pkg
+        uses: ./.github/actions/build-macos-package
+        with:
+          artifact_name: MaaNikki-macOS-arm64-macos-15
+          skip_if_artifact_prefix: MaaNikki-macOS-arm64-
+          github_token: ${{ github.token }}
+          signing_cert_p12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          signing_cert_password: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
 
-  build-macos-2:
-    needs: [prepare, build-macos-1]
+  build-macos-26:
+    name: Build macOS (macos-26)
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.should_build == 'true' &&
+      inputs.macos_runner != 'macos-15'
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_name: ${{ steps.pkg.outputs.artifact_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - id: pkg
+        uses: ./.github/actions/build-macos-package
+        with:
+          artifact_name: MaaNikki-macOS-arm64-macos-26
+          skip_if_artifact_prefix: MaaNikki-macOS-arm64-
+          github_token: ${{ github.token }}
+          signing_cert_p12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          signing_cert_password: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+
+  build-macos-retry:
+    name: Build macOS (fallback retry)
+    needs: [prepare, build-macos-15, build-macos-26]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.should_build == 'true' &&
-      (needs.build-macos-1.result == 'cancelled' || needs.build-macos-1.result == 'failure')
-    uses: ./.github/workflows/build-macos.yml
-    with:
-      sha: ${{ needs.prepare.outputs.sha }}
-      runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-15' || 'macos-26' }}
-    secrets:
-      MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
-      MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
-
-  build-macos-3:
-    needs: [prepare, build-macos-1, build-macos-2]
-    if: >-
-      always() &&
-      needs.prepare.result == 'success' &&
-      needs.prepare.outputs.should_build == 'true' &&
-      needs.build-macos-1.result != 'success' &&
-      needs.build-macos-2.result != 'success' &&
-      (needs.build-macos-1.result == 'cancelled' || needs.build-macos-2.result == 'cancelled')
-    uses: ./.github/workflows/build-macos.yml
-    with:
-      sha: ${{ needs.prepare.outputs.sha }}
-      runner: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
-    secrets:
-      MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
-      MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
-
-  build-macos-4:
-    needs: [prepare, build-macos-1, build-macos-2, build-macos-3]
-    if: >-
-      always() &&
-      needs.prepare.result == 'success' &&
-      needs.prepare.outputs.should_build == 'true' &&
-      needs.build-macos-1.result != 'success' &&
-      needs.build-macos-2.result != 'success' &&
-      needs.build-macos-3.result != 'success' &&
-      (needs.build-macos-2.result == 'cancelled' || needs.build-macos-3.result == 'cancelled')
-    uses: ./.github/workflows/build-macos.yml
-    with:
-      sha: ${{ needs.prepare.outputs.sha }}
-      runner: ${{ needs.build-macos-2.result == 'cancelled' && (inputs.macos_runner == 'macos-26' && 'macos-15' || 'macos-26') || (inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15') }}
-    secrets:
-      MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
-      MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+      needs.build-macos-15.outputs.artifact_name == '' &&
+      needs.build-macos-26.outputs.artifact_name == '' &&
+      (needs.build-macos-15.result == 'cancelled' || needs.build-macos-26.result == 'cancelled')
+    runs-on: ${{ inputs.macos_runner == 'macos-26' && 'macos-15' || 'macos-26' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_name: ${{ steps.pkg.outputs.artifact_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - id: pkg
+        uses: ./.github/actions/build-macos-package
+        with:
+          artifact_name: MaaNikki-macOS-arm64-retry
+          skip_if_artifact_prefix: MaaNikki-macOS-arm64-
+          github_token: ${{ github.token }}
+          signing_cert_p12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          signing_cert_password: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
 
   publish:
-    needs: [prepare, build, build-macos-1, build-macos-2, build-macos-3, build-macos-4]
+    needs: [prepare, build, build-macos-15, build-macos-26, build-macos-retry]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.should_build == 'true' &&
       needs.build.result == 'success' &&
-      (needs.build-macos-1.result == 'success' ||
-       needs.build-macos-2.result == 'success' ||
-       needs.build-macos-3.result == 'success' ||
-       needs.build-macos-4.result == 'success') &&
+      (needs.build-macos-15.outputs.artifact_name != '' ||
+       needs.build-macos-26.outputs.artifact_name != '' ||
+       needs.build-macos-retry.outputs.artifact_name != '') &&
       github.event_name == 'workflow_dispatch' &&
       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
@@ -181,7 +205,7 @@ jobs:
           path: artifacts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: MaaNikki-macOS-arm64
+          name: ${{ needs.build-macos-15.outputs.artifact_name || needs.build-macos-26.outputs.artifact_name || needs.build-macos-retry.outputs.artifact_name }}
           path: artifacts
       - name: Publish a new project version
         id: publish
