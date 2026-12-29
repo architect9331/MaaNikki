@@ -55,6 +55,63 @@ export interface MaterialPoint {
   cond?: string;
 }
 
+/** A downscaled alpha mask sampled from the transparent material artwork. */
+export interface MaterialMapBoundary {
+  readonly width: number;
+  readonly height: number;
+  /** Row-major one-byte coverage values; 1 means "on the map", 0 means transparent outside it. */
+  readonly inside: Uint8Array;
+}
+
+/**
+ * Downsampling averages the artwork's anti-aliased fringe into the mask. A coverage of at least
+ * half keeps the boundary inclusive without letting the faint transparent halo count as terrain.
+ */
+export const MATERIAL_BOUNDARY_ALPHA_THRESHOLD = 128;
+
+/** Convert RGBA pixels (for example from a downscaled map canvas) into a reusable terrain mask. */
+export function buildMaterialMapBoundary(
+  rgba: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+): MaterialMapBoundary {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
+    throw new RangeError('地图轮廓尺寸无效。');
+  }
+  const pixelCount = width * height;
+  if (rgba.length < pixelCount * 4) throw new RangeError('地图轮廓像素数据不完整。');
+  const inside = new Uint8Array(pixelCount);
+  for (let index = 0; index < pixelCount; index += 1) {
+    inside[index] = rgba[index * 4 + 3] >= MATERIAL_BOUNDARY_ALPHA_THRESHOLD ? 1 : 0;
+  }
+  return { width, height, inside };
+}
+
+/**
+ * Test a catalog coordinate (map-image pixels) against the artwork mask. The mask is deliberately
+ * independent of the viewport: zooming or moving the camera never reveals candidates outside it.
+ */
+export function isMaterialPointInsideMap(
+  point: Pick<MaterialPoint, 'x' | 'y'>,
+  map: Pick<MaterialMapInfo, 'width' | 'height'>,
+  boundary: MaterialMapBoundary,
+): boolean {
+  if (point.x < 0 || point.y < 0 || point.x > map.width || point.y > map.height) return false;
+  if (map.width <= 0 || map.height <= 0) return false;
+  const x = Math.min(boundary.width - 1, Math.floor((point.x / map.width) * boundary.width));
+  const y = Math.min(boundary.height - 1, Math.floor((point.y / map.height) * boundary.height));
+  return boundary.inside[y * boundary.width + x] === 1;
+}
+
+/** Remove catalog candidates outside the rendered terrain while preserving their order. */
+export function filterMaterialMapPoints<T extends Pick<MaterialPoint, 'x' | 'y'>>(
+  points: readonly T[],
+  map: Pick<MaterialMapInfo, 'width' | 'height'>,
+  boundary: MaterialMapBoundary,
+): T[] {
+  return points.filter((point) => isMaterialPointInsideMap(point, map, boundary));
+}
+
 export interface MaterialCatalogMeta {
   id: string;
   name: string;

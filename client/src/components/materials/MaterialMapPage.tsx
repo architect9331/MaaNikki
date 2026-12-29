@@ -6,10 +6,11 @@ import { loadMaterialCatalog } from '@/components/routes/routeTerrain';
 import { readLocalFile } from '@/services/routeStudioService';
 import {
   MATERIAL_KIND_COLOR, MATERIAL_KIND_LABEL, MATERIAL_KIND_ORDER,
+  buildMaterialMapBoundary, filterMaterialMapPoints,
   matchesMaterialQuery, normalizeMaterialQuery,
   resolveMaterialMapImages,
   type MaterialCatalogMeta, type MaterialEntry, type MaterialKind, type MaterialMapImageSource,
-  type MaterialMapImageVariant, type MaterialMapInfo, type MaterialPoint,
+  type MaterialMapBoundary, type MaterialMapImageVariant, type MaterialMapInfo, type MaterialPoint,
 } from '@/utils/materialMap';
 import { MaterialMapCanvas, type MaterialMapCanvasHandle } from './MaterialMapCanvas';
 
@@ -30,6 +31,8 @@ type MapImageState =
 
 const NO_POINTS: readonly MaterialPoint[] = [];
 const POINT_PAGE_SIZE = 48;
+/** Sampling the alpha contour needs far fewer pixels than the artwork; this bounds readback memory. */
+const MATERIAL_BOUNDARY_MAX_WIDTH = 2048;
 const KIND_FILTERS: readonly { value: KindFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   ...MATERIAL_KIND_ORDER.map((kind) => ({ value: kind, label: MATERIAL_KIND_LABEL[kind] })),
@@ -41,6 +44,24 @@ function formatNumber(value: number): string {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function createMaterialMapBoundary(
+  image: HTMLImageElement,
+): MaterialMapBoundary {
+  if (!image.naturalWidth || !image.naturalHeight) throw new Error('地图底图尺寸无效。');
+  const scale = Math.min(1, MATERIAL_BOUNDARY_MAX_WIDTH / image.naturalWidth);
+  const width = Math.max(1, Math.round(image.naturalWidth * scale));
+  const height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) throw new Error('无法读取地图轮廓，页面无法过滤地图外的点位。');
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(image, 0, 0, width, height);
+  return buildMaterialMapBoundary(context.getImageData(0, 0, width, height).data, width, height);
 }
 
 /**
@@ -75,11 +96,13 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
 
   const [imageState, setImageState] = useState<MapImageState | null>(null);
   const [imageReloadNonce, setImageReloadNonce] = useState(0);
+  const [insideMapPointsByMap, setInsideMapPointsByMap] = useState<Record<string, MaterialPoint[]>>({});
 
   useEffect(() => {
     let cancelled = false;
     setLoadState('loading');
     setLoadError(null);
+    setInsideMapPointsByMap({});
     Promise.all([
       readLocalFile('resource/navigation/maps.json'),
       loadMaterialCatalog(),
@@ -109,11 +132,13 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     return () => { cancelled = true; };
   }, [reloadNonce]);
 
+  const pointCountForMap = (id: string): number =>
+    insideMapPointsByMap[id]?.length ?? spawnersByMap[id]?.length ?? 0;
   const availableMaps = useMemo(() => maps
     .filter((item) => (spawnersByMap[item.id]?.length ?? 0) > 0)
-    .sort((a, b) => (spawnersByMap[b.id]?.length ?? 0) - (spawnersByMap[a.id]?.length ?? 0)), [maps, spawnersByMap]);
+    .sort((a, b) => pointCountForMap(b.id) - pointCountForMap(a.id)), [maps, spawnersByMap, insideMapPointsByMap]);
   const currentMap = availableMaps.find((item) => item.id === mapId) ?? null;
-  const mapPoints = spawnersByMap[mapId] ?? NO_POINTS;
+  const mapPoints = insideMapPointsByMap[mapId] ?? NO_POINTS;
 
   useEffect(() => {
     if (!currentMap) {
@@ -146,13 +171,22 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     };
     // Decode only one image at a time. The 11264×7168 color artwork already needs ~308 MiB
     // while decoding; loading the legacy preview simultaneously would roughly double the peak.
+    const publishReady = (
+      decoded: HTMLImageElement,
+      variant: MaterialMapImageVariant,
+      colorError: string | null,
+    ) => {
+      const boundary = createMaterialMapBoundary(decoded);
+      const inside = filterMaterialMapPoints(spawnersByMap[imageMapId] ?? NO_POINTS, currentMap, boundary);
+      if (cancelled) return;
+      setInsideMapPointsByMap((previous) => ({ ...previous, [imageMapId]: inside }));
+      setImageState({ mapId: imageMapId, status: 'ready', image: decoded, variant, colorError });
+    };
     const loadFallback = async (colorError: string | null) => {
       try {
         const decoded = await decode(images.fallback);
         if (cancelled) return;
-        setImageState({
-          mapId: imageMapId, status: 'ready', image: decoded, variant: 'preview', colorError,
-        });
+        publishReady(decoded, 'preview', colorError);
       } catch (error: unknown) {
         if (cancelled) return;
         setImageState({
@@ -164,7 +198,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
     if (images.color) {
       void decode(images.color).then((decoded) => {
         if (cancelled) return;
-        setImageState({ mapId: imageMapId, status: 'ready', image: decoded, variant: 'color', colorError: null });
+        publishReady(decoded, 'color', null);
       }).catch((error: unknown) => {
         if (cancelled) return;
         void loadFallback(errorText(error));
@@ -181,7 +215,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
         activeImage = null;
       }
     };
-  }, [currentMap, imageReloadNonce]);
+  }, [currentMap, imageReloadNonce, spawnersByMap]);
 
   const imageForCurrentMap = imageState?.mapId === currentMap?.id ? imageState : null;
   const image = imageForCurrentMap?.status === 'ready' ? imageForCurrentMap.image : null;
@@ -263,7 +297,8 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
       .map(([condition, points]) => ({ condition, points }))
       .sort((a, b) => b.points.length - a.points.length || a.condition.localeCompare(b.condition, 'zh-Hans-CN'));
   }, [inspectPoints]);
-  const totalCatalogPoints = useMemo(() => Object.values(spawnersByMap).reduce((sum, list) => sum + list.length, 0), [spawnersByMap]);
+  const totalCatalogPoints = useMemo(() => Object.keys(spawnersByMap)
+    .reduce((sum, id) => sum + pointCountForMap(id), 0), [spawnersByMap, insideMapPointsByMap]);
   const pointPageCount = Math.max(1, Math.ceil(visiblePoints.length / POINT_PAGE_SIZE));
   const currentPointPage = Math.min(pointPage, pointPageCount - 1);
   const pointPageStart = currentPointPage * POINT_PAGE_SIZE;
@@ -419,7 +454,7 @@ export function MaterialMapPage({ onClose }: { onClose: () => void }) {
           onChange={(event) => handleMapChange(event.target.value)}
           className="rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary outline-none hover:border-border-strong focus:border-accent"
         >
-          {availableMaps.map((item) => <option key={item.id} value={item.id}>{item.title}（{formatNumber(spawnersByMap[item.id]?.length ?? 0)} 点）</option>)}
+          {availableMaps.map((item) => <option key={item.id} value={item.id}>{item.title}（{formatNumber(pointCountForMap(item.id))} 点）</option>)}
         </select>
       </div>}
     </header>
