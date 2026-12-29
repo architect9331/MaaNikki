@@ -15,6 +15,7 @@ from navigation.controller import ForegroundInput, relative_camera
 from navigation.daily_route import RouteActions
 from navigation.engine import Navigator
 from navigation.insect import Insect
+from navigation.teleport import Teleporter
 
 
 class GlobalMatchTests(unittest.TestCase):
@@ -41,6 +42,39 @@ class GlobalMatchTests(unittest.TestCase):
         mask = np.zeros((70, 90), dtype=np.uint8)
         with self.assertRaises(NavigationError):
             Locator.match(self.image, self.patch, peak_mask=mask)
+
+
+class CheckpointPositionTests(unittest.TestCase):
+    def setUp(self):
+        locator = SimpleNamespace(spec=SimpleNamespace(bigmap_scale=.5),
+                                  coarse=np.zeros((600, 600), np.uint8), bigmap_mask=None)
+        self.tp = Teleporter(Mock(), locator)
+        self.tp.check = Mock()
+        self.tp.pan = Mock()
+        self.tp.rt.capture.return_value = np.zeros((720, 1280, 3), np.uint8)
+        self.match = self.enterContext(patch("navigation.teleport.match_map"))
+
+    def test_first_view_uses_verified_local_position_not_checkpoint_as_center(self):
+        self.match.side_effect = [(510, 420, .18, .12), (180, 135, .48, .09)]
+        self.tp.refine_player_pose = Mock(side_effect=lambda frame, pose: (
+            (1040, 1000, .65, .08) if pose[:2] == (1040, 1000) else pose))
+        self.assertEqual(self.tp.center(1000, 1000), [560, 360])
+        self.tp.pan.assert_not_called()
+        self.assertEqual(self.tp.map_diagnostics[-1]["method"], "bounded_local_peak")
+
+    def test_strong_local_peak_without_tile_agreement_never_moves_map(self):
+        self.match.side_effect = [(510, 420, .18, .12), (180, 135, .95, .09)]
+        self.tp.refine_player_pose = Mock(side_effect=lambda frame, pose: pose)
+        with self.assertRaises(NavigationError):
+            self.tp.center(1000, 1000)
+        self.tp.pan.assert_not_called()
+
+    def test_valid_global_match_wins_and_next_hint_tracks_drag(self):
+        self.match.side_effect = [(300, 250, .85, .1), (260, 250, .8, .1)]
+        with patch.object(self.tp, "locate_map", wraps=self.tp.locate_map) as locate:
+            self.assertEqual(self.tp.center(1000, 1000), [560, 360])
+        self.assertEqual(self.match.call_count, 2)
+        self.assertEqual(locate.call_args_list[1].kwargs["expected"], (1040, 1000))
 
 
 class SteeringTests(unittest.TestCase):

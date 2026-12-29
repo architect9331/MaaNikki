@@ -629,7 +629,7 @@ class MotionMixin:
         generation = getattr(self.inputs, "generation", 0)
         remaining = distance(pose, target)
         before_at, before_input = self.pose_at, self.pose_input
-        jumping = target.jump or recovery
+        jumping = target.jump or (recovery and (self.active_route is None or self.active_route.allow_recovery_jump))
         walking = self._step_walking(pose, pause_generation, jumping, motion)
         single_jump = target.single_jump and not recovery
         mode = "jump" if (jumping and not single_jump) else "travel"
@@ -801,7 +801,7 @@ class MotionMixin:
         generation = getattr(self.inputs, "generation", 0)
         remaining = distance(pose, target)
         before_at, before_input = self.pose_at, self.pose_input
-        jumping = target.jump or recovery
+        jumping = target.jump or (recovery and (self.active_route is None or self.active_route.allow_recovery_jump))
         walking = self._step_walking(pose, pause_generation, jumping, motion)
         single_jump = target.single_jump and not recovery
         mode = "jump" if (jumping and not single_jump) else "travel"

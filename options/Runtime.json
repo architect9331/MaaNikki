@@ -5,7 +5,8 @@
     "NavigationSteeringMode",
     "FocusLostBehavior",
     "RouteOverlayMode",
-    "TaskHudMode"
+    "TaskHudMode",
+    "DailySmoothGraphics"
   ],
   "setting": [
     {
@@ -17,7 +18,8 @@
         "NavigationSteeringMode",
         "FocusLostBehavior",
         "RouteOverlayMode",
-        "TaskHudMode"
+        "TaskHudMode",
+        "DailySmoothGraphics"
       ],
       "default_expand": true
     }
@@ -233,6 +235,22 @@
               }
             }
           }
+        }
+      ]
+    },
+    "DailySmoothGraphics": {
+      "type": "switch",
+      "label": "日常期间临时切换流畅画质（实验性）",
+      "default_case": "No",
+      "description": "首次日常任务前记录原预设，仅自定义画质额外备份九项画面细节。队列结束或关闭游戏前恢复。需要重启时选择稍后重启。中断后同账号下次运行日常会重试恢复，即使开关已关闭。自定义的抗锯齿、超分、渲染精度等未备份项可能被重置。",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启"
+        },
+        {
+          "name": "No",
+          "label": "关闭"
         }
       ]
     }

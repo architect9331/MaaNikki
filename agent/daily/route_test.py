@@ -593,6 +593,9 @@ class RouteTest(Runtime):
             self.publish_trial(force=True)
         self.log(f"{self.label}：{message}", live=True)
 
+    def after_route_reteleport(self):
+        """Restore temporary movement abilities lost on a map-mismatch retry."""
+
     def prepare_route(self, settings, actions, inputs):
         """Task-specific setup after arriving at the route start, before walking."""
         route_doc = getattr(getattr(actions, "route", None), "document", None)
@@ -1123,6 +1126,8 @@ class RouteTest(Runtime):
                         retry=mismatch_attempts,
                         max_retries=map_mismatch_retries,
                     )
+                    if not self.stopped:
+                        self.after_route_reteleport()
             success = actions.complete() if mode == "home" else True
             result.update(success=success, final=pose.dict())
             if not success:

@@ -203,6 +203,9 @@ pub fn on_task_start(instance_id: &str, maa_task_id: i64) {
             .wrapping_add(1);
         if let Some(run) = runs.get_mut(instance_id) {
             let meta = run.metas.get(&maa_task_id).cloned().unwrap_or_default();
+            if crate::commands::task_stats::is_graphics_coordination(&meta.name) {
+                return;
+            }
             let span: sentry::TransactionOrSpan =
                 run.transaction.start_child("mxu.task", &meta.name).into();
             span.set_data("run_id", run.run_id.clone().into());
@@ -483,10 +486,13 @@ pub fn on_task_finished(instance_id: &str, maa_task_id: i64, success: bool) {
 
     let (report, route_telemetry_ctx) = if let Ok(mut runs) = RUNS.lock() {
         if let Some(run) = runs.get_mut(instance_id) {
+            let task = run.metas.remove(&maa_task_id).unwrap_or_default();
+            if crate::commands::task_stats::is_graphics_coordination(&task.name) {
+                return;
+            }
             if !success {
                 run.has_failed = true;
             }
-            let task = run.metas.remove(&maa_task_id).unwrap_or_default();
             let runtime = run.task_runtime.remove(&maa_task_id);
             run.last_steps.clear();
             let failed_node_count = run.failed_nodes.remove(&maa_task_id).unwrap_or(0);

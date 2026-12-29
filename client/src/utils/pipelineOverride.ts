@@ -530,6 +530,7 @@ export const generateTaskPipelineOverride = (
   controllerName?: string,
   resourceName?: string,
   globalOptionValues?: Record<string, OptionValue>,
+  globalsOnly = false,
 ): string => {
   // 处理 MXU 内置特殊任务
   if (isMxuSpecialTask(selectedTask.taskName)) {
@@ -554,7 +555,7 @@ export const generateTaskPipelineOverride = (
   if (!taskDef) return '[]';
 
   // 添加任务自身的 pipeline_override
-  if (taskDef.pipeline_override) {
+  if (!globalsOnly && taskDef.pipeline_override) {
     overrides.push(taskDef.pipeline_override as Record<string, unknown>);
   }
 
@@ -612,7 +613,7 @@ export const generateTaskPipelineOverride = (
     }
 
     // 4. 任务级选项（优先级最高）
-    if (taskDef.option) {
+    if (!globalsOnly && taskDef.option) {
       for (const optionKey of taskDef.option) {
         if (selectedTask.taskName === "realm_challenge" && !realmOptionActive(optionKey, selectedTask.optionValues)) continue;
         collectOptionOverrides(

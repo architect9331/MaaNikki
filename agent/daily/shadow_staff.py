@@ -1,23 +1,51 @@
 """Select the owned shadow staff and verify the active element on the 720p HUD."""
+from functools import lru_cache
 import math
 
 import cv2
 import numpy as np
 
 from navigation.models import NavigationError
+from .settings import ROOT
 
 
-def _text(rt, frame, roi, label, *, detect=False):
-    if frame is None:
+@lru_cache(maxsize=1)
+def _staff_templates():
+    # High-pass luminance of the staff head, star and handle, excluding outfit and text.
+    with np.load(ROOT / "resource/image/nikki/common/shadow_staff.npz", allow_pickle=False) as data:
+        icon = data["icon"].astype(np.float32)
+    return tuple(cv2.resize(icon, None, fx=s, fy=s) for s in (1, .94, 1.06, .88, 1.12))
+
+
+def _staff_icon(frame, roi):
+    if not isinstance(frame, np.ndarray) or frame.shape[:2] != (720, 1280):
         return None
+    x, y, w, h = roi
+    gray = cv2.cvtColor(frame[y:y+h, x:x+w, :3], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    detail = np.rint(gray - cv2.GaussianBlur(gray, (0, 0), 3))
+    best, center = .55, None
+    for template in _staff_templates():
+        scores = cv2.matchTemplate(detail, template, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
+        if math.isfinite(score) and score > best:
+            best = score
+            center = [x + dx + template.shape[1] // 2, y + dy + template.shape[0] // 2]
+    return center
+
+
+def _text(rt, frame, roi, label):
+    if frame is None:
+        return False
     result = rt.recognize("MaaNikki_Daily_OCR", {
-        "roi": roi, "only_rec": not detect, "expected": f"^{label}$",
+        "roi": roi, "only_rec": True, "expected": f"^{label}$",
     }, image=frame)
-    return result if result and result.hit else None
+    return bool(result and result.hit)
 
 
 def staff_selected(rt, frame=None):
-    return bool(_text(rt, rt.frame() if frame is None else frame, [130, 340, 45, 21], "法杖"))
+    frame = rt.frame() if frame is None else frame
+    return (_staff_icon(frame, [108, 260, 88, 86]) is not None
+            or _text(rt, frame, [130, 340, 45, 21], "法杖"))
 
 
 def select_staff(rt):
@@ -28,31 +56,22 @@ def select_staff(rt):
     if not rt.ui.click_box([152, 304], focus_generation=generation):
         raise NavigationError("未能打开攻击方式列表。")
 
-    # Weapon order depends on ownership. Locate the label before clicking its icon.
+    # The vertical list puts names above icons, the two-column grid below them.
     for _ in range(12):
-        if not rt.pause(0.25):
+        if not rt.pause(0.25) or rt._focus_generation != generation:
             break
         frame = rt.capture()
-        label = _text(rt, frame, [925, 105, 337, 480], "法杖", detect=True)
-        if not label or label.box is None:
-            continue
-        # MaaFramework Rect is iterable but does not implement len().
-        try:
-            x, y, w, h = (int(v) for v in label.box)
-        except (TypeError, ValueError):
-            continue
-        if w <= 0 or h <= 0:
-            continue
-        cx, cy = x + w // 2, y + h // 2
-        roi = [min(max(cx - 29, 0), 1280 - 59), min(max(cy - 34, 0), 720 - 23), 59, 23]
-        if _text(rt, frame, roi, "已配置") and staff_selected(rt, frame):
+        if staff_selected(rt, frame):
             return
-        if not rt.ui.click_box([cx, cy - 48], focus_generation=generation):
+        icon = _staff_icon(frame, [925, 105, 337, 500])
+        if icon is None:
+            continue
+        if not rt.ui.click_box(icon, focus_generation=generation):
             break
         if rt.ui.wait_page(lambda: rt.ui.ability_page_visible() and staff_selected(rt)):
             return
-        break
-    raise NavigationError("未找到或未能配置法杖，请确认已拥有影套并解锁法杖。")
+        raise NavigationError("已点击法杖图标，但左侧攻击槽未切换为法杖，取消保存。")
+    raise NavigationError("未找到法杖图标，请确认已拥有影套并解锁法杖。")
 
 
 def _lavender(image):
@@ -134,7 +153,7 @@ def ensure_element(rt, inputs, binding):
         else:
             raise NavigationError("未能稳定识别大世界法杖属性图标。")
         if attempt == max_switches:
-            raise NavigationError(f"切换 {max_switches} 次仍未识别到影套「影之息」，请检查法杖和战技键位。")
+            raise NavigationError(f"切换 {max_switches} 次仍未识别到影套「影之息」，请确认已在法杖配置中装配「影之息」，并检查战技键位。")
         rt._hold_binding(inputs, binding, 0.10)
         if not rt.pause(0.75):
             return

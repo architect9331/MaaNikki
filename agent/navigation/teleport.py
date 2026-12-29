@@ -442,11 +442,9 @@ class Teleporter:
                 refined = self.refine_player_pose(frame, unmasked)
                 if refined is not unmasked and refined[2] >= .6 and refined[3] >= .01:
                     pose = refined
-        if pose[2] < .6 and expected is not None:
-            # When panning across open ocean with bright boat-route overlays,
-            # global peak matching can jump to a distant low-score ripple. Check
-            # a bounded coarse neighborhood around the drag-predicted viewport
-            # center and require disjoint full-scale terrain tile consensus.
+        if expected is not None and (pose[2] < .6 or pose[3] < .01):
+            # The checkpoint or pan prediction is only a search hint. Even a strong
+            # local peak needs independent full-resolution terrain confirmation.
             cx, cy = expected[0]*.25, expected[1]*.25
             ph, pw = patch.shape[:2]
             pad_c = 90
@@ -462,7 +460,7 @@ class Teleporter:
                     lx = ly = lscore = ldetail = float("nan")
                 if all(math.isfinite(v) for v in (lx, ly, lscore, ldetail)) and lscore >= .20 and ldetail >= .01:
                     local_pose = (lx+x0)*4, (ly+y0)*4, lscore, ldetail
-                    self.map_diagnostics.append({"method": "post_pan_local_peak",
+                    self.map_diagnostics.append({"method": "bounded_local_peak",
                                                  "expected": [expected[0], expected[1]],
                                                  "x": local_pose[0], "y": local_pose[1],
                                                  "score": lscore, "local_peak": ldetail})
@@ -656,7 +654,9 @@ class Teleporter:
 
     def center(self, x, y, force=False, *, allow_visible=False):
         panned = False
-        expected = None
+        # Nearby checkpoints may already be in view when the global match fails.
+        # After a drag, use the predicted viewport center instead.
+        expected = (x, y)
         for _ in range(10):
             self.check()
             px, py = self.locate_map(expected=expected)

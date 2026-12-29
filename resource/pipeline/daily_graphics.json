@@ -1,0 +1,22 @@
+{
+  "MaaNikki_DailyGraphicsPrepare": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.daily_graphics",
+    "custom_action_param": {
+      "stage": "prepare"
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "MaaNikki_DailyGraphicsRestore": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.daily_graphics",
+    "custom_action_param": {
+      "stage": "restore"
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

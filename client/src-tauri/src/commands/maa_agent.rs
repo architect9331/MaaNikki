@@ -1185,6 +1185,7 @@ pub async fn start_tasks_impl(
     if reset_state {
         let task_names: Vec<String> = tasks
             .iter()
+            .filter(|task| !super::task_stats::is_graphics_coordination(&task.entry))
             .map(|task| task.task_name.clone().unwrap_or_else(|| task.entry.clone()))
             .collect();
         super::telemetry::on_run_start(&instance_id, &task_names, controller_info.as_ref());
@@ -1235,7 +1236,11 @@ pub async fn start_tasks_impl(
                         state.statuses.insert(sel_id.clone(), "pending".to_string());
                     }
                     let task_name_for_stats =
-                        task.task_name.clone().unwrap_or_else(|| task.entry.clone());
+                        if super::task_stats::is_graphics_coordination(&task.entry) {
+                            task.entry.clone()
+                        } else {
+                            task.task_name.clone().unwrap_or_else(|| task.entry.clone())
+                        };
                     super::task_stats::register_posted_task(
                         &instance_id,
                         job.id,
@@ -1246,7 +1251,7 @@ pub async fn start_tasks_impl(
                             job.id,
                             super::telemetry::TaskMeta {
                                 // 缺少 interface 任务名时退回 entry，保证 Span 有可读的名字
-                                name: task.task_name.clone().unwrap_or_else(|| task.entry.clone()),
+                                name: task_name_for_stats,
                                 options: task.options.clone().unwrap_or_default(),
                             },
                         );
