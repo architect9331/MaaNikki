@@ -356,6 +356,12 @@ class RuntimeInteractionsMixin:
             return (self.hit("MaaNikki_Daily_ItemCategory")
                     and not self.hit("MaaNikki_Daily_ItemFinish"))
 
+        def drawer_open():
+            # The category tab can outlive the drawer in placement mode, and the
+            # ItemSetting gear only exists on the wheel. The 快捷设置 button is
+            # drawn by the drawer itself.
+            return item_browser_ready() and bool(self.text([1040, 640, 170, 55], "快捷设置"))
+
         def open_wheel():
             return self.main() and self.ui.enter_page(lambda: self.hold("item", 3),
                 "MaaNikki_Daily_ItemSetting", source="MaaNikki_MainDetected", recover=self.main)
@@ -383,8 +389,7 @@ class RuntimeInteractionsMixin:
                 with self.observe(fresh=True):
                     if (self.placement_ready()
                             or self.hit("MaaNikki_Daily_LanternConfirm")
-                            or not item_browser_ready()
-                            or not self.hit("MaaNikki_Daily_ItemSetting")):
+                            or not drawer_open()):
                         return True
                     still_open = True
                 if not self.pause(.25):
