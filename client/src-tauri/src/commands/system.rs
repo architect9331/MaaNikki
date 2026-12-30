@@ -304,8 +304,8 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
             Err(format!("以管理员身份启动失败: 错误码 {}", e.raw()))
         } else {
             info!("restart_as_admin: new process started, exiting current");
-            // 退出当前进程
-            app_handle.exit(0);
+            // 退出当前进程（走统一退出协调器清理托盘与后台资源）
+            crate::app_shutdown::begin_app_shutdown(app_handle, 0);
             Ok(())
         }
     }
@@ -758,12 +758,12 @@ fn validate_pretask_request(
     args: &[String],
     cwd: Option<&str>,
 ) -> Result<(PathBuf, PathBuf), String> {
-    let canon_base = std::fs::canonicalize(base_path)
-        .map_err(|e| format!("无法解析应用基础目录: {}", e))?;
+    let canon_base =
+        std::fs::canonicalize(base_path).map_err(|e| format!("无法解析应用基础目录: {}", e))?;
 
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        let canon_cwd = std::fs::canonicalize(dir)
-            .map_err(|_| "pretask 工作目录无效".to_string())?;
+        let canon_cwd =
+            std::fs::canonicalize(dir).map_err(|_| "pretask 工作目录无效".to_string())?;
         if canon_cwd != canon_base {
             return Err("pretask 工作目录必须与应用基础目录一致".to_string());
         }
@@ -872,7 +872,13 @@ pub async fn run_pretask(
             .project_interface
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        validate_pretask_request(pi_guard.as_ref(), &base_path, &program, &args, cwd.as_deref())?
+        validate_pretask_request(
+            pi_guard.as_ref(),
+            &base_path,
+            &program,
+            &args,
+            cwd.as_deref(),
+        )?
     };
     let resolved_program = resolved_program_path.to_string_lossy().into_owned();
 
@@ -1514,7 +1520,10 @@ mod security_tests {
             Some(&pi),
             &base,
             "./python/python.exe",
-            &["./agent/start_game.py".to_string(), r#"{"mode":"Launcher"}"#.to_string()],
+            &[
+                "./agent/start_game.py".to_string(),
+                r#"{"mode":"Launcher"}"#.to_string()
+            ],
             Some(&base.to_string_lossy()),
         )
         .is_ok());

@@ -1873,5 +1873,21 @@ export function flushSaveConfig(): void {
   const state = useConfigStore.getState();
   if (!canPersistConfig(state)) return;
   const config = generateConfig();
-  saveConfig(state.dataPath, config, state.projectInterface.name);
+  void saveConfig(state.dataPath, config, state.projectInterface.name);
+}
+
+/**
+ * 若当前存在尚未落盘的防抖配置变更，在窗口关闭前立即刷盘并设超时上限（无待保存变更时零开销立即返回）。
+ */
+export async function flushPendingSaveConfig(timeoutMs = 400): Promise<void> {
+  if (!saveTimeout) return;
+  clearTimeout(saveTimeout);
+  saveTimeout = null;
+  const state = useConfigStore.getState();
+  if (!canPersistConfig(state)) return;
+  const config = generateConfig();
+  await Promise.race([
+    saveConfig(state.dataPath, config, state.projectInterface.name).catch(() => false),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
 }

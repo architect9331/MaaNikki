@@ -247,8 +247,7 @@ fn clear_flag_path(server: PearpalServer) -> Result<PathBuf, String> {
 }
 
 fn is_safe_credential_byte(byte: u8) -> bool {
-    byte.is_ascii_graphic()
-        && !matches!(byte, b';' | b'&' | b'?' | b'#' | b'\\' | b'"' | b'\'')
+    byte.is_ascii_graphic() && !matches!(byte, b';' | b'&' | b'?' | b'#' | b'\\' | b'"' | b'\'')
 }
 
 fn parse_handover_token(raw: &str) -> Result<String, String> {
@@ -933,8 +932,12 @@ fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
 #[cfg(target_os = "macos")]
 fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    security_framework::passwords::set_generic_password(keychain::SERVICE, keychain::ACCOUNT, bytes)
-        .map_err(|_| "macOS 钥匙串无法保存美鸭梨登录信息。")?;
+    security_framework::passwords::set_generic_password(
+        keychain::SERVICE,
+        keychain::ACCOUNT,
+        bytes,
+    )
+    .map_err(|_| "macOS 钥匙串无法保存美鸭梨登录信息。")?;
     Ok(keychain::MARKER.to_vec())
 }
 
@@ -1249,11 +1252,24 @@ async fn complete_login(
     Ok(())
 }
 
+/// 应用退出前立即唤醒并取消后台美鸭梨保活等待，避免隐形保活窗口拖慢或阻塞退出。
+pub fn abort_pearpal_for_shutdown() {
+    LOGIN_GENERATION.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut slot) = KEEPALIVE_WAIT.lock() {
+        if let Some((_, tx)) = slot.take() {
+            let _ = tx.send(Err("application shutting down".into()));
+        }
+    }
+}
+
 async fn run_keepalive(app: &tauri::AppHandle, reason: KeepAliveReason) -> KeepAliveOutcome {
-    if !cfg!(any(windows, target_os = "macos")) {
+    if !cfg!(any(windows, target_os = "macos")) || crate::app_shutdown::is_shutting_down() {
         return KeepAliveOutcome::Skipped;
     }
     let _run_guard = keepalive_mutex().lock().await;
+    if crate::app_shutdown::is_shutting_down() {
+        return KeepAliveOutcome::Skipped;
+    }
 
     let Ok(folder) = directory() else {
         return KeepAliveOutcome::Skipped;
@@ -1659,7 +1675,10 @@ mod tests {
             parse_handover_token(r#"{"token":"abc.123-_=+","time":1}"#).unwrap(),
             "abc.123-_=+"
         );
-        assert_eq!(parse_handover_token("plain_token.v2").unwrap(), "plain_token.v2");
+        assert_eq!(
+            parse_handover_token("plain_token.v2").unwrap(),
+            "plain_token.v2"
+        );
         for bad in [
             "",
             r#"{"token":""}"#,
@@ -1671,14 +1690,26 @@ mod tests {
             "tok\r\n",
             "中文token",
         ] {
-            assert!(parse_handover_token(bad).is_err(), "expected err for {bad:?}");
+            assert!(
+                parse_handover_token(bad).is_err(),
+                "expected err for {bad:?}"
+            );
         }
 
-        assert_eq!(parse_handover_openid(r#"{"nid":123456}"#).unwrap(), "123456");
-        assert_eq!(parse_handover_openid(r#"{"openid":"op_99"}"#).unwrap(), "op_99");
+        assert_eq!(
+            parse_handover_openid(r#"{"nid":123456}"#).unwrap(),
+            "123456"
+        );
+        assert_eq!(
+            parse_handover_openid(r#"{"openid":"op_99"}"#).unwrap(),
+            "op_99"
+        );
         assert_eq!(parse_handover_openid("987654").unwrap(), "987654");
         for bad in ["", "123&x=1", "123;y=2", "123 456"] {
-            assert!(parse_handover_openid(bad).is_err(), "expected err for {bad:?}");
+            assert!(
+                parse_handover_openid(bad).is_err(),
+                "expected err for {bad:?}"
+            );
         }
     }
 
@@ -1701,8 +1732,12 @@ mod tests {
 
     #[test]
     fn auth_failure_recognizes_global_1801_and_need_login() {
-        assert!(is_auth_failure(&json!({"code": 1801, "info": "need login."})));
-        assert!(is_auth_failure(&json!({"code": 403, "info": "Need login."})));
+        assert!(is_auth_failure(
+            &json!({"code": 1801, "info": "need login."})
+        ));
+        assert!(is_auth_failure(
+            &json!({"code": 403, "info": "Need login."})
+        ));
         assert!(!is_auth_failure(&json!({"code": 503, "info": "busy"})));
         assert!(!is_auth_failure(&json!({"code": 0, "info": "OK"})));
         assert!(!is_auth_failure(&json!({

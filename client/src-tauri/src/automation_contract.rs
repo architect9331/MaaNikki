@@ -123,11 +123,7 @@ pub struct ControlSession {
 }
 
 impl ControlSession {
-    pub fn new(
-        path: PathBuf,
-        instance_id: String,
-        instance_name: String,
-    ) -> Result<Self, String> {
+    pub fn new(path: PathBuf, instance_id: String, instance_name: String) -> Result<Self, String> {
         let stop_token = generate_stop_token_hex()?;
         Ok(Self {
             path,
@@ -197,8 +193,7 @@ pub fn generate_stop_token_hex() -> Result<String, String> {
 
 /// 常量时间令牌比对（基于 `ring::constant_time::verify_slices_are_equal`，拒绝空字符串）。
 pub fn constant_time_eq(expected: &str, actual: &str) -> bool {
-    !expected.is_empty()
-        && verify_slices_are_equal(expected.as_bytes(), actual.as_bytes()).is_ok()
+    !expected.is_empty() && verify_slices_are_equal(expected.as_bytes(), actual.as_bytes()).is_ok()
 }
 
 /// 将 `ControlInfo v1` 原子写入控制文件（Unix 强制 `0o600` 权限，防符号链接与临时文件抢占）。
@@ -597,8 +592,7 @@ fn summarize_entries(entries: &[&Value]) -> Vec<String> {
             metrics.bling_gained += items.get("噗灵").and_then(Value::as_u64).unwrap_or(0);
             metrics.starlight_crystals_gained +=
                 items.get("星光结晶").and_then(Value::as_u64).unwrap_or(0);
-            metrics.particles_gained +=
-                items.get("闪光粒子").and_then(Value::as_u64).unwrap_or(0);
+            metrics.particles_gained += items.get("闪光粒子").and_then(Value::as_u64).unwrap_or(0);
         }
         if let Some(score) = entry
             .get("meta")
@@ -607,7 +601,8 @@ fn summarize_entries(entries: &[&Value]) -> Vec<String> {
         {
             match entry.get("task").and_then(Value::as_str) {
                 Some("zhaoxi") => {
-                    metrics.zhaoxi_score = Some(metrics.zhaoxi_score.map_or(score, |v| v.max(score)));
+                    metrics.zhaoxi_score =
+                        Some(metrics.zhaoxi_score.map_or(score, |v| v.max(score)));
                 }
                 Some("xinghai") => {
                     metrics.xinghai_score =
@@ -635,7 +630,11 @@ fn summarize_entries(entries: &[&Value]) -> Vec<String> {
     if titles.is_empty() {
         vec![format!("本轮记录 {} 条", entries.len())]
     } else {
-        vec![format!("本轮记录 {} 条：{}", entries.len(), titles.join("、"))]
+        vec![format!(
+            "本轮记录 {} 条：{}",
+            entries.len(),
+            titles.join("、")
+        )]
     }
 }
 
@@ -684,10 +683,8 @@ pub fn summarize_adventure_day(
     };
 
     let started_dt = DateTime::parse_from_rfc3339(started_at).ok();
-    let filtered: Vec<&Value> = match (
-        started_dt,
-        day_doc.get("entries").and_then(Value::as_array),
-    ) {
+    let filtered: Vec<&Value> = match (started_dt, day_doc.get("entries").and_then(Value::as_array))
+    {
         (Some(start), Some(entries)) => entries
             .iter()
             .filter(|entry| {
@@ -819,8 +816,12 @@ fn write_report_if_configured(request: &FinalizeRunRequest) -> Result<Option<Pat
             game_day: game_day_for_utc(Utc::now()),
         });
     let finished_at = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
-    let report =
-        build_run_report_with_redactor(&effective_request, finished_at, &snapshot, redact_report_text);
+    let report = build_run_report_with_redactor(
+        &effective_request,
+        finished_at,
+        &snapshot,
+        redact_report_text,
+    );
     write_json_atomic(path, &report)?;
     Ok(Some(path.to_path_buf()))
 }
@@ -875,7 +876,7 @@ pub fn finalize_with_report(
         request.failed_tasks.len(),
         request.message
     );
-    app.exit(exit_code);
+    crate::app_shutdown::begin_app_shutdown(app.clone(), exit_code);
     Ok(exit_code)
 }
 
@@ -938,7 +939,10 @@ mod tests {
 
     #[test]
     fn list_instances_json_handles_empty_and_rejects_invalid_shape() {
-        assert_eq!(list_instances_json(&json!({ "instances": [] })).unwrap(), "[]");
+        assert_eq!(
+            list_instances_json(&json!({ "instances": [] })).unwrap(),
+            "[]"
+        );
         assert!(list_instances_json(&json!({ "instances": "oops" })).is_err());
         assert!(list_instances_json(&json!({})).is_err());
         assert!(list_instances_json(&json!({ "instances": [{ "id": "missing-name" }] })).is_err());
@@ -1030,7 +1034,10 @@ mod tests {
             ]
         );
         assert_eq!(report.highlights, vec!["giant_meteor_found".to_string()]);
-        assert_eq!(report.diagnostics_dir.as_deref(), Some("debug/on_error/case1"));
+        assert_eq!(
+            report.diagnostics_dir.as_deref(),
+            Some("debug/on_error/case1")
+        );
     }
 
     #[test]
@@ -1135,7 +1142,10 @@ mod tests {
             &request,
             "2026-12-26T09:01:00+08:00".to_string(),
             &snapshot,
-            |s| s.replace("secret123", "<redacted>").replace("secret456", "<redacted>"),
+            |s| {
+                s.replace("secret123", "<redacted>")
+                    .replace("secret456", "<redacted>")
+            },
         );
         assert!(!report.message.contains("secret123"));
         assert!(!report.failed_tasks[0].detail.contains("secret456"));
@@ -1218,10 +1228,8 @@ mod tests {
 
     #[test]
     fn write_and_cleanup_control_info_verify_pid_and_token_ownership() {
-        let dir = std::env::temp_dir().join(format!(
-            "maanikki-control-info-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("maanikki-control-info-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("ctrl").join("control.json");
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -236,8 +236,19 @@ pub struct InstanceRuntime {
 
 impl Drop for InstanceRuntime {
     fn drop(&mut self) {
-        // 先使截图流失效并中止 worker，再释放代理与控制器等对象
+        // 先使截图流失效并中止 worker，再请求运行中的 Tasker 停止，
+        // 避免 AgentClient 仍卡在无限超时 RPC 中导致 disconnect 死锁
         drop(self.screenshot_stream.take());
+
+        if let Some(tasker) = self.tasker.as_ref() {
+            if tasker.running() {
+                let _ = tasker.post_stop();
+                let deadline = Instant::now() + Duration::from_millis(600);
+                while tasker.running() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
 
         // 断开并销毁所有 agent
         for client in &self.agent_clients {

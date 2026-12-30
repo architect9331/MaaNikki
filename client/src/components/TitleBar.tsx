@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Minus, Square, X, Copy, Box } from 'lucide-react';
-import { useConfigStore } from '@/stores/configStore';
+import { flushPendingSaveConfig, useConfigStore } from '@/stores/configStore';
 import { useShallow } from 'zustand/react/shallow';
 import { getInterfaceLangKey } from '@/i18n';
 import { loadIconAsDataUrl } from '@/services/contentResolver';
@@ -89,6 +89,7 @@ export function TitleBar() {
   const handleClose = async () => {
     if (!isTauri()) return;
     try {
+      await flushPendingSaveConfig();
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       await getCurrentWindow().close();
     } catch (err) {

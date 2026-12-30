@@ -75,12 +75,8 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     });
                 }
                 "quit" => {
-                    // 真正退出应用（等待托盘菜单模态循环完全退出后再销毁窗口，避免 tao 事件循环重入）
-                    let app_handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        app_handle.exit(0);
-                    });
+                    // 真正退出应用：走统一退出协调器，先隐藏窗口/清理托盘并优雅停止运行中任务
+                    crate::app_shutdown::begin_app_shutdown(app.clone(), 0);
                 }
                 _ => {}
             }
@@ -188,6 +184,15 @@ pub fn update_tray_icon(icon_path: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("Tray icon not initialized".to_string())
+    }
+}
+
+/// 主动移除并销毁系统托盘图标（避免进程退出后在 Windows 托盘区残留幽灵图标）
+pub fn destroy_tray() {
+    if let Some(tray_mutex) = TRAY_ICON.get() {
+        if let Ok(mut guard) = tray_mutex.lock() {
+            let _ = guard.take();
+        }
     }
 }
 

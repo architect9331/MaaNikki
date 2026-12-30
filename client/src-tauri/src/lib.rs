@@ -1,3 +1,4 @@
+pub mod app_shutdown;
 pub mod automation_contract;
 pub mod commands;
 #[cfg(target_os = "macos")]
@@ -480,16 +481,19 @@ pub fn run() {
                 return;
             }
             match event {
-                // 窗口关闭请求：检查是否最小化到托盘
+                // 窗口关闭请求：最小化到托盘或走统一异步退出协调器（避免主线程同步销毁窗口时死锁在 FFI）
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if tray::handle_close_requested(window.app_handle()) {
+                    if !app_shutdown::is_shutting_down() {
                         api.prevent_close();
+                        if !tray::handle_close_requested(window.app_handle()) {
+                            app_shutdown::begin_app_shutdown(window.app_handle().clone(), 0);
+                        }
                     }
                 }
-                // 窗口销毁时清理所有 agent 子进程
+                // 主窗口意外销毁时同样走统一退出协调器，严禁在 post_stop 前直接强杀子进程
                 tauri::WindowEvent::Destroyed => {
-                    if let Some(state) = window.try_state::<Arc<MaaState>>() {
-                        state.cleanup_all_agent_children();
+                    if !app_shutdown::is_shutting_down() {
+                        app_shutdown::begin_app_shutdown(window.app_handle().clone(), 0);
                     }
                 }
                 _ => {}
@@ -498,25 +502,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
-            // 退出前收尾遥测（结束 Session 与悬挂 Transaction 并 flush）并卸载鼠标守护线程
+            // 退出前收尾（涵盖 relaunch 等直接触发 RunEvent::Exit 的路径；与 begin_app_shutdown 共享单次幂等门控）
             if matches!(event, tauri::RunEvent::Exit) {
-                mouse_guard::shutdown_server();
-                if let Some(state) = app_handle.try_state::<Arc<MaaState>>() {
-                    // 与控制器更新使用相同锁顺序，避免持锁等待框架回调或子进程退出。
-                    let (instances, pool) = {
-                        let mut instances =
-                            state.instances.lock().unwrap_or_else(|e| e.into_inner());
-                        let mut pool = state
-                            .controller_pool
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        (std::mem::take(&mut *instances), std::mem::take(&mut *pool))
-                    };
-                    drop(instances);
-                    drop(pool);
-                }
-                automation_contract::cleanup_control_file();
-                commands::telemetry::on_app_exit();
+                app_shutdown::ensure_exit_watchdog(0);
+                tray::destroy_tray();
+                app_shutdown::run_final_cleanup(app_handle);
             }
         });
 }
