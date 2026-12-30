@@ -456,6 +456,8 @@ export function PearpalAccountModal() {
                   {switchingServer && (
                     <p className="rounded-md border border-accent/30 bg-accent/8 px-2.5 py-1.5 leading-5 text-text-secondary">
                       已选择切换至<strong className="font-medium text-text-primary">{pearpalServerLabel(selectedServer)}</strong>，点击下方按钮将打开对应官方登录页，浏览器会话与点位缓存会独立隔离。
+                      {selectedServer === 'global' &&
+                        '国际服官网无 Steam 直接登录入口，Steam 直登建号请先在游戏内「设置 → 用户中心」绑定邮箱后用该邮箱登录。'}
                     </p>
                   )}
                 </>
@@ -465,9 +467,11 @@ export function PearpalAccountModal() {
                     登录正在游玩的<strong className="font-medium text-text-primary">美鸭梨{isWindows ? `${pearpalServerLabel(selectedServer)}账号` : '国服账号'}</strong>
                     后，可全局启用大地图/小地图未收集标记、共鸣历史与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念。
                   </p>
-                  {isWindows && selectedServer === 'global' && (
+                  {isWindows && (
                     <p className="text-[11px] leading-4 text-text-muted">
-                      支持 Steam / Infold 国际服账号，登录后按绑定角色自动识别亚服 / 欧服 / 美服 / 港澳台大区（仅 Windows）。
+                      {selectedServer === 'global'
+                        ? '支持 Infold / Steam 国际服账号（登录后自动识别亚 / 欧 / 美 / 港澳台大区）。国际服官网无 Steam 直接登录入口，Steam 直登建号请先在游戏内「设置 → 用户中心」绑定邮箱，再用该邮箱登录。'
+                        : '国际服 / Steam 玩家请先在上方切换至「国际服」（Steam 直登建号需先在游戏内「设置 → 用户中心」绑定邮箱后用邮箱登录）。'}
                     </p>
                   )}
                 </div>
@@ -699,6 +703,13 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
             ? `一次登录即可在全软件共用${isWindows ? '（支持国服与国际服 / Steam 账号）' : ''}：支持辅助功能地图标记（奇想星、灵感露珠与宝箱）、共鸣记录与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念；登录凭据经系统加密仅保存在本地。`
             : `登录正在游玩的${isWindows ? '国服或国际服' : '国服'}美鸭梨账号后可使用地图标记：打开大地图自动校准并点击标点查看教程，返回场景后跟随小地图（支持奇迹大陆、万相境和 16:9 游戏窗口），同时用于共鸣记录与手账图鉴核对。`}
         </p>
+        {isWindows && (state !== 'logged_in' || switchingServer) && (
+          <p className="text-[11px] leading-4 text-text-muted">
+            {selectedServer === 'global'
+              ? '国际服官网无 Steam 直接登录入口：Steam 直登建号请先在游戏内「设置 → 用户中心」绑定邮箱，再用该邮箱登录（登录后自动识别亚 / 欧 / 美 / 港澳台大区）。'
+              : '国际服 / Steam 玩家请先在右上角切换至「国际服」；Steam 直登建号需先在游戏内「设置 → 用户中心」绑定邮箱，再用该邮箱登录。'}
+          </p>
+        )}
         {state === 'logged_in' && progress && (
           <p className="text-xs tabular-nums text-text-secondary">
             已收集 {progress}
