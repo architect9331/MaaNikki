@@ -471,10 +471,10 @@ fn is_no_character_failure(response: &Value) -> bool {
         .iter()
         .any(|word| text.contains(word));
     let indicates_missing = [
-        "无",
-        "無",
-        "没有",
-        "沒有",
+        "无角色",
+        "無角色",
+        "没有角色",
+        "沒有角色",
         "未找到",
         "不存在",
         "未绑定",
@@ -483,6 +483,8 @@ fn is_no_character_failure(response: &Value) -> bool {
         "未創建",
         "no ",
         "not found",
+        "not exist",
+        "cannot find",
         "empty",
         "missing",
         "unbound",
@@ -1741,6 +1743,14 @@ mod tests {
             classify_map_user_info_failure(PearpalServer::Cn, &unknown).unwrap();
         assert!(matches!(other_failure, LoginCheckFailure::Other(_)));
         assert!(!other_failure.should_reset_login_window());
+
+        // Must not false-positive on "无效" when "角色" also appears.
+        let invalid_perm = json!({"code": 1003, "info": "角色权限无效"});
+        assert!(!is_no_character_failure(&invalid_perm));
+        assert!(matches!(
+            classify_map_user_info_failure(PearpalServer::Global, &invalid_perm).unwrap(),
+            LoginCheckFailure::Other(_)
+        ));
     }
 
     #[test]
