@@ -99,7 +99,7 @@ class ClickTests(unittest.TestCase):
                 rt.pause = Mock(side_effect=lambda s: state.update(now=state["now"] + s) or True)
                 rt.hit = Mock(side_effect=lambda node, **kw: {
                     "MaaNikki_MainDetected": state["page"] in {"world", "preview"},
-                    "MaaNikki_Daily_ItemSetting": state["page"] in {"wheel", "browser"},
+                    "MaaNikki_Daily_ItemSetting": state["page"] == "wheel",
                     "MaaNikki_Daily_ItemFinish": state["page"] == "settings",
                     "MaaNikki_Daily_ItemCategory": state["page"] in {
                         "settings", "browser", "preview", "lantern"},
@@ -108,6 +108,8 @@ class ClickTests(unittest.TestCase):
                 rt.ui.wait_page = Mock(side_effect=lambda page, **kwargs: rt.ui.page_matches(page))
                 rt.ui.roi = Mock(return_value=[1052, 134, 60, 60])
                 rt.placement_ready = Mock(side_effect=lambda: state["page"] == "preview")
+                rt.text = Mock(side_effect=lambda roi, pattern, **kw:
+                               "快捷设置" if state["page"] == "browser" and pattern == "快捷设置" else "")
 
                 def hold(*args):
                     state["page"] = "wheel"
