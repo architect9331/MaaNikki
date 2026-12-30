@@ -71,14 +71,16 @@ class DragonAnimation:
 
     def _left_slots_ready(self, frame):
         rt = self.rt
-        return (
-            frame is not None
-            and rt.ui.ability_page_visible()
-            and _visible(rt, frame, SAVE)
-            and _visible(rt, frame, _AERIAL_NAME)
-            and _visible(rt, frame, _ATTACK_NAME)
-            and not rt.ui.text(_PLAN_ROW1_ROI, image=frame).strip()
-        )
+        if frame is None or not rt.ui.ability_page_visible():
+            return False
+        if _visible(rt, frame, ("漂浮", [131, 457, 44, 22])):
+            return True
+        if not (_visible(rt, frame, SAVE)
+                and _visible(rt, frame, _AERIAL_NAME)
+                and _visible(rt, frame, _ATTACK_NAME)):
+            return False
+        dropdown = rt.ui.text(_PLAN_ROW1_ROI, image=frame)
+        return not (isinstance(dropdown, str) and dropdown.strip())
 
     def _label_visible(self, frame, label):
         if label == FLOAT:

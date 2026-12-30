@@ -47,9 +47,11 @@ _ATTACK_ICON_ROI = [108, 260, 88, 86]
 _ATTACK_TEXT_ROI = [130, 340, 45, 21]
 # Wide enough for 1-4 character weapon/aerial names (e.g. 铳, 法杖, 漂浮, 悬羽) centred at x=152.
 _ATTACK_LABEL_ROI = [118, 339, 68, 23]
+_FLOAT_TEXT_ROI = [131, 457, 44, 22]
 _AERIAL_LABEL_ROI = [118, 456, 68, 24]
 _SAVE_LABEL_ROI = [91, 644, 105, 36]
 _PLAN_DROPDOWN_ROW1_ROI = [21, 113, 195, 37]
+_ALL_FILTER_ROI = [958, 79, 55, 28]
 _WORLD_HEADER_ROI = [960, 81, 50, 26]
 _WEAPON_LIST_ROI = [925, 105, 337, 535]
 _WEAPON_SCROLL_ROI = [980, 150, 160, 320]
@@ -67,32 +69,33 @@ def _attack_slot_ready(rt, frame=None):
     """Confirm the ability page chrome and uncovered left attack/aerial slots have settled.
 
     The lower-left aerial slot shows whichever floating/aerial outfit ability is equipped
-    (e.g. 漂浮, 悬羽), so validate both left-column Chinese labels plus a closed plan
-    dropdown rather than hardcoding a single floating ability name.
+    (e.g. 漂浮, 悬羽). Check the standard 漂浮 label first, then fall back to validating
+    both left-column Chinese labels plus a closed plan dropdown.
     """
     frame = rt.frame() if frame is None else frame
     if frame is None or not rt.ui.ability_page_visible():
         return False
+    if _text(rt, frame, _FLOAT_TEXT_ROI, "漂浮"):
+        return True
     if not _text(rt, frame, _SAVE_LABEL_ROI, "保存搭配"):
         return False
     if not _text(rt, frame, _AERIAL_LABEL_ROI, _ABILITY_NAME_PATTERN):
         return False
     if not _text(rt, frame, _ATTACK_LABEL_ROI, _ABILITY_NAME_PATTERN):
         return False
-    return not rt.ui.text(_PLAN_DROPDOWN_ROW1_ROI, image=frame).strip()
+    dropdown = rt.ui.text(_PLAN_DROPDOWN_ROW1_ROI, image=frame)
+    return not (isinstance(dropdown, str) and dropdown.strip())
 
 
 def select_staff(rt):
     generation = None
-    for attempt in range(12):
+    for attempt in range(8):
         with rt.observe(fresh=True):
             frame = rt.frame()
             if _attack_slot_ready(rt, frame):
-                if staff_selected(rt, frame):
-                    return
                 generation = rt._focus_generation
                 break
-        if attempt == 11 or not rt.pause(0.25):
+        if attempt == 7 or not rt.pause(0.25):
             raise NavigationError("未确认能力配置左侧攻击与滞空槽位，无法切换法杖。")
 
     if not rt.ui.click_box(_ATTACK_SLOT_TARGET, focus_generation=generation):
@@ -103,29 +106,25 @@ def select_staff(rt):
     for attempt in range(16):
         if not rt.pause(0.25) or rt._focus_generation != generation:
             break
-        with rt.observe(fresh=True):
-            frame = rt.frame()
-            if frame is None:
-                continue
-            if rt.ui.ability_page_visible() and staff_selected(rt, frame):
-                return
-            world_open = _text(rt, frame, _WORLD_HEADER_ROI, "世界")
-            saw_world_list = saw_world_list or world_open
-            icon = _staff_icon(frame, _WEAPON_LIST_ROI)
-            retry_open = not world_open and icon is None and attempt in (3, 7) and _attack_slot_ready(rt, frame)
+        frame = rt.capture()
+        if frame is None:
+            continue
+        if rt.ui.ability_page_visible() and staff_selected(rt, frame):
+            return
+        icon = _staff_icon(frame, _WEAPON_LIST_ROI)
         if icon is not None:
             if not rt.ui.click_box(icon, focus_generation=generation):
                 break
             if rt.ui.wait_page(lambda: rt.ui.ability_page_visible() and staff_selected(rt)):
                 return
             raise NavigationError("已点击法杖图标，但左侧攻击槽未切换为法杖，取消保存。")
-        if retry_open:
+        world_open = _text(rt, frame, _WORLD_HEADER_ROI, "世界")
+        saw_world_list = saw_world_list or world_open
+        if not world_open and attempt in (3, 7) and _text(rt, frame, _ALL_FILTER_ROI, "全部"):
             if not rt.ui.click_box(_ATTACK_SLOT_TARGET, focus_generation=generation):
                 break
         elif saw_world_list and attempt == 7:
             rt.ui.scroll(_WEAPON_SCROLL_ROI, -1200)
-    if not saw_world_list:
-        raise NavigationError("未能打开攻击方式列表。")
     raise NavigationError("未找到法杖图标，请确认已拥有影套并解锁法杖。")
 
 
