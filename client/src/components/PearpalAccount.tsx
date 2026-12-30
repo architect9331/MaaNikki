@@ -44,6 +44,9 @@ function activeServerOf(status: PearpalStatus): PearpalServer {
   return status.server === 'global' ? 'global' : 'cn';
 }
 
+const GLOBAL_STEAM_LOGIN_HINT =
+  '国际服美鸭梨官网仅支持 Infold 邮箱或 Apple / Google / Facebook 登录（无 Steam 按钮），登录后按绑定角色自动识别亚服 / 欧服 / 美服 / 港澳台大区（仅 Windows）。Steam 玩家请使用该 Steam 账号已绑定的 Infold 邮箱登录；如尚未绑定，请先在 Steam 版游戏内账号中心绑定未注册过的邮箱并设置密码，切勿在登录页直接注册新账号。';
+
 export function PearPalIcon({ className }: { className?: string }) {
   return (
     <svg
@@ -454,9 +457,16 @@ export function PearpalAccountModal() {
                     </span>
                   </div>
                   {switchingServer && (
-                    <p className="rounded-md border border-accent/30 bg-accent/8 px-2.5 py-1.5 leading-5 text-text-secondary">
-                      已选择切换至<strong className="font-medium text-text-primary">{pearpalServerLabel(selectedServer)}</strong>，点击下方按钮将打开对应官方登录页，浏览器会话与点位缓存会独立隔离。
-                    </p>
+                    <div className="space-y-1.5 rounded-md border border-accent/30 bg-accent/8 px-2.5 py-1.5 leading-5 text-text-secondary">
+                      <p>
+                        已选择切换至<strong className="font-medium text-text-primary">{pearpalServerLabel(selectedServer)}</strong>，点击下方按钮将打开对应官方登录页，浏览器会话与点位缓存会独立隔离。
+                      </p>
+                      {selectedServer === 'global' && (
+                        <p className="text-[11px] leading-4 text-text-muted">
+                          {GLOBAL_STEAM_LOGIN_HINT}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </>
               ) : (
@@ -467,7 +477,7 @@ export function PearpalAccountModal() {
                   </p>
                   {isWindows && selectedServer === 'global' && (
                     <p className="text-[11px] leading-4 text-text-muted">
-                      支持 Steam / Infold 国际服账号，登录后按绑定角色自动识别亚服 / 欧服 / 美服 / 港澳台大区（仅 Windows）。
+                      {GLOBAL_STEAM_LOGIN_HINT}
                     </p>
                   )}
                 </div>
@@ -696,9 +706,14 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
         )}
         <p className="text-xs leading-5 text-text-secondary">
           {variant === 'settings'
-            ? `一次登录即可在全软件共用${isWindows ? '（支持国服与国际服 / Steam 账号）' : ''}：支持辅助功能地图标记（奇想星、灵感露珠与宝箱）、共鸣记录与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念；登录凭据经系统加密仅保存在本地。`
+            ? `一次登录即可在全软件共用${isWindows ? '（支持国服与国际服 Infold 账号）' : ''}：支持辅助功能地图标记（奇想星、灵感露珠与宝箱）、共鸣记录与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念；登录凭据经系统加密仅保存在本地。`
             : `登录正在游玩的${isWindows ? '国服或国际服' : '国服'}美鸭梨账号后可使用地图标记：打开大地图自动校准并点击标点查看教程，返回场景后跟随小地图（支持奇迹大陆、万相境和 16:9 游戏窗口），同时用于共鸣记录与手账图鉴核对。`}
         </p>
+        {isWindows && selectedServer === 'global' && (state !== 'logged_in' || switchingServer) && (
+          <p className="rounded-md border border-border bg-bg-primary/60 px-3 py-2 text-[11px] leading-4 text-text-secondary">
+            {GLOBAL_STEAM_LOGIN_HINT}
+          </p>
+        )}
         {state === 'logged_in' && progress && (
           <p className="text-xs tabular-nums text-text-secondary">
             已收集 {progress}
