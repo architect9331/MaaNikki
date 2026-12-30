@@ -13,7 +13,11 @@ from task_control import ForegroundChanged
 from .dragonbone import _locate_label, _visible
 from .settings import ROOT
 
-FLOAT = ("漂浮", [131, 457, 44, 22])
+FLOAT = ("漂浮/滞空槽位", [118, 456, 68, 24])
+_AERIAL_NAME = ("[一-龥]{1,6}", [118, 456, 68, 24])
+_ATTACK_NAME = ("[一-龥]{1,6}", [118, 339, 68, 23])
+_PLAN_ROW1_ROI = [21, 113, 195, 37]
+WORLD = ("世界", [960, 81, 50, 26])
 BOW = ("弓箭", [130, 340, 45, 21])
 RIGHT_BOW = ("弓箭", [1013, 298, 52, 25])
 SUIT = ("套装配置", [1110, 648, 85, 33])
@@ -65,23 +69,43 @@ class DragonAnimation:
         except ForegroundChanged as error:
             raise NavigationError("龙骨武器设置期间前台发生变化。") from error
 
+    def _left_slots_ready(self, frame):
+        rt = self.rt
+        return (
+            frame is not None
+            and rt.ui.ability_page_visible()
+            and _visible(rt, frame, SAVE)
+            and _visible(rt, frame, _AERIAL_NAME)
+            and _visible(rt, frame, _ATTACK_NAME)
+            and not rt.ui.text(_PLAN_ROW1_ROI, image=frame).strip()
+        )
+
+    def _label_visible(self, frame, label):
+        if label == FLOAT:
+            return self._left_slots_ready(frame)
+        return _visible(self.rt, frame, label)
+
     def _wait(self, label, *, guard=None, search=None):
         rt = self.rt
         for _ in range(16):
             if rt.stopped:
                 break
-            frame = rt.capture()
-            if rt._focus_generation != self.generation:
-                raise NavigationError("配置龙骨武器期间前台发生变化。")
-            if frame is not None and (guard is None or _visible(rt, frame, guard)):
-                if label == SAVE and _visible(rt, frame, DIALOG):
-                    rt.pause(0.2)
-                    continue
-                box = _locate_label(rt, frame, label, fallback_roi=search)
-                if box is not None and len(box) == 4:
-                    x, y, w, h = box
-                    if 0 <= x < x + w <= frame.shape[1] and 0 <= y < y + h <= frame.shape[0]:
-                        return frame, box
+            with rt.observe(fresh=True):
+                frame = rt.frame()
+                if rt._focus_generation != self.generation:
+                    raise NavigationError("配置龙骨武器期间前台发生变化。")
+                if frame is not None and (guard is None or self._label_visible(frame, guard)):
+                    if label == SAVE and _visible(rt, frame, DIALOG):
+                        pass
+                    elif label == FLOAT:
+                        if self._left_slots_ready(frame):
+                            return frame, list(FLOAT[1])
+                    else:
+                        box = _locate_label(rt, frame, label, fallback_roi=search)
+                        if box is not None and len(box) == 4:
+                            x, y, w, h = box
+                            if 0 <= x < x + w <= frame.shape[1] and 0 <= y < y + h <= frame.shape[0]:
+                                return frame, box
             rt.pause(0.2)
         raise NavigationError(f"未确认龙骨配置界面「{label[0]}」。")
 
@@ -124,7 +148,14 @@ class DragonAnimation:
         rt._open_farm_plan(self.inputs, plan)
         self.generation = rt._focus_generation
         self._wait(FLOAT)
-        self._click([152, 304])
+        for attempt in range(2):
+            self._click([152, 304])
+            try:
+                self._wait(WORLD, guard=FLOAT)
+                break
+            except NavigationError:
+                if attempt == 1:
+                    raise
         self._ensure_suit_layout()
         _, (x, y, w, h) = self._wait(RIGHT_BOW, search=[925, 105, 337, 480])
         self._click([x + w // 2, y + h // 2 - 48])
