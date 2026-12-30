@@ -133,7 +133,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 
 echo "== Python runtime from $python_home"
-cp -R "$python_home" "$bin_dir/python"
+# -L: python-build-standalone ships relative links (bin/python3 -> python3.12, ...), and the
+# client's updater rejects any archive that contains a symbolic link.
+cp -RL "$python_home" "$bin_dir/python"
 # The copy is ours: drop the uv/PEP 668 marker so pip may install into it.
 rm -f "$bin_dir"/python/lib/python3.*/EXTERNALLY-MANAGED
 py="$bin_dir/python/bin/python3"
@@ -166,6 +168,13 @@ cp "$maa_bin"/*.dylib "$bin_dir/maafw/"
 echo "== Checking the agent imports with the bundled Python"
 (cd "$bin_dir/agent" && "../python/bin/python3" -I -B -c \
   'import sys; sys.path.insert(0, "."); import maa, cv2, numpy, macos_window, daily.runtime, navigation.controller; print("agent imports ok")')
+
+links="$(find "$app" -type l)"
+if [[ -n "$links" ]]; then
+  echo "The client's updater rejects archives with symbolic links; found:" >&2
+  echo "$links" >&2
+  exit 1
+fi
 
 sign_args=(--force --sign -)
 if [[ -n "$sign_identity" ]]; then
