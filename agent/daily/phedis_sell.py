@@ -340,17 +340,21 @@ class TumblerSale:
         # 成交不可逆。只提交一次，后续仅关闭明确识别的奖励并检查清单。
         self._click(button, generation)
         empty_frames = 0
-        dismissed = False
-        for _ in range(16):
+        dismiss_count = 0
+        last_dismiss = -4
+        for poll in range(20):
             if self.rt.stopped or self.rt._focus_generation != generation:
                 break
             frame = self.rt.capture()
             reward = self.rt.recognize("MaaNikki_RewardOverlayReady", image=frame) if frame is not None else None
             if reward and reward.hit:
                 empty_frames = 0
-                if not dismissed:
+                # Reward pop-in swallows clicks during its entrance animation; retry
+                # blank space only while the reward overlay stays visible.
+                if dismiss_count < 4 and poll - last_dismiss >= 4:
                     self._click([640, 620], generation)
-                    dismissed = True
+                    dismiss_count += 1
+                    last_dismiss = poll
             elif frame is not None and self._gain(frame) == 0 and self._cart_matches(frame, 0):
                 empty_frames += 1
                 if empty_frames >= 2:
