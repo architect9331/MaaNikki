@@ -44,8 +44,9 @@ class Gameplay:
     def read_energy(self):
         """Read only on the confirmed calendar; an OCR miss is not zero."""
         # Returning from a realm challenge plays a ~2s Mira Level EXP gain
-        # banner ("经验 +...") across the top-center Vital Energy counter.
-        for attempt in range(16):
+        # banner ("经验 +..."), and ~3.5s when leveling up, across the
+        # top-center Vital Energy counter.
+        for attempt in range(30):
             with self.rt.observe(fresh=(attempt > 0)):
                 if not self.rt.hit("MaaNikki_CalendarReady"):
                     return None
