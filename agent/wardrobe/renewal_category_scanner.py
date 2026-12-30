@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Callable
 
 import numpy as np
@@ -25,6 +26,7 @@ from .renewal_card_reader import (
     detect_rejuv_rows,
     encode_card_thumbnail,
     extract_card_crop,
+    is_blank_card_crop,
     measure_rejuv_scroll_delta,
     retry_unmatched_card_ocr,
     same_rejuv_grid,
@@ -42,6 +44,7 @@ class CategoryScanState:
     matched_slots: set[tuple[int, int]] = field(default_factory=set)
     unmatched_slots: dict[tuple[int, int], tuple[int, str, int | None, bool, list[str], int | None]] = field(default_factory=dict)
     unmatched_crops: dict[tuple[int, int], np.ndarray] = field(default_factory=dict)
+    blank_candidates: set[tuple[int, int]] = field(default_factory=set)
     matched_groups: set[str] = field(default_factory=set)
     renewed_slots: set[tuple[int, int]] = field(default_factory=set)
     known_tail_streak: int = 0
@@ -125,6 +128,7 @@ class RenewalCategoryScanner:
     ) -> bool:
         state.unmatched_slots.pop(slot_key, None)
         state.unmatched_crops.pop(slot_key, None)
+        state.blank_candidates.discard(slot_key)
         state.matched_slots.add(slot_key)
         owned_hits = [g for g in groups if g in state.owned_groups]
         targets = owned_hits if owned_hits else [groups[0]]
@@ -161,10 +165,19 @@ class RenewalCategoryScanner:
         best_raw = max(merged_vars, key=lambda s: len(clean_clothing_name(s)), default=raw_name)
         merged_style = style_major if style_major is not None else (prev_u[5] if prev_u else None)
         state.unmatched_slots[slot_key] = (by, best_raw, lv, renewed, merged_vars, merged_style)
-        if lv is not None:
-            crop = extract_card_crop(src_frame, FIRST_X + col * COL_PITCH, by)
-            if crop is not None:
-                state.unmatched_crops[slot_key] = crop
+        crop = extract_card_crop(src_frame, FIRST_X + col * COL_PITCH, by)
+        if lv is not None and crop is not None:
+            state.unmatched_crops[slot_key] = crop
+        # One or two bubbles may read as 0, O or o in the name band.
+        # Stronger evidence in any view still protects the slot.
+        if (
+            renewed or lv not in (None, 0) or merged_style is not None
+            or any(re.fullmatch(r"[0Oo]{0,2}", clean_clothing_name(v)) is None for v in merged_vars)
+            or not is_blank_card_crop(crop)
+        ):
+            state.blank_candidates.discard(slot_key)
+        elif prev_u is None:
+            state.blank_candidates.add(slot_key)
 
     def _prepare_initial_frame(
         self,
@@ -230,6 +243,10 @@ class RenewalCategoryScanner:
                     raw_name, lv, renewed, style_major = item
                     slot_key = (row_idx, col)
                     if lv is None and not clean_clothing_name(raw_name):
+                        if slot_key in state.blank_candidates:
+                            crop = extract_card_crop(src_frame, FIRST_X + col * COL_PITCH, by)
+                            if style_major is not None or not is_blank_card_crop(crop):
+                                state.blank_candidates.discard(slot_key)
                         continue
                     if lv is None:
                         self._record_unmatched_slot(
@@ -418,6 +435,34 @@ class RenewalCategoryScanner:
                 self._process_ocr_rows(
                     state, settled, retry_spec, incremental=incremental, allow_incremental_stop=False,
                 )
+                if state.blank_candidates and not self.rt.stopped:
+                    self._discard_blank_tail(state, settled, retry_spec)
+
+    @staticmethod
+    def _discard_blank_tail(
+        state: CategoryScanState,
+        settled: np.ndarray,
+        retry_spec: list[tuple[int, int, list[int]]],
+    ) -> None:
+        # The retry uses the old viewport coordinates. A bounce at the end
+        # of the list can move a real card away from that crop.
+        rows = detect_rejuv_rows(settled)
+        other_slots = state.unmatched_slots.keys() - state.blank_candidates
+        last_card = max(state.matched_slots | other_slots, default=(-1, -1))
+        for by, ri, cols in retry_spec:
+            aligned = next((y for y in rows if abs(y - by) <= 4), None)
+            if aligned is None:
+                continue
+            for col in cols:
+                key = (ri, col)
+                if key <= last_card or key not in state.blank_candidates:
+                    continue
+                # A completely empty retry produces no OCR record at all.
+                crop = extract_card_crop(settled, FIRST_X + col * COL_PITCH, aligned)
+                if is_blank_card_crop(crop):
+                    state.unmatched_slots.pop(key, None)
+                    state.unmatched_crops.pop(key, None)
+                    state.blank_candidates.discard(key)
 
     def scan(
         self,
@@ -529,5 +574,8 @@ class RenewalCategoryScanner:
 
         self._retry_final_viewport_unmatched(state, last_occ_rows, scroll_y, first_row_y, incremental=incremental)
         self._reconcile_unmatched_slots(state)
+        # The settled retry can remove the only slot that passed the page-zero check.
+        if expects_items and not state.matched_slots and not state.unmatched_slots:
+            complete = False
         self._finalize_summary(state, complete=complete)
         return complete

@@ -40,6 +40,9 @@ GRID_SCROLL_TARGET = [620, 360]
 
 MAX_LEVEL = 10
 RENEWED_LEVEL = 11
+_LEVEL_CENTER_Y = 140
+_LEVEL_LINE_TOLERANCE = 8
+_NUMERIC_LEVEL_LABEL = re.compile(r"(?:等级|LV|级)[.:：]?\d{1,2}", re.I)
 
 REJUV_SCROLL_PROFILE = ScrollProfile(
     target=(620, 360),
@@ -72,6 +75,28 @@ def parse_rejuv_level(text: str) -> int | None:
         lv = int(full.group(1))
         return lv if 0 <= lv <= MAX_LEVEL else None
     return None
+
+
+def _level_text(fragments: list[tuple[int, float, str]]) -> str:
+    """Read one line of level text, ignoring digits in the artwork above it."""
+    if not fragments:
+        return ""
+    # Y is relative to the card top. Prefer a complete label over a stray
+    # digit, even when OCR gives both boxes equally high confidence.
+    ordered = sorted(fragments, key=lambda f: abs(f[1] - _LEVEL_CENTER_Y))
+    for _, _, label in ordered:
+        if _NUMERIC_LEVEL_LABEL.fullmatch(label) or label.upper() in ("MAX", "МАХ"):
+            return label
+    # OCR can also split a real label into e.g. "等级", "1", "0".
+    anchor = next((y for _, y, t in ordered if re.search(r"级|LV", t, re.I)), ordered[0][1])
+    line = "".join(
+        t for _, y, t in sorted(fragments, key=lambda f: f[0])
+        if abs(y - anchor) <= _LEVEL_LINE_TOLERANCE
+    )
+    # An isolated digit above the label can come from the artwork alone.
+    if line.isdecimal() and anchor < _LEVEL_CENTER_Y - _LEVEL_LINE_TOLERANCE:
+        return ""
+    return line
 
 
 def detect_rejuv_rows(frame: np.ndarray, grid_top: int = GRID_TOP, grid_bottom: int | None = None) -> list[int]:
@@ -195,6 +220,21 @@ def extract_card_crop(frame: np.ndarray, bx: int, by: int) -> np.ndarray | None:
     return frame[y0:y1, x0:x1].copy()
 
 
+def is_blank_card_crop(crop: np.ndarray | None) -> bool:
+    """Require a missing style strip, name and both borders on a full-size crop."""
+    if crop is None or crop.shape[:2] != (230, CARD_W + 12):
+        return False
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    dx = np.abs(np.diff(gray, axis=1))
+    dy = np.abs(np.diff(gray, axis=0))
+    edges = dx[:-1, :] + dy[:, :-1] > 14
+    # Coordinates include extract_card_crop's 6px horizontal and 4px top padding.
+    if edges[172:193, 12:150].mean() >= 0.10 or edges[198:225, 12:150].mean() >= 0.09:
+        return False
+    # A bubble may have sharp edges on a few rows. A card has long vertical sides.
+    return all(np.median(side.max(axis=1)) < 4 for side in (dx[26:160, 2:12], dx[26:160, 150:160]))
+
+
 def read_single_ocr(
     rt,
     frame: np.ndarray,
@@ -221,6 +261,32 @@ def read_single_ocr(
     if only_rec:
         return ""
     return rt.text(roi, image=frame).strip()
+
+
+def _read_single_level(rt, frame: np.ndarray, bx: int, by: int) -> int | None:
+    """Keep the OCR boxes for both retries so we can select the same line as in band OCR."""
+    top, scale, pad = 118, 2, 10
+    roi = [bx + 18, by + top, 114, 36]
+    enlarged = ocr_upscaled_roi(
+        rt, frame, roi, expected=r"(?:MAX|等级\d+|\d+)", threshold=0.55, scale=scale, pad=pad,
+    )
+    for upscaled in (True, False):
+        result = enlarged if upscaled else rt.recognize(
+            "MaaNikki_Daily_OCR", {"roi": roi, "expected": ".+"}, image=frame,
+        )
+        fragments = []
+        for item in extract_ocr_items(result):
+            x, y, _, h = item.box
+            cy = y + h / 2
+            # The enlarged image uses padded crop coordinates, the original uses screen coordinates.
+            card_y = top + (cy - pad) / scale if upscaled else cy - by
+            text = re.sub(r"\s+", "", item.text or "")
+            if text:
+                fragments.append((x, card_y, text))
+        level = parse_rejuv_level(_level_text(fragments))
+        if level is not None:
+            return level
+    return None
 
 
 def retry_unmatched_card_ocr(
@@ -276,7 +342,7 @@ def batch_read_rows_ocr(
     """Read (name_raw, level, renewed, style_major) for active columns using <=480px OCR bands."""
     if not rows:
         return {}
-    level_by_cell: dict[tuple[int, int], int | None] = {}
+    level_by_cell: dict[tuple[int, int], tuple[int | None, bool]] = {}
     name_by_cell: dict[tuple[int, int], str] = {}
     style_by_cell: dict[tuple[int, int], int | None] = {}
 
@@ -291,7 +357,7 @@ def batch_read_rows_ocr(
         }, image=frame)
         items = extract_ocr_items(res)
 
-        lv_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
+        lv_frags: dict[tuple[int, int], list[tuple[int, float, str]]] = {}
         style_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
         name_frags: dict[tuple[int, int], list[tuple[float, str]]] = {}
         for item in items:
@@ -309,7 +375,7 @@ def batch_read_rows_ocr(
             if not txt:
                 continue
             if matched_by + 112 <= cy <= matched_by + 158:
-                lv_frags.setdefault((matched_by, col), []).append((ix, txt))
+                lv_frags.setdefault((matched_by, col), []).append((ix, cy - matched_by, re.sub(r"\s+", "", txt)))
             elif matched_by + 164 <= cy < matched_by + 192:
                 style_frags.setdefault((matched_by, col), []).append((ix, txt))
             elif matched_by + 192 <= cy <= matched_by + 232:
@@ -317,8 +383,10 @@ def batch_read_rows_ocr(
 
         for by, cols in chunk:
             for col in cols:
-                lv_txt = "".join(t for _, t in sorted(lv_frags.get((by, col), []), key=lambda p: p[0]))
-                level_by_cell[(by, col)] = parse_rejuv_level(lv_txt)
+                lv_txt = _level_text(lv_frags.get((by, col), []))
+                lv = parse_rejuv_level(lv_txt)
+                explicit = lv is not None and _NUMERIC_LEVEL_LABEL.fullmatch(lv_txt) is not None
+                level_by_cell[(by, col)] = (lv, explicit)
                 st_txt = "".join(t for _, t in sorted(style_frags.get((by, col), []), key=lambda p: p[0]))
                 style_by_cell[(by, col)] = parse_style_major(st_txt)
                 nm_txt = "".join(t for _, t in sorted(name_frags.get((by, col), []), key=lambda p: p[0]))
@@ -328,13 +396,14 @@ def batch_read_rows_ocr(
     for by, cols in rows:
         for col in cols:
             bx = FIRST_X + col * COL_PITCH
-            renewed = has_renewed_star(frame, bx, by)
-            lv = RENEWED_LEVEL if renewed else level_by_cell.get((by, col))
-            if lv is None:
-                lv_raw = read_single_ocr(
-                    rt, frame, [bx + 18, by + 118, 114, 36], r"(?:MAX|等级\d+|\d+)", threshold=0.55
-                )
-                lv = parse_rejuv_level(lv_raw)
+            # Hover highlights can look like a star. A complete numeric label
+            # rules it out, but MAX, a bare digit or missing OCR do not.
+            lv, explicit = level_by_cell[(by, col)]
+            renewed = not explicit and has_renewed_star(frame, bx, by)
+            if renewed:
+                lv = RENEWED_LEVEL
+            elif lv is None:
+                lv = _read_single_level(rt, frame, bx, by)
             nm = name_by_cell.get((by, col), "")
             if not clean_clothing_name(nm):
                 nm = read_single_ocr(rt, frame, [bx - 4, by + 193, 158, 34], ".+", threshold=0.45)
