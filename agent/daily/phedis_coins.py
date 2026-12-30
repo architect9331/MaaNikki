@@ -70,11 +70,13 @@ class PhedisCoins:
             results.append(self._lamp())
         if phase in ("fishing", "collect", "all") and not self.rt.stopped:
             results.append(self._fishing())
+        spend_ok = None
         if phase in ("spend", "all") and not self.rt.stopped:
-            results.append(self._spend())
+            spend_ok = self._spend()
+            results.append(spend_ok)
         if home and not self.rt.stopped:
-            if not all(results):
-                self.rt.log("前序阶段未完成，跳过家园出售。")
+            if spend_ok is False:
+                self.rt.log("托佩商店阶段未完成，跳过家园出售。")
                 return False
             from .phedis_sell import TumblerSale
             results.append(TumblerSale(self.rt).run(submit=submit))
