@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import inspect
 import math
 from task_control import task_time as time
 
@@ -89,7 +90,13 @@ class RecoveryMixin:
                 if self.map_recoveries >= 3:
                     raise NavigationError("本路线已多次打开地图恢复位置，仍未能稳定前进。")
                 self.map_recoveries += 1
-                x, y = self.relocalize()
+                expected = (anchor.x, anchor.y) if anchor is not None else None
+                params = inspect.signature(self.relocalize).parameters.values()
+                accepts_hint = any(
+                    p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+                    for p in params
+                )
+                x, y = self.relocalize(expected) if accepts_hint else self.relocalize()
                 anchor = Pose(x, y, 0.0, 0.0, None, 0.0)
                 self.relocalized = True
                 previous = None

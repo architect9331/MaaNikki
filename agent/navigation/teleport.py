@@ -544,10 +544,11 @@ class Teleporter:
                 max(.6, min(p[2] for p in candidates)),
                 max(.01, min(p[3] for p in candidates)))
 
-    def player_location(self):
+    def player_location(self, expected=None):
         """A freshly opened map centers the player; never pan this view."""
         self.rt.log("导航位置需要复核，正在打开大地图定位角色。")
         previous = None
+        hint = expected if expected is not None else self.hint
         self.deadline = time.monotonic()+30
         try:
             # Close any old map first: only a fresh opening establishes that
@@ -555,21 +556,27 @@ class Teleporter:
             if not self.rt.main() or not self.rt.ui.open_map(self.event):
                 raise NavigationError("未能打开大地图复核角色位置。")
             self.zoom()
-            end = min(self.deadline, time.monotonic()+8)
+            # Full-map coarse correlation on Miraland takes ~3.5-5s per frame;
+            # leave enough budget for two consecutive confirmations.
+            end = min(self.deadline, time.monotonic()+15)
             while time.monotonic() < end:
                 self.check(browse=True)
                 self.last_frame = self.rt.capture()
                 self.map_diagnostics = []
                 try:
-                    pose, _ = self.map_pose(self.last_frame)
+                    pose, _ = self.map_pose(self.last_frame, expected=hint)
                 except NavigationError:
                     pose = None
+                if (pose and pose[2] >= .6 and pose[3] >= .01
+                        and not any(d.get("method") == "player_terrain_tile" for d in self.map_diagnostics)):
+                    pose = self.refine_player_pose(self.last_frame, pose)
                 self.event({"type": "map_player_match", "pose": list(pose) if pose else None,
                             "windows": list(self.map_diagnostics)})
                 if pose and pose[2] >= .6 and pose[3] >= .01:
                     self.event({"type": "map_player_observation", "x": pose[0], "y": pose[1],
                                 "score": pose[2], "local_peak": pose[3]})
                     if previous and math.hypot(pose[0]-previous[0], pose[1]-previous[1]) <= 1.5:
+                        self.hint = pose[:2]
                         return pose[:2]
                     previous = pose
                 else:

@@ -475,9 +475,11 @@ export function PearpalAccountModal() {
                     登录正在游玩的<strong className="font-medium text-text-primary">美鸭梨{isWindows ? `${pearpalServerLabel(selectedServer)}账号` : '国服账号'}</strong>
                     后，可全局启用大地图/小地图未收集标记、共鸣历史与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念。
                   </p>
-                  {isWindows && selectedServer === 'global' && (
+                  {isWindows && (
                     <p className="text-[11px] leading-4 text-text-muted">
-                      {GLOBAL_STEAM_LOGIN_HINT}
+                      {selectedServer === 'global'
+                        ? GLOBAL_STEAM_LOGIN_HINT
+                        : '国际服 / Steam 玩家请先在上方切换至「国际服」（Steam 直登建号需先在游戏内账号中心绑定未注册过的邮箱并设置密码，再用该邮箱登录）。'}
                     </p>
                   )}
                 </div>
@@ -709,10 +711,16 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
             ? `一次登录即可在全软件共用${isWindows ? '（支持国服与国际服 Infold 账号）' : ''}：支持辅助功能地图标记（奇想星、灵感露珠与宝箱）、共鸣记录与大地图可挖抽数核算、祝福闪光图鉴核对及大世界探索纪念；登录凭据经系统加密仅保存在本地。`
             : `登录正在游玩的${isWindows ? '国服或国际服' : '国服'}美鸭梨账号后可使用地图标记：打开大地图自动校准并点击标点查看教程，返回场景后跟随小地图（支持奇迹大陆、万相境和 16:9 游戏窗口），同时用于共鸣记录与手账图鉴核对。`}
         </p>
-        {isWindows && selectedServer === 'global' && (state !== 'logged_in' || switchingServer) && (
-          <p className="rounded-md border border-border bg-bg-primary/60 px-3 py-2 text-[11px] leading-4 text-text-secondary">
-            {GLOBAL_STEAM_LOGIN_HINT}
-          </p>
+        {isWindows && (state !== 'logged_in' || switchingServer) && (
+          selectedServer === 'global' ? (
+            <p className="rounded-md border border-border bg-bg-primary/60 px-3 py-2 text-[11px] leading-4 text-text-secondary">
+              {GLOBAL_STEAM_LOGIN_HINT}
+            </p>
+          ) : (
+            <p className="text-[11px] leading-4 text-text-muted">
+              国际服 / Steam 玩家请先在右上角切换至「国际服」；Steam 直登建号需先在游戏内账号中心绑定未注册过的邮箱并设置密码，再用该邮箱登录。
+            </p>
+          )
         )}
         {state === 'logged_in' && progress && (
           <p className="text-xs tabular-nums text-text-secondary">
