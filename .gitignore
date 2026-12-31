@@ -1,6 +1,7 @@
 # Local runtime and user data
 /cache/
 /config/
+/data_overlay/
 /debug/
 /logs/
 /python/
