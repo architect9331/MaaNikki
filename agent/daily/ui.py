@@ -16,6 +16,7 @@ from .modal_handlers import (
     CENTER_MODAL_OCR_ROI,
     DISCONNECT_NOTICE_ROI,
     EXPIRED_NOTICE_ROI,
+    FISHING_QUIT_MODAL_ROI,
     MISSING_RESOURCE_CLOSE_TARGET,
     MISSING_RESOURCE_MODAL_ROI,
     NETWORK_NOTICE_CHECK_INTERVAL,
@@ -28,6 +29,7 @@ from .modal_handlers import (
     find_blessing_overflow_cancel_box,
     find_disconnect_notice_confirm_box,
     find_expired_notice_confirm_box,
+    find_fishing_quit_confirm_box,
     find_missing_resource_modal,
     find_network_notice_confirm_box,
     find_safe_area_confirm_box,
@@ -46,6 +48,7 @@ __all__ = [
     "BLESSING_DECOMPOSE_TUTORIAL_STEP2_ROI",
     "BLESSING_DECOMPOSE_TUTORIAL_STEP2_TARGET",
     "SAFE_AREA_MODAL_ROI",
+    "FISHING_QUIT_MODAL_ROI",
     "DISCONNECT_NOTICE_ROI",
     "STABLE_MIN_SECONDS",
     "NETWORK_NOTICE_CHECK_INTERVAL",
@@ -58,6 +61,7 @@ __all__ = [
     "find_expired_notice_confirm_box",
     "find_blessing_decompose_tutorial_target",
     "find_safe_area_confirm_box",
+    "find_fishing_quit_confirm_box",
     "_find_disconnect_notice_detail",
     "find_disconnect_notice_confirm_box",
     "find_network_notice_confirm_box",
@@ -81,6 +85,7 @@ class GameUI(PageEngineMixin, ModalHandlersMixin):
         self._dismissing_decompose_tutorial = False
         self._dismissing_blessing_overflow = False
         self._dismissing_missing_resource = False
+        self._dismissing_fishing_quit = False
         self._last_disconnect_kind = "disconnect"
         self._asset_definitions = {}
         self._asset_paths = {}
@@ -275,8 +280,8 @@ class GameUI(PageEngineMixin, ModalHandlersMixin):
         deadline, escapes, loading_remaining = time.monotonic() + 15, 0, 60.0
         modal_pages = frozenset({
             "reward_overlay", "realm_confirm", "reward", "expired_notice",
-            "network_notice", "safe_area_return", "decompose_tutorial",
-            "blessing_overflow", "missing_resource",
+            "network_notice", "safe_area_return", "fishing_quit_confirm",
+            "decompose_tutorial", "blessing_overflow", "missing_resource",
         })
         while not self.rt.stopped:
             observed_at = time.monotonic()

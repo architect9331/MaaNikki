@@ -251,13 +251,19 @@ class TumblerSale:
     def _add(self, point, generation, gain, name, count):
         self._click(point, generation)
         adjusted = False
+        retried_click = False
         previous = None
-        for _ in range(8):
+        for poll in range(11):
             frame = self.rt.capture()
             if frame is None or self.rt.stopped:
                 break
             if not adjusted:
                 adjusted = self._quantity(frame, generation, name)
+                if not adjusted and not retried_click and poll == 3:
+                    retried_click = True
+                    if self._hover(point, generation) == name:
+                        self.rt.log(f"点击「{name}」后未弹出选择材料框，重新核对悬停并补点一次。", detail=True)
+                        self._click(point, generation)
             else:
                 current = self._gain(frame)
                 if current is not None and current > gain:

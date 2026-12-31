@@ -40,6 +40,9 @@ _RE_DECOMPOSE_TUTORIAL_STEP2 = re.compile(
 )
 SAFE_AREA_MODAL_ROI = [360, 200, 560, 320]
 _RE_SAFE_AREA_BODY = re.compile(r"是否返回安全[区區]域")
+FISHING_QUIT_MODAL_ROI = [360, 195, 560, 315]
+_RE_FISHING_QUIT_TITLE = re.compile(r"退出[钓釣][鱼魚]|退出[钓釣][陨隕]星")
+_RE_FISHING_QUIT_BODY = re.compile(r"确定退出当前[钓釣].*模式|当前[钓釣].*[进進]度[将將]中断")
 DISCONNECT_NOTICE_ROI = [360, 220, 560, 300]
 _RE_DISCONNECT_NOTICE_BODY = re.compile(r"返回登[录錄]界面|尝试重新进入游[戏戲]")
 _RE_UPDATE_RESTART_BODY = re.compile(r"更新完成.*(?:请|請)重[启啟啓]|(?:请|請)重[启啟啓]游[戏戲]")
@@ -244,6 +247,26 @@ def find_safe_area_confirm_box(rows):
             if 640 <= cx <= 840 and confirm_box is None and _RE_NOTICE_CONFIRM.search(clean):
                 confirm_box = box
     if has_body and has_cancel and confirm_box is not None:
+        return confirm_box
+    return None
+
+
+def find_fishing_quit_confirm_box(rows):
+    """Locate the right-hand Confirm button on the '退出钓鱼' confirmation modal."""
+    has_prompt = False
+    has_cancel = False
+    confirm_box = None
+    for clean, box, cx, cy in _iter_modal_rows(rows):
+        if 185 <= cy <= 275 and 440 <= cx <= 840 and _RE_FISHING_QUIT_TITLE.search(clean):
+            has_prompt = True
+        if 240 <= cy <= 395 and 380 <= cx <= 900 and _RE_FISHING_QUIT_BODY.search(clean):
+            has_prompt = True
+        if 415 <= cy <= 505:
+            if 440 <= cx <= 640 and _RE_NOTICE_CANCEL.search(clean):
+                has_cancel = True
+            if 640 <= cx <= 840 and confirm_box is None and _RE_NOTICE_CONFIRM.search(clean):
+                confirm_box = box
+    if has_prompt and has_cancel and confirm_box is not None:
         return confirm_box
     return None
 
@@ -582,6 +605,29 @@ class ModalHandlersMixin:
         rows = self._modal_ocr_rows(SAFE_AREA_MODAL_ROI, frame=frame)
         return find_safe_area_confirm_box(rows) if rows is not None else None
 
+    def fishing_quit_confirm_box(self, *, frame=None):
+        rows = self._modal_ocr_rows(FISHING_QUIT_MODAL_ROI, frame=frame)
+        return find_fishing_quit_confirm_box(rows) if rows is not None else None
+
+    def dismiss_fishing_quit_confirm(self, *, box=None):
+        """Confirm exiting fishing mode via the right-hand Confirm button on '退出钓鱼'."""
+        if getattr(self, "_dismissing_fishing_quit", False):
+            return None
+        target = box if box is not None else self.fishing_quit_confirm_box()
+        if target is None:
+            return None
+        self._dismissing_fishing_quit = True
+        self.rt.log("检测到退出钓鱼确认弹窗，正在点击确认返回主界面。", detail=True)
+        try:
+            return dismiss_click_modal(
+                self.rt,
+                detect=self.fishing_quit_confirm_box,
+                click=self.click_box,
+                initial_target=target,
+            )
+        finally:
+            self._dismissing_fishing_quit = False
+
     def disconnect_notice_box(self, *, frame=None):
         rows = self._modal_ocr_rows(DISCONNECT_NOTICE_ROI, frame=frame)
         if rows is None:
@@ -885,6 +931,7 @@ class ModalHandlersMixin:
             name in self.__dict__
             for name in (
                 "safe_area_confirm_box",
+                "fishing_quit_confirm_box",
                 "expired_notice_confirm_box",
                 "disconnect_notice_box",
                 "network_notice_box",
@@ -895,6 +942,7 @@ class ModalHandlersMixin:
         if modal_overrides:
             checks = (
                 ("safe_area_return", self.safe_area_confirm_box),
+                ("fishing_quit_confirm", self.fishing_quit_confirm_box),
                 ("expired_notice", self.expired_notice_confirm_box),
                 ("disconnect_notice", self.disconnect_notice_box),
                 ("network_notice", self.network_notice_box),
@@ -908,13 +956,16 @@ class ModalHandlersMixin:
                     return name, hit
             return "unknown", None
 
-        # All 6 centered modal ROIs lie inside CENTER_MODAL_OCR_ROI and each
+        # All centered modal ROIs lie inside CENTER_MODAL_OCR_ROI and each
         # parser enforces its own screen-space coordinate anchors; scan once.
         center_rows = self._modal_ocr_rows(CENTER_MODAL_OCR_ROI, skip_main_check=True)
         if center_rows is not None:
             safe_area_box = find_safe_area_confirm_box(center_rows)
             if safe_area_box is not None:
                 return "safe_area_return", safe_area_box
+            fishing_quit_box = find_fishing_quit_confirm_box(center_rows)
+            if fishing_quit_box is not None:
+                return "fishing_quit_confirm", fishing_quit_box
             expired_notice_box = find_expired_notice_confirm_box(center_rows)
             if expired_notice_box is not None:
                 return "expired_notice", expired_notice_box
@@ -947,6 +998,7 @@ class ModalHandlersMixin:
             "expired_notice": lambda: self.dismiss_expired_notice(box=payload) is True,
             "network_notice": lambda: self.dismiss_network_notice(box=payload) is True,
             "safe_area_return": lambda: self.dismiss_safe_area_return(box=payload, event=event) is True,
+            "fishing_quit_confirm": lambda: self.dismiss_fishing_quit_confirm(box=payload) is True,
             "decompose_tutorial": lambda: self.dismiss_blessing_decompose_tutorial(target=payload) is True,
             "blessing_overflow": lambda: self.dismiss_blessing_overflow(box=payload) is True,
             "missing_resource": lambda: self.dismiss_missing_resource_modal(info=payload) is True,
