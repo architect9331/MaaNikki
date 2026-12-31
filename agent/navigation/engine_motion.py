@@ -237,8 +237,16 @@ class Motion:
             airborne = (not walking) if walking_reliable else (
                 self.float_entered_at > 0 and now - self.float_entered_at < 2.15
             )
-            cancel_float = prev_state == "air" and prev_mode != "single" and airborne
-            float_age = now - self.float_entered_at if self.float_entered_at > 0 else 99.0
+            cancel_float = (
+                prev_state in {"second_hold", "third_hold", "air"}
+                and prev_mode != "single"
+                and airborne
+            )
+            float_age = (
+                now - self.float_entered_at
+                if prev_state == "air" and self.float_entered_at > 0
+                else 0.0
+            )
             self.jump_transition(
                 "idle", reason, walking=walking,
                 walking_reliable=walking_reliable, cancel_float=cancel_float,
