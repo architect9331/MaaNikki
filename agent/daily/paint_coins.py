@@ -1,6 +1,7 @@
 """Paint-can minigame at 巴赛勒. Only repeat after a verified settlement."""
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 
 import cv2
@@ -9,6 +10,7 @@ from account_state import AccountState, period_key
 from navigation.models import MapSpec, NavigationError, Point, Route
 from navigation.vision import Locator
 from task_control import TaskStopped, task_time as time
+from vision import read_image
 from . import beast_parade
 from .divination import nearby_pose, world_icons
 from .divination_board import find as find_dialogue
@@ -51,8 +53,34 @@ class ScreenTimeout(NavigationError):
     """Only a recognition timeout may be retried after rechecking the screen."""
 
 
+@lru_cache(maxsize=1)
+def _dialog_skip_template():
+    ref = read_image(ROOT / "resource/image/game/ui/iconskipdialog.png", cv2.IMREAD_GRAYSCALE)
+    if ref is None:
+        raise ValueError("缺少对话跳过识别资源 iconskipdialog")
+    return ref
+
+
 def dialogue(gray):
     return find(gray, "npc", (307, 513, 195, 86))
+
+
+def dialogue_hud(gray):
+    """Match the bottom-right dialogue skip indicator when Momo or Nikki speaks."""
+    if world_icons(gray):
+        return None
+    sub = gray[650:712, 1110:1265]
+    ref = _dialog_skip_template()
+    if sub.shape[0] < ref.shape[0] or sub.shape[1] < ref.shape[1]:
+        return None
+    _, score, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(sub, ref, cv2.TM_CCOEFF_NORMED))
+    if score >= .78:
+        return 1110 + dx + ref.shape[1] // 2, 650 + dy + ref.shape[0] // 2
+    return None
+
+
+def dialogue_active(gray):
+    return dialogue(gray) or dialogue_hud(gray)
 
 
 def start_choice(gray):
@@ -170,7 +198,7 @@ class PaintCoins:
         state = game_state(gray)
         if state is not None:
             return "game", state
-        if dialogue(gray):
+        if dialogue_active(gray):
             return "dialogue", None
         selected = selection(gray)
         if selected:
@@ -336,7 +364,7 @@ class PaintCoins:
         def page(gray):
             if progress(gray) == 0:
                 return "game"
-            if dialogue(gray):
+            if dialogue_active(gray):
                 return "choice" if start_choice(gray) else "line"
             return None
 
@@ -345,13 +373,13 @@ class PaintCoins:
             return None if state == "choice" else state
 
         started = False
-        for _ in range(10):
+        for _ in range(24):
             state = self.wait("巴赛勒对话或彩桶", page, 24)
             if state == "choice" and not started:
                 started = True
                 state = self.click_and_wait(
                     "开始游戏后的对话或彩桶", start_choice(self.gray), after_start, 24,
-                    retry_button=lambda g: dialogue(g) and start_choice(g), settle=.45,
+                    retry_button=lambda g: dialogue_active(g) and start_choice(g), settle=.45,
                 )
             if state == "game":
                 return 0

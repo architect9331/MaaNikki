@@ -43,15 +43,54 @@ def project_pin(gray):
     return PIN[0] + int(dx), PIN[1] + int(dy)
 
 
+ALLEY_ROW_SLICES = ((0, 40), (54, 119))
+_ALLEY_ROW_GAP = ((ALLEY_ROW_SLICES[1][0] + ALLEY_ROW_SLICES[1][1])
+                  - (ALLEY_ROW_SLICES[0][0] + ALLEY_ROW_SLICES[0][1])) / 2
+
+
+def _find_alley_row(gray, name, roi, threshold=.78):
+    """Match '地下' and '锈舌巷' separately so ~2% font-advance drift cannot drop the score."""
+    x, y, w, h = roi
+    sub = gray[y:y+h, x:x+w]
+    ref = template(name)
+    seg1 = ref[:, ALLEY_ROW_SLICES[0][0]:ALLEY_ROW_SLICES[0][1]]
+    seg2 = ref[:, ALLEY_ROW_SLICES[1][0]:ALLEY_ROW_SLICES[1][1]]
+    if sub.shape[0] < ref.shape[0] or sub.shape[1] < ref.shape[1]:
+        return None
+    scores1 = cv2.matchTemplate(sub, seg1, cv2.TM_CCOEFF_NORMED).copy()
+    h1, w1 = seg1.shape[:2]
+    h2, w2 = seg2.shape[:2]
+    for _ in range(4):
+        _, s1, _, (x1, y1) = cv2.minMaxLoc(scores1)
+        if s1 < threshold:
+            break
+        cx1, cy1 = x1 + w1 // 2, y1 + h1 // 2
+        rx0 = max(0, int(round(cx1 + _ALLEY_ROW_GAP - w2 // 2 - 6)))
+        rx1 = min(sub.shape[1], int(round(cx1 + _ALLEY_ROW_GAP + w2 // 2 + 7)))
+        ry0 = max(0, cy1 - h2 // 2 - 3)
+        ry1 = min(sub.shape[0], cy1 + h2 // 2 + 4)
+        win = sub[ry0:ry1, rx0:rx1]
+        if win.shape[0] >= h2 and win.shape[1] >= w2:
+            s2, wx, wy = match(win, seg2)
+            if s2 >= threshold:
+                cx2, cy2 = rx0 + wx, ry0 + wy
+                return x + (cx1 + cx2) // 2, y + (cy1 + cy2) // 2
+        scores1[max(0, y1 - h1 // 2):min(scores1.shape[0], y1 + h1 // 2 + 1),
+                max(0, x1 - w1 // 2):min(scores1.shape[1], x1 + w1 // 2 + 1)] = -1.0
+    return None
+
+
 def selection(gray):
     if find(gray, "spire", (80, 491, 276, 88)):
         button = find(gray, "teleport", (947, 609, 293, 110))
         if button:
             return "teleport", button
     # The unhovered entry over the surface map has a different background
-    # from the red selected row on the underground map.
-    roi = (670, 162, 546, 393)
-    row = find(gray, "city_row", roi, .78) or find(gray, "row", roi, .78)
+    # from the red selected row on the underground map; cover lower-half popups too.
+    roi = (670, 162, 546, 490)
+    row = (find(gray, "city_row", roi, .78) or find(gray, "row", roi, .78)
+           or _find_alley_row(gray, "city_row", roi, .78)
+           or _find_alley_row(gray, "row", roi, .78))
     if row:
         return "map", row
 
