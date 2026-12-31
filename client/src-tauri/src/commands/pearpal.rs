@@ -447,6 +447,144 @@ fn desktop(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+fn response_message_lowercase(response: &Value) -> String {
+    response["info"]
+        .as_str()
+        .or_else(|| response["msg"].as_str())
+        .or_else(|| response["message"].as_str())
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+fn is_no_character_failure(response: &Value) -> bool {
+    let Some(code) = response["code"].as_i64() else {
+        return false;
+    };
+    if code == 0 {
+        return false;
+    }
+    let text = response_message_lowercase(response);
+    if text.is_empty() {
+        return false;
+    }
+    let mentions_role = ["角色", "role", "character"]
+        .iter()
+        .any(|word| text.contains(word));
+    let indicates_missing = [
+        "无角色",
+        "無角色",
+        "没有角色",
+        "沒有角色",
+        "未找到",
+        "不存在",
+        "未绑定",
+        "未綁定",
+        "未创建",
+        "未創建",
+        "no ",
+        "not found",
+        "not exist",
+        "cannot find",
+        "empty",
+        "missing",
+        "unbound",
+        "not bound",
+    ]
+    .iter()
+    .any(|word| text.contains(word));
+    mentions_role && indicates_missing
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LoginCheckFailure {
+    /// Expired or invalid token/session — stay on the login page so the user can re-authenticate.
+    AuthExpired(String),
+    /// Account has no game character bound on this server (e.g. Steam player registered a blank Infold email).
+    NoCharacter(String),
+    /// Valid account, but bound role belongs to the other server (CN vs Global).
+    ServerMismatch(String),
+    /// Other non-auth / unexpected response from PearPal API.
+    Other(String),
+}
+
+impl LoginCheckFailure {
+    fn message(&self) -> &str {
+        match self {
+            Self::AuthExpired(msg)
+            | Self::NoCharacter(msg)
+            | Self::ServerMismatch(msg)
+            | Self::Other(msg) => msg,
+        }
+    }
+
+    /// Definitive account/server mismatch where leaving the wrong account's browser session open
+    /// hides the error banner behind the login window.
+    fn should_reset_login_window(&self) -> bool {
+        matches!(self, Self::NoCharacter(_) | Self::ServerMismatch(_))
+    }
+}
+
+fn classify_map_user_info_failure(
+    server: PearpalServer,
+    response: &Value,
+) -> Option<LoginCheckFailure> {
+    if response["code"] == 0
+        && response["data"]["star"].is_array()
+        && response["data"]["dewdrop"].is_array()
+    {
+        return None;
+    }
+    if is_no_character_failure(response) {
+        let message = match server {
+            PearpalServer::Global => {
+                "当前 Infold 账号下未检测到国际服角色。Steam 玩家请使用该 Steam 账号已绑定的 Infold 邮箱登录，切勿在登录页直接注册新账号。"
+            }
+            PearpalServer::Cn => {
+                "当前账号下未检测到国服游戏角色，请确认登录的是正在游玩的国服账号。"
+            }
+        };
+        return Some(LoginCheckFailure::NoCharacter(message.into()));
+    }
+    if is_auth_failure(response) {
+        return Some(LoginCheckFailure::AuthExpired(
+            "登录已过期，请在美鸭梨页面重新登录。".into(),
+        ));
+    }
+    let message = match server {
+        PearpalServer::Global => {
+            "美鸭梨国际服账号状态校验失败，请确认当前 Infold 账号已绑定国际服角色后重试。"
+        }
+        PearpalServer::Cn => "美鸭梨账号状态校验失败，请确认该账号已创建游戏角色后重试。",
+    };
+    Some(LoginCheckFailure::Other(message.into()))
+}
+
+fn report_login_failure(
+    app: &tauri::AppHandle,
+    window: &WebviewWindow,
+    server: PearpalServer,
+    is_keepalive: bool,
+    failure: &LoginCheckFailure,
+) {
+    if is_keepalive {
+        return;
+    }
+    let _ = app.emit_to("main", "pearpal-login-error", failure.message());
+    if failure.should_reset_login_window() {
+        if let Ok(flag) = clear_flag_path(server) {
+            let _ = super::utils::write_atomic(&flag, b"1");
+        }
+        if let Ok(mut guard) = LOGIN_WINDOW_SERVER.lock() {
+            *guard = None;
+        }
+        let _ = window.close();
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+    }
+}
+
 /// Classify whether an official PearPal API JSON response explicitly indicates
 /// an expired/invalid authentication state (as opposed to transient server/network issues).
 pub(super) fn is_auth_failure(response: &Value) -> bool {
@@ -459,26 +597,28 @@ pub(super) fn is_auth_failure(response: &Value) -> bool {
     if matches!(code, 401 | 1801) {
         return true;
     }
-    let text = response["info"]
-        .as_str()
-        .or_else(|| response["msg"].as_str())
-        .or_else(|| response["message"].as_str())
-        .unwrap_or("")
-        .to_lowercase();
+    if is_no_character_failure(response) {
+        return false;
+    }
+    let text = response_message_lowercase(response);
     if text.is_empty() {
         return false;
     }
     let auth = [
-        "token", "登录", "登陆", "身份", "鉴权", "认证", "auth", "openid",
+        "token", "登录", "登陆", "登錄", "身份", "鉴权", "认证", "auth", "openid",
     ]
     .iter()
     .any(|word| text.contains(word));
     let invalid = [
         "过期",
+        "過期",
         "无效",
+        "無效",
         "失效",
         "失败",
+        "失敗",
         "错误",
+        "錯誤",
         "invalid",
         "expired",
         "unauthorized",
@@ -488,8 +628,11 @@ pub(super) fn is_auth_failure(response: &Value) -> bool {
     .any(|word| text.contains(word));
     (auth && invalid)
         || text.contains("未登录")
+        || text.contains("未登錄")
         || text.contains("请先登录")
+        || text.contains("請先登錄")
         || text.contains("请重新登录")
+        || text.contains("請重新登錄")
         || text.contains("not logged")
         || text.contains("need login")
         || text.contains("login required")
@@ -987,23 +1130,18 @@ async fn complete_login(
         .json()
         .await
         .map_err(|_| "美鸭梨返回格式无效。")?;
-    if response["code"] != 0
-        || !response["data"]["star"].is_array()
-        || !response["data"]["dewdrop"].is_array()
-    {
-        if !is_keepalive {
-            let _ = app.emit_to(
-                "main",
-                "pearpal-login-error",
-                "登录已过期，请在美鸭梨页面重新登录。",
-            );
-        }
-        return Err("登录已过期，请在美鸭梨页面重新登录。".into());
+    if let Some(failure) = classify_map_user_info_failure(server, &response) {
+        report_login_failure(&app, &window, server, is_keepalive, &failure);
+        return Err(failure.message().to_owned());
     }
     let role_info = fetch_role_info(&client, server, &token, &openid).await;
     if let Some(zone_id) = role_info.as_ref().and_then(|role| role.zone_id) {
         if !server.allows_zone_id(zone_id) {
-            return Err("美鸭梨绑定角色与所选服务器不匹配。".into());
+            let failure = LoginCheckFailure::ServerMismatch(
+                "美鸭梨绑定角色与所选服务器不匹配，请切换正确的服务器后重新登录。".into(),
+            );
+            report_login_failure(&app, &window, server, is_keepalive, &failure);
+            return Err(failure.message().to_owned());
         }
     }
     let encrypted = protect(&serde_json::to_vec(&account).map_err(|_| "无法保存登录信息。")?)?;
@@ -1567,6 +1705,52 @@ mod tests {
         assert!(is_auth_failure(&json!({"code": 403, "info": "Need login."})));
         assert!(!is_auth_failure(&json!({"code": 503, "info": "busy"})));
         assert!(!is_auth_failure(&json!({"code": 0, "info": "OK"})));
+        assert!(!is_auth_failure(&json!({
+            "code": 1001,
+            "info": "當前帳號下無角色資訊，請重新登錄"
+        })));
+        assert!(!is_auth_failure(&json!({
+            "code": 1001,
+            "info": "当前账号下无角色信息，请重新登录"
+        })));
+    }
+
+    #[test]
+    fn classify_map_user_info_failure_distinguishes_no_role_auth_and_other() {
+        let valid = json!({"code": 0, "data": {"star": [], "dewdrop": []}});
+        assert_eq!(classify_map_user_info_failure(PearpalServer::Global, &valid), None);
+
+        let no_role_tc = json!({"code": 1001, "info": "當前帳號下無角色資訊，請重新登錄"});
+        let tc_failure =
+            classify_map_user_info_failure(PearpalServer::Global, &no_role_tc).unwrap();
+        assert!(matches!(tc_failure, LoginCheckFailure::NoCharacter(_)));
+        assert!(tc_failure.should_reset_login_window());
+        assert!(tc_failure.message().contains("Steam"));
+
+        let no_role_en = json!({"code": 1002, "msg": "No relevant character information"});
+        let en_failure =
+            classify_map_user_info_failure(PearpalServer::Global, &no_role_en).unwrap();
+        assert!(matches!(en_failure, LoginCheckFailure::NoCharacter(_)));
+
+        let expired = json!({"code": 1801, "info": "need login."});
+        let exp_failure =
+            classify_map_user_info_failure(PearpalServer::Global, &expired).unwrap();
+        assert!(matches!(exp_failure, LoginCheckFailure::AuthExpired(_)));
+        assert!(!exp_failure.should_reset_login_window());
+
+        let unknown = json!({"code": 500, "info": "internal error"});
+        let other_failure =
+            classify_map_user_info_failure(PearpalServer::Cn, &unknown).unwrap();
+        assert!(matches!(other_failure, LoginCheckFailure::Other(_)));
+        assert!(!other_failure.should_reset_login_window());
+
+        // Must not false-positive on "无效" when "角色" also appears.
+        let invalid_perm = json!({"code": 1003, "info": "角色权限无效"});
+        assert!(!is_no_character_failure(&invalid_perm));
+        assert!(matches!(
+            classify_map_user_info_failure(PearpalServer::Global, &invalid_perm).unwrap(),
+            LoginCheckFailure::Other(_)
+        ));
     }
 
     #[test]

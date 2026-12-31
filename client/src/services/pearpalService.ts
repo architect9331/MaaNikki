@@ -244,6 +244,9 @@ export function monitorPearpal(): () => void {
       listen<string>('pearpal-login-error', ({ payload }) => {
         if (!disposed) {
           usePearpalStore.setState({ loginError: payload });
+          if (payload) {
+            toast.error(payload, { id: 'pearpal-login-error' });
+          }
           void refreshPearpalStatus({ silent: true });
         }
       }),
