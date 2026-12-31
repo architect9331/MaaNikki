@@ -673,7 +673,8 @@ class DailyRun(Executors):
         except TaskStopped:
             raise
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, cv2.error) as error:
-            self.log(f"{self.title}停止：{error}。")
+            reason = str(error).rstrip("。. ")
+            self.log(f"{self.title}停止：{reason}。")
             if not self.stopped:
                 self.diagnostic("daily_tasks", str(error), details={"mode": self.mode})
             completed = False
@@ -787,7 +788,7 @@ class CollectStarlightCrystalsAction(CustomAction):
         except TaskStopped:
             raise
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, cv2.error) as error:
-            runtime.log(f"星光结晶收集未完成：{error}。")
+            runtime.log(f"星光结晶收集未完成：{str(error).rstrip('。. ')}。")
         finally:
             if not runtime.stopped and not runtime.finish("MaaNikki_CollectStarlightCrystals")[1]:
                 runtime.log("星光结晶收集后未能恢复任务衔接页面。")

@@ -609,10 +609,15 @@ class Ability:
             settled = all(names[:required_count]) and names == last_names
             last_names[:] = names
             return settled
+        def click_header_if_closed():
+            if any(_normalize_plan_name(name) for name in last_names[:BASE_ABILITY_PLAN_COUNT]):
+                return True
+            return self.rt.action("Click", target=header)
+
         def open_plan_list():
             return self.ui.ability_page() and self.ui.enter_page(
-                lambda: self.rt.action("Click", target=header), plan_list_visible,
-                source=ability, recover=self.ui.ability_page,
+                click_header_if_closed, plan_list_visible,
+                source=ability, recover=self.ui.ability_page, seconds=8,
                 diagnostic_context={"operation": "open_ability_plan_list", "requested": plan,
                                     "header_roi": header, "entry_roi": entry})
         if not open_plan_list():

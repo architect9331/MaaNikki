@@ -3,7 +3,14 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-from client_config import active_controller, active_instance, supports_foreground_inputs, task_options, read_json
+from client_config import (
+    active_controller,
+    active_instance,
+    mxu_config,
+    read_json,
+    supports_foreground_inputs,
+    task_options,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,9 +23,17 @@ def foreground_inputs() -> bool:
 
 def saved_task(name: str) -> dict | None:
     saved = active_instance(ROOT)
-    if saved is None:
-        return None
-    task = next((item for item in saved[1].get("tasks", []) if item.get("taskName") == name), None)
+    task = None
+    if saved is not None:
+        task = next((item for item in saved[1].get("tasks", []) if item.get("taskName") == name), None)
+    if task is None:
+        config = mxu_config(ROOT) or {}
+        for instance in config.get("instances", []):
+            if not isinstance(instance, dict):
+                continue
+            task = next((item for item in instance.get("tasks", []) if item.get("taskName") == name), None)
+            if task is not None:
+                break
     if task is None:
         return None
     definition = {}
@@ -94,7 +109,7 @@ def option_overrides(task: dict, definition: dict, extra_roots=()) -> dict:
 def realm_settings() -> tuple[str, dict]:
     task = saved_task("realm_challenge")
     if task is None:
-        raise ValueError("无法确定当前配置的幻境设置，请先保存任务设置。")
+        task = {"name": "realm_challenge", "option": []}
     definition = json.loads((TASKS / "Energy.json").read_text(encoding="utf-8"))
     overrides = option_overrides(task, definition, ("JihuaTarget", "JihuaMaterialMode", "JihuaMaterials", "BlessTarget", "MonsterTarget"))
     next_nodes = overrides.get("MaaNikki_RealmEnergy", {}).get("next", ["MaaNikki_Bless"])

@@ -43,7 +43,7 @@ class Insect(Ability):
                             scale=.45*2/3, threshold=.8):
             return False
         roi = self.ui.roi("AreaBigMapMaterialTrackConfirm")
-        if not self.ui.wait_page(self.ui.feature(text="精确追踪|取消追踪", roi=roi)):
+        if not self.ui.wait_page(self.ui.feature(text="精确追踪|取消追踪|追踪", roi=roi)):
             raise NavigationError("未能确认昆虫精确追踪页面。")
         text = self.ui.text(roi).replace(" ", "")
         if text == "精确追踪":
@@ -52,7 +52,7 @@ class Insect(Ability):
                     self.ui.feature(text="取消追踪", roi=roi)):
                 return False
         elif text != "取消追踪":
-            raise NavigationError("该昆虫尚未开启精确追踪。")
+            raise NavigationError("该昆虫尚未解锁精准追踪（需累计捕捉满 50 只），跳过捕虫路线。")
         self.tracking = self.rt.main()
         return self.tracking
 
