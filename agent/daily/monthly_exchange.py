@@ -16,9 +16,10 @@ class MonthlyExchange(ShopWorkflow):
         "共鸣水晶": "MaaNikki_Shop_ResonanceTitle",
     }
     SIDEBAR_ROI = [4, 85, 126, 595]
-    SIDEBAR_SCROLL_ROI = [15, 120, 100, 520]
+    SIDEBAR_SCROLL_ROI = [15, 140, 75, 360]
     LIST_ROI = [280, 90, 965, 610]
     CONFIRM_ROI = [665, 505, 250, 55]
+    MINUS_BOX = [388, 487, 36, 26]
 
     def __init__(self, runtime):
         super().__init__(runtime)
@@ -47,15 +48,16 @@ class MonthlyExchange(ShopWorkflow):
         x, y, w, _ = box
         return [max(280, round(x + w / 2) - 85), max(88, y - 150), 170, 52]
 
-    def _confirm_button_disabled(self, name):
+    def _confirm_button_disabled(self, name, *, frame=None):
         """Detect a greyed-out 确认 button in the active crystal detail modal (insufficient droplets).
 
         Enabled golden 确认 buttons (game/shop/confirm.png) have warm gold background chroma
-        (R - B ~+101 on background pixels, ~+73 across the full label patch), whereas the
-        disabled state rendered when 静谧水滴 cannot cover even 1 crystal drops to neutral grey
-        (R - B near 0) while keeping the exact 确认 text inside CONFIRM_ROI.
+        (R - B ~+97 on background pixels), whereas the disabled state rendered when selected
+        total exceeds available 静谧水滴 drops to muted grey-taupe (R - B ~+25 over warm modal
+        parchment) while keeping the exact 确认 text inside CONFIRM_ROI.
         """
-        frame = self.rt.capture()
+        if frame is None:
+            frame = self.rt.capture()
         if frame is None or getattr(frame, "size", 0) == 0:
             return False
         title = self.rt.recognize(self.TITLE_NODES[name], image=frame)
@@ -78,7 +80,7 @@ class MonthlyExchange(ShopWorkflow):
         bg = patch[patch[:, :, 0] < 220]
         sample = bg if bg.size > 0 else patch.reshape(-1, 3)
         mean_rb = float(sample[:, 2].mean() - sample[:, 0].mean())
-        return mean_rb < 25.0
+        return mean_rb < 55.0
 
     def exchange(self, name, box):
         click_count = 0
@@ -117,12 +119,41 @@ class MonthlyExchange(ShopWorkflow):
                 self.confirm(name, "sold_out")
                 self.rt.log(f"{self.LABEL}：{name}本月已兑换，跳过。", detail=True)
                 return True
+            confirm_initial = self.rt.recognize("MaaNikki_Shop_ExchangeConfirm", image=detail_image)
+            if (not confirm_initial or not confirm_initial.hit) and self._confirm_button_disabled(
+                name, frame=detail_image
+            ):
+                if not self.ui.enter_page(self.rt.back, "MaaNikki_Shop_QuietReady",
+                                          source=self.TITLE_NODES[name], attempts=2, seconds=5):
+                    return self.fail(f"静谧水滴不足，且未能关闭{name}详情弹窗")
+                self._insufficient_currency = True
+                self.rt.log(f"{self.LABEL}：静谧水滴不足，暂无法兑换{name}，跳过。")
+                return True
         if not self.rt.click_template("MaaNikki_Shop_ExchangeMax", attempts=1,
                                       wait_seconds=.3, verify=False):
             return self.fail(f"未能选择{name}最大数量")
-        # Submit once; the game controls the purchase limit and affordability.
-        if not self.rt.click_template("MaaNikki_Shop_ExchangeConfirm", attempts=1,
-                                      wait_seconds=0, verify=False):
+        # Max selects the full monthly remaining quota (up to 5) even when 静谧水滴 can only
+        # cover 1..4 crystals; step down with Minus until 确认 re-enables.
+        stepped_down = False
+        confirmed = self.rt.click_template(
+            "MaaNikki_Shop_ExchangeConfirm", attempts=1, wait_seconds=0, verify=False
+        )
+        if not confirmed and self._confirm_button_disabled(name):
+            for _ in range(4):
+                if self.rt.stopped or not self.ui.click_box(self.MINUS_BOX) or not self.rt.pause(.25):
+                    break
+                stepped_down = True
+                if self.rt.click_template(
+                    "MaaNikki_Shop_ExchangeConfirm", attempts=1, wait_seconds=0, verify=False
+                ):
+                    confirmed = True
+                    break
+                if not self._confirm_button_disabled(name):
+                    confirmed = self.rt.click_template(
+                        "MaaNikki_Shop_ExchangeConfirm", attempts=1, wait_seconds=0, verify=False
+                    )
+                    break
+        if not confirmed:
             if self._confirm_button_disabled(name):
                 if not self.ui.enter_page(self.rt.back, "MaaNikki_Shop_QuietReady",
                                           source=self.TITLE_NODES[name], attempts=2, seconds=5):
@@ -144,7 +175,14 @@ class MonthlyExchange(ShopWorkflow):
                 "roi": self._card_status_roi(tbox)}, image=image)
             zero_limit = self.rt.text(self._card_limit_roi(tbox), r"本月限购\s*[0０]\s*[/／]\s*5", image=image)
             if not ((sold and sold.hit) or zero_limit):
+                if stepped_down:
+                    self._insufficient_currency = True
+                    self.newly_exchanged.append(name)
+                    self.rt.log(f"{self.LABEL}：已按当前可用静谧水滴兑换部分{name}，剩余额度待补充水滴后继续。")
+                    return True
                 return self.fail(f"{name}已兑换部分数量，剩余额度尚未完成")
+        if stepped_down:
+            self._insufficient_currency = True
         self.confirm(name, "exchanged")
         self.newly_exchanged.append(name)
         self.rt.log(f"{self.LABEL}：已按最大数量兑换{name}。")

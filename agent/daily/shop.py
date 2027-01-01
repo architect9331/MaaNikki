@@ -55,7 +55,8 @@ class WeeklyShop(ShopWorkflow):
     ENTRY = "MaaNikki_WeeklyFreeGifts"
     LABEL = "每周免费礼包"
     SIDEBAR_ROI = [4, 85, 126, 595]
-    SIDEBAR_SCROLL_ROI = [15, 120, 100, 520]
+    # Keep scroll wheel target [x+w-8, y+h-8] = [82, 492] squarely inside the tab buttons.
+    SIDEBAR_SCROLL_ROI = [15, 140, 75, 360]
     LIST_ROI = [140, 85, 1085, 605]
     SCROLL_ROI = [145, 95, 1075, 585]
     # Keep wheel events well inside the scrollable grid so the bottom-right
