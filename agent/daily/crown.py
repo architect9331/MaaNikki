@@ -211,6 +211,7 @@ class Crown(Runtime):
     def __init__(self, context):
         super().__init__(context)
         self.report_reward_claimed = False
+        self._escaped_blocked_scene = False
 
     def require(self, result, message):
         if not result:
@@ -561,7 +562,21 @@ class Crown(Runtime):
 
     def open_crown(self):
         if not self.ui.find_menu_entry(node="MaaNikki_Crown_Open", scroll=True):
-            return False
+            if not self._escaped_blocked_scene and self.hit("MaaNikki_MenuReady"):
+                self._escaped_blocked_scene = True
+                self.log("当前场景无法直接进入奇迹之冠，正在传送到星海无界枢纽后重试。")
+                from .starsea import HUB, Starsea
+                travel = Starsea(self, self.ui.resource)
+                try:
+                    teleporter = travel.teleporter()
+                    teleporter._in_home = True
+                    teleporter.transport(HUB)
+                finally:
+                    travel.report("crown_escape_scene")
+                if not self.ui.find_menu_entry(node="MaaNikki_Crown_Open", scroll=True):
+                    return False
+            else:
+                return False
         if self.hit("MaaNikki_Crown_ModeReady"):
             self.log("已进入奇迹之冠玩法选择页，正在选择搭配赛。", detail=True)
             # The label identifies the mode; the arena above it receives the

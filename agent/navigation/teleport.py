@@ -45,6 +45,7 @@ class Teleporter:
         self._pre_click_frame = None
         self.map_diagnostics = []
         self.home_region_name = None
+        self._in_home = False
         self.confirmed_regions: list[tuple[str, str]] = []
         self.confirmed_spires: list[tuple[str, str, str]] = []
 
@@ -137,6 +138,99 @@ class Teleporter:
         if wanted == "家园":
             # Home names are user-defined; upstream selects the home glyph.
             return self.home_region(region_roi, list_roi)
+        if self._in_home:
+            # A custom Home island named after a real region (e.g. "星海") displays
+            # the same header string; never reuse the Home map without switching.
+            reselect = True
+
+        home_icon_color = ([10, 0, 190], [30, 80, 255])
+
+        def _real_frame(candidate):
+            shape = getattr(candidate, "shape", None)
+            return candidate if isinstance(shape, tuple) and len(shape) >= 2 else None
+
+        def find_non_home_entry(target_text):
+            wanted_norm = normalized(target_text)
+            frame = _real_frame(self.rt.capture())
+            if frame is not None:
+                home_box = self.rt.ui.asset(
+                    "IconBigMapHomeFeature",
+                    image=frame,
+                    roi=list_roi,
+                    scale=2 / 3,
+                    threshold=.9,
+                    color=home_icon_color,
+                )
+                ocr = self.rt.recognize(
+                    "MaaNikki_Daily_OCR",
+                    {"roi": list_roi, "expected": "^" + re.escape(target_text) + "$"},
+                    image=frame,
+                )
+                rows = list(getattr(ocr, "filtered_results", None) or []) if ocr and ocr.hit else []
+                if not rows and ocr and ocr.hit and getattr(ocr, "best_result", None) is not None:
+                    rows = [ocr.best_result]
+                home_cy = (home_box[1] + home_box[3] * 0.5) if home_box else None
+                home_collided = False
+                for item in rows:
+                    box = list(getattr(item, "box", ()) or ())
+                    if len(box) != 4:
+                        continue
+                    if normalized(str(getattr(item, "text", "") or "")) != wanted_norm:
+                        continue
+                    item_cy = box[1] + box[3] * 0.5
+                    if home_cy is not None and abs(item_cy - home_cy) <= 22:
+                        home_collided = True
+                        continue
+                    if self.rt.image_current(frame):
+                        return self.rt.ui.click_box(box)
+                if home_collided:
+                    # The custom Home row shares target_text and sits at the top;
+                    # scroll downward until the real world region row appears.
+                    x, y, w, h = scroll_roi
+                    before = frame[y:y + h, x:x + w].copy()
+                    for _ in range(12):
+                        if not self.rt.ui.scroll(scroll_roi, self.rt.ui.next_page_amount(scroll_roi)):
+                            return False
+                        next_frame = self.rt.capture()
+                        if next_frame is None:
+                            return False
+                        next_home = self.rt.ui.asset(
+                            "IconBigMapHomeFeature",
+                            image=next_frame,
+                            roi=list_roi,
+                            scale=2 / 3,
+                            threshold=.9,
+                            color=home_icon_color,
+                        )
+                        next_home_cy = (next_home[1] + next_home[3] * 0.5) if next_home else None
+                        next_ocr = self.rt.recognize(
+                            "MaaNikki_Daily_OCR",
+                            {"roi": list_roi, "expected": "^" + re.escape(target_text) + "$"},
+                            image=next_frame,
+                        )
+                        next_rows = (
+                            list(getattr(next_ocr, "filtered_results", None) or [])
+                            if next_ocr and next_ocr.hit else []
+                        )
+                        for item in next_rows:
+                            box = list(getattr(item, "box", ()) or ())
+                            if len(box) != 4:
+                                continue
+                            if normalized(str(getattr(item, "text", "") or "")) != wanted_norm:
+                                continue
+                            item_cy = box[1] + box[3] * 0.5
+                            if next_home_cy is not None and abs(item_cy - next_home_cy) <= 22:
+                                continue
+                            if self.rt.image_current(next_frame):
+                                return self.rt.ui.click_box(box)
+                        current_crop = next_frame[y:y + h, x:x + w]
+                        if self.rt.ui.scroll_unchanged(before, current_crop):
+                            return False
+                        before = current_crop.copy()
+                    return False
+            return self.rt.ui.find(
+                roi=list_roi, text=target_text, exact=True, scroll=True, scroll_roi=scroll_roi
+            )
 
         def read_region():
             value = self.region_name(wanted)
@@ -162,22 +256,19 @@ class Teleporter:
         def select_region():
             self.check()
             if province == wanted:
-                return self.rt.ui.find(roi=list_roi, text=province, exact=True,
-                                       scroll=True, scroll_roi=scroll_roi)
+                return find_non_home_entry(province)
             result = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": list_roi, "expected": ".+"})
             entries = {normalized(getattr(item, "text", "")) for item in
                        (getattr(result, "filtered_results", None) or [])}
             first = PROVINCE_FIRST_REGION.get(province)
             expanded = province in entries and (not first or first in entries)
             if not expanded:
-                if not self.rt.ui.find(roi=list_roi, text=province, exact=True,
-                                       scroll=True, scroll_roi=scroll_roi):
+                if not find_non_home_entry(province):
                     return False
                 if not self.rt.ui.wait_page(menu_visible, seconds=3):
                     return False
                 expanded = not first or bool(self.rt.text(list_roi, re.escape(first)))
-            if self.rt.ui.find(roi=list_roi, text=wanted, exact=True,
-                               scroll=True, scroll_roi=scroll_roi):
+            if find_non_home_entry(wanted):
                 return True
             if expanded and menu_visible():
                 raise NavigationLockedError(
@@ -202,6 +293,7 @@ class Teleporter:
                                                           "province": province, "wanted": wanted,
                                                           "header_roi": region_roi,
                                                           "list_roi": list_roi}):
+                self._in_home = False
                 return
             raise NavigationError("地图区域切换未完成。")
         except NavigationError as error:
@@ -273,6 +365,7 @@ class Teleporter:
             if menu_visible() and not self.close_region_menu():
                 raise NavigationError("当前已在家园，但地图区域列表未能关闭。")
             if self.rt.ui.wait_page(known_home_ready, seconds=3):
+                self._in_home = True
                 self.event({"type": "map_region_reused", "actual": current})
                 return
         def open_menu():
@@ -333,6 +426,7 @@ class Teleporter:
                 # Empty/changed names still use the glyph-based entrance.
                 actual = self.region_name(home_name)
                 self.home_region_name = home_name if home_name and actual == home_name else None
+                self._in_home = True
                 self.event({"type": "map_home_selected"})
                 return
             raise NavigationError("地图家园图标未找到或区域切换未完成。")
@@ -349,7 +443,10 @@ class Teleporter:
             raise NavigationError("未能打开地图确认是否位于家园。")
         region_roi = self.rt.ui.roi("AreaBigMapRegionName")
         list_roi = self.rt.ui.roi("AreaBigMapRegionSelect")
-        current = self.region_name()
+        raw_map_frame = self.rt.frame()
+        map_shape = getattr(raw_map_frame, "shape", None)
+        map_frame = raw_map_frame if isinstance(map_shape, tuple) and len(map_shape) >= 2 else None
+        current = self.region_name(image=map_frame) if map_frame is not None else self.region_name()
         if not current:
             raise NavigationError("未能读取当前地图名称，无法确认是否位于家园。")
         if not self.rt.ui.enter_page(lambda: self.rt.ui.click_box(region_roi),
@@ -362,6 +459,7 @@ class Teleporter:
         if not box:
             if not self.region_menu_visible():
                 raise NavigationError("未找到家园地图图标，无法确认当前地图。")
+            self._in_home = False
             self.event({"type": "map_player_home", "actual": current, "entry": None,
                         "in_home": False})
             if not self.close_region_menu():
@@ -370,13 +468,17 @@ class Teleporter:
         name = self._read_home_row_name(box, list_roi)
         if not name:
             if is_known_non_home_region(current):
+                self._in_home = False
                 self.event({"type": "map_player_home", "actual": current, "entry": "",
                             "in_home": False, "fallback": "known_non_home"})
                 if not self.close_region_menu():
                     raise NavigationError("确认家园后未能关闭地图区域列表。")
                 return False
             raise NavigationError("未能读取家园地图名称，无法确认当前地图。")
-        in_home = current == name
+        in_home = current == name or (
+            map_frame is not None and self.region_name(name, image=map_frame) == name
+        )
+        self._in_home = in_home
         self.event({"type": "map_player_home", "actual": current, "entry": name,
                     "in_home": in_home})
         if not self.close_region_menu():
