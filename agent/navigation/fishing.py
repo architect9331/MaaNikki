@@ -335,7 +335,10 @@ class Fishing:
         return COIN_BITE_TIMEOUT if self.kind == "coin" else 30
 
     def exit_coin_fishing(self):
-        """金币钓位收竿退出：优先按右键收竿；若仍滞留钓鱼态则通过主界面恢复确认退出钓鱼。"""
+        """金币钓位收竿退出：只按右键，不用 Esc（Esc 会弹“取消钓鱼”确认框）。
+
+        返回时尽量确认已经回到可移动主界面，避免导航层再用 Esc 恢复。
+        """
         for attempt in range(1, 4):
             if self.rt.hit("MaaNikki_MainDetected"):
                 return True
@@ -349,11 +352,6 @@ class Fishing:
                 if self.rt.hit("MaaNikki_MainDetected"):
                     return True
                 self.wait(.25)
-        if not self.rt.stopped and not self.rt.hit("MaaNikki_MainDetected"):
-            exited = bool(self.ui.main(self.actions.event))
-            self.actions.event({"type": "coin_fishing_exit_fallback", "success": exited})
-            if exited:
-                return True
         self.rt.log("右键收竿后未确认回到主界面，继续路线。", detail=True)
         return False
 

@@ -138,7 +138,8 @@ class Teleporter:
         if wanted == "家园":
             # Home names are user-defined; upstream selects the home glyph.
             return self.home_region(region_roi, list_roi)
-        if self._in_home:
+        leaving_home = bool(self._in_home)
+        if leaving_home:
             # A custom Home island named after a real region (e.g. "星海") displays
             # the same header string; never reuse the Home map without switching.
             reselect = True
@@ -151,7 +152,11 @@ class Teleporter:
 
         def find_non_home_entry(target_text):
             wanted_norm = normalized(target_text)
-            frame = _real_frame(self.rt.capture())
+            frame = (
+                _real_frame(self.rt.capture())
+                if (leaving_home or reselect or self.home_region_name == wanted_norm)
+                else None
+            )
             if frame is not None:
                 home_box = self.rt.ui.asset(
                     "IconBigMapHomeFeature",
@@ -479,6 +484,8 @@ class Teleporter:
             map_frame is not None and self.region_name(name, image=map_frame) == name
         )
         self._in_home = in_home
+        if in_home:
+            self.home_region_name = name
         self.event({"type": "map_player_home", "actual": current, "entry": name,
                     "in_home": in_home})
         if not self.close_region_menu():
@@ -932,20 +939,26 @@ class Teleporter:
             return bool(self.rt.text(panel, LOCKED_SPIRE_LABEL)
                         or (panel != fixed_panel and self.rt.text(fixed_panel, LOCKED_SPIRE_LABEL)))
         need_restore = False
+        reselect_region_on_restore = False
         def restore_map():
-            nonlocal need_restore
+            nonlocal need_restore, reselect_region_on_restore
             need_restore = False
+            force_reselect = reselect_region_on_restore
+            reselect_region_on_restore = False
             self.last_clicked_target = None
             self._pre_click_frame = None
             if not self.rt.main() or not self.rt.ui.open_map(self.event):
                 return False
-            self.region(checkpoint)
+            if force_reselect:
+                self.region(checkpoint, reselect=True)
+            else:
+                self.region(checkpoint)
             if not self.rt.hit("MaaNikki_Navigation_MapMaxScale"):
                 self.rt.pause(.15)
             self.zoom()
             return True
         def select_checkpoint():
-            nonlocal need_restore
+            nonlocal need_restore, reselect_region_on_restore
             if need_restore and not restore_map():
                 return False
             self.check(browse=True)
@@ -954,6 +967,7 @@ class Teleporter:
             except NavigationError as error:
                 self.event({"type": "checkpoint_center_failed", "name": checkpoint["name"], "reason": str(error)})
                 need_restore = True
+                reselect_region_on_restore = True
                 return False
             self._pre_click_frame = self.rt.capture()
             self.event({"type": "checkpoint_click", "name": checkpoint["name"], "target": target})

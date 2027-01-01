@@ -138,7 +138,8 @@ class TumblerSale:
         origin = x - 370 if x == COLUMNS[-1] else x + 46
         roi = [origin, 110, 350, 588]
         result = self.rt.recognize("MaaNikki_Daily_OCR", {"roi": roi, "expected": ".+"}, image=frame)
-        rows = getattr(result, "filtered_results", None) or []
+        raw_rows = getattr(result, "filtered_results", None)
+        rows = list(raw_rows) if isinstance(raw_rows, (list, tuple)) else []
         for row in rows:
             name = re.sub(r"\s+", "", row.text)
             left, top, _, height = row.box
@@ -259,7 +260,14 @@ class TumblerSale:
                 break
             if not adjusted:
                 adjusted = self._quantity(frame, generation, name)
-                if not adjusted and not retried_click and poll == 3:
+                if (
+                    not adjusted
+                    and not retried_click
+                    and poll == 3
+                    and isinstance(getattr(frame, "shape", None), tuple)
+                    and len(frame.shape) >= 3
+                    and self._page(frame)
+                ):
                     retried_click = True
                     if self._hover(point, generation) == name:
                         self.rt.log(f"点击「{name}」后未弹出选择材料框，重新核对悬停并补点一次。", detail=True)
