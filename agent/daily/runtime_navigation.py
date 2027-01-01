@@ -124,6 +124,7 @@ def execute_navigate(
         rt.navigation_inputs = inputs
         events.append({"type": "window_ready", "hwnd": inputs.hwnd, "foreground": inputs.foreground()})
         teleporter = _nav_teleport.Teleporter(rt, locator, events.append, inputs)
+        entry_pose = None
         if route["schema_version"] == 3:
             from navigation.daily_route import RouteActions, preflight
             from navigation.gingerbread_companion import is_gingerbread_active
@@ -158,7 +159,7 @@ def execute_navigate(
             elif crystal_map_open and actions.executor == "crystal" and model.map_id == "starsea":
                 teleporter.transport(route["teleport"], reuse_map=True)
             else:
-                teleporter.prepare(model)
+                entry_pose = teleporter.prepare(model)
             if actions and card.rule.executor in {"plant", "insect"} and not actions.gingerbread_proximity:
                 if is_gingerbread_active(rt):
                     actions.enable_gingerbread_proximity(reset_baseline=False)
@@ -171,6 +172,8 @@ def execute_navigate(
                     and not (actions and actions.gingerbread_proximity)
                     and not actions.select_insect()):
                 raise NavigationError("捕虫能力配置未完成，本项尚未开始。")
+        else:
+            entry_pose = teleporter.prepare(model)
         crystal_retries = (3 if actions and actions.executor == "crystal"
                            and model.map_id == "starsea" and route.get("teleport") else 0)
         map_mismatch_retries = 2 if route.get("teleport") else 0
@@ -200,12 +203,13 @@ def execute_navigate(
                             detail=True,
                         )
                     stage = "route_execution"
-                    navigator.follow(model)
+                    navigator.follow(model, entry_pose=entry_pose)
                 break
             except NavigationMapMismatchError as error:
                 if rt.stopped or not map_mismatch_retries:
                     raise
                 mismatch_attempts += 1
+                entry_pose = None
                 teleporter.retry_after_map_mismatch(
                     route["teleport"],
                     error,
@@ -220,6 +224,7 @@ def execute_navigate(
                     raise NavigationStuckError(
                         f"星光结晶路线已重试 {crystal_retries} 次，仍卡住，本轮停止。") from error
                 crystal_attempts += 1
+                entry_pose = None
                 events.append({"type": "crystal_route_retry", "retry": crystal_attempts,
                                "max_retries": crystal_retries, "reason": str(error),
                                "pose": locator.previous.dict() if locator.previous else None})

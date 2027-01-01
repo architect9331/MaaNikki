@@ -103,6 +103,16 @@ class RouteTestChecks(unittest.TestCase):
         rt.log.assert_called_once()
         self.assertIn("第 1 点", rt.log.call_args.args[0])
 
+    def test_nearest_entry_advances_trial_without_reporting_skipped_points_as_reached(self):
+        rt = self.runner()
+        rt.trial_document = {}
+        rt.publish_trial = Mock()
+        rt.event({"type": "route_entry", "index": 14, "distance": .63})
+        self.assertEqual(rt.current_local_index, 14)
+        self.assertEqual(rt.trial_document["current_index"], 14)
+        self.assertIn("前往第 15 点", rt.trial_document["message"])
+        self.assertEqual([event["type"] for event in rt.telemetry_events], ["route_entry"])
+
     def test_snapshot_transmission_and_release_on_success_failure_and_stop(self):
         for outcome in ("success", "failure", "stop"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
@@ -124,7 +134,7 @@ class RouteTestChecks(unittest.TestCase):
                 if outcome == "failure":
                     navigator.follow.side_effect = NavigationError("游戏已离开前台")
                 if outcome == "stop":
-                    def stop(model):
+                    def stop(model, *, entry_pose=None):
                         rt.context.tasker.stopping = True
                         raise NavigationError("已停止")
                     navigator.follow.side_effect = stop

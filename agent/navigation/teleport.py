@@ -10,8 +10,9 @@ from core.regions import (
     is_known_non_home_region,
 )
 from game_view import require_game_frame
+from .geometry import route_distance
 from .models import NavigationError, NavigationLockedError, NavigationMapMismatchError
-from .vision import Locator
+from .vision import Locator, Pose
 from .matching import luma, match_map
 
 POINT_DETAIL_DELAY = .12
@@ -900,22 +901,28 @@ class Teleporter:
             self.confirmed_spires.append(spire_key)
         self.event({"type": "teleport", "checkpoint": checkpoint})
 
-    def prepare(self, route):
-        origin = route.points[0]
+    def prepare(self, route) -> Pose | None:
+        """Return a verified position only when joining an existing route in place."""
+        pose = self.nearby(route)
+        if pose is not None:
+            return pose
         checkpoint = route.document.get("teleport")
         if checkpoint:
-            if self.nearby(checkpoint):
-                return
             self.transport(checkpoint)
             return
+        self.check_start(route)
+
+    def check_start(self, route):
+        # A local match around the requested start cannot authorize skipping points.
+        origin = route.points[0]
         pose = self.locator.locate(self.rt.capture(), (origin.x, origin.y))
         if not pose.position_reliable:
             raise NavigationError("路线起点的小地图位置未能可信匹配，尚未开始移动。")
         if math.hypot(pose.x-origin.x, pose.y-origin.y) > route.start_radius:
             raise NavigationError("当前不在路线起点，且路线没有登记传送点。")
 
-    def nearby(self, checkpoint):
-        """Skip transport only after two reliable main-page location reads.
+    def nearby(self, route) -> Pose | None:
+        """Join the polyline only after two reliable main-page location reads.
 
         Do not seed the first search with the destination: that would match a
         local area around the wanted position rather than the player's position.
@@ -932,21 +939,22 @@ class Teleporter:
             found = self.rt.recognize("MaaNikki_MainDetected", image=frame) if frame is not None else None
             if not found or not found.hit:
                 self.locator.reset()
-                return False
+                return None
             try:
                 hint = (previous.x, previous.y) if previous else None
                 pose = self.locator.locate(frame, hint)
             except NavigationError:
                 self.locator.reset()
-                return False
+                return None
             reliable = (pose.score >= .75 and pose.margin >= .05 and pose.heading is not None
                         and pose.position_reliable)
-            near = math.hypot(pose.x-checkpoint["x"], pose.y-checkpoint["y"]) < 15
-            if not reliable or not near or previous and math.hypot(pose.x-previous.x, pose.y-previous.y) > 1:
+            if (not reliable or route_distance(pose, route.points) > route.start_radius
+                    or previous and math.hypot(pose.x-previous.x, pose.y-previous.y) > 1):
                 self.locator.reset()
-                return False
+                return None
             previous = pose
             if not self.rt.pause(.10):
                 raise NavigationError("地图传送已停止。")
-        self.event({"type": "teleport_skipped_nearby", "checkpoint": checkpoint, **pose.dict()})
-        return True
+        if checkpoint := route.document.get("teleport"):
+            self.event({"type": "teleport_skipped_nearby", "checkpoint": checkpoint, **pose.dict()})
+        return pose

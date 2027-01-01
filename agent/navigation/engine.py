@@ -17,6 +17,7 @@ from .engine_steering import (
     distance,
 )
 from .heading import HeadingContinuity
+from .geometry import nearest_route_point
 from .models import NavigationError, NavigationStuckError, Point, Route
 from .vision import Locator, Pose
 
@@ -810,7 +811,35 @@ class Navigator(SteeringMixin, MotionMixin, RecoveryMixin):
             )
         return False, route
 
-    def follow(self, route: Route):
+    def _route_entry(self, route: Route, pose: Pose) -> tuple[int, Point | None]:
+        match = nearest_route_point(pose, route.points)
+        if not pose.position_reliable or match is None or match.distance > route.start_radius:
+            raise NavigationError("准备后未能确认角色仍在路线附近，未开始移动。")
+        # At the start of a lap, small errors towards the final segment must
+        # not make a closed loop finish immediately.
+        origin = route.points[0]
+        at_start = distance(pose, origin) <= min(origin.radius, route.start_radius)
+        index = 0 if at_start else match.index
+        # A small amount of localization noise past a turn must not skip an
+        # interaction (including multiple commands recorded at that same point).
+        # Only the start guard above may select point zero.
+        while index > 1 and route.points[index].action != "teleport":
+            previous = route.points[index - 1]
+            if not previous.action or distance(pose, previous) > previous.radius:
+                break
+            index -= 1
+        target = route.points[index]
+        radius = min(target.radius, 2.0)
+        rejoin = None
+        if (index == match.index and match.distance > radius
+                and distance(match, target) > radius):
+            # Walk to the projection without firing the next point's jump or action.
+            rejoin = Point(match.x, match.y, radius)
+        self.event({"type": "route_entry", "index": index, "distance": match.distance,
+                    "projection": [match.x, match.y], "via_projection": rejoin is not None})
+        return index, rejoin
+
+    def follow(self, route: Route, *, entry_pose: Pose | None = None):
         self._validate_route(route)
         deadline = time.monotonic() + route.timeout
         origin = route.points[0]
@@ -827,7 +856,8 @@ class Navigator(SteeringMixin, MotionMixin, RecoveryMixin):
         })
         self._wasd_reset_state()
         self._cursor_released = False
-        pose = self.observe((origin.x, origin.y))
+        anchor = entry_pose or origin
+        pose = self.observe((anchor.x, anchor.y))
         motion = Motion(
             self.inputs,
             self.event,
@@ -839,23 +869,32 @@ class Navigator(SteeringMixin, MotionMixin, RecoveryMixin):
         if self.point_action:
             self.point_action.motion = motion
             self.point_action.navigator = self
-        self.current_index = 0
-        self.active_route = route
-        if self.overlay and pose.position_reliable:
-            self.overlay.publish_route(route, 0, pose)
-        self.heading_recheck_count = 0
-        self._segment_from_air = False
-        state = _FollowState(
-            pose=pose,
-            last_good=pose,
-            stuck_anchor=pose,
-            stuck_since=time.monotonic(),
-            detour_hold_until=0.0,
-            best_distance=distance(pose, origin),
-            speeds=self._initial_speeds(),
-            generation=_pause_generation(self.inputs),
-        )
         try:
+            index, rejoin = 0, None
+            if entry_pose is not None:
+                # Opening a map or configuring equipment can separate prepare
+                # from movement by several seconds. Recheck the actual position.
+                if not pose.position_reliable:
+                    pose = self.reacquire_position(entry_pose, deadline)
+                index, rejoin = self._route_entry(route, pose)
+            self.current_index = index
+            self.active_route = route
+            if self.overlay and pose.position_reliable:
+                self.overlay.publish_route(route, index, pose)
+            self.heading_recheck_count = 0
+            self._segment_from_air = False
+            state = _FollowState(
+                index=index,
+                rejoin=rejoin,
+                pose=pose,
+                last_good=pose,
+                stuck_anchor=pose,
+                stuck_since=time.monotonic(),
+                detour_hold_until=0.0,
+                best_distance=distance(pose, rejoin or route.points[index]),
+                speeds=self._initial_speeds(),
+                generation=_pause_generation(self.inputs),
+            )
             self.inputs.check()
             if not self.use_wasd_steering:
                 self._ensure_cursor_released()

@@ -33,7 +33,7 @@ class ClickTests(unittest.TestCase):
                 "points": [{"x": 1, "y": 2}], "teleport": {"name": "test"}})
             inputs = Mock(hwnd=1)
             inputs.foreground.side_effect = lambda: state["focused"]
-            def checked(*args):
+            def checked(*args, entry_pose=None):
                 self.assertTrue(state["focused"])
                 return True
             def focused(*args):
@@ -55,12 +55,14 @@ class ClickTests(unittest.TestCase):
                     patch("navigation.teleport.Teleporter") as teleport, \
                     patch("navigation.engine.Navigator") as navigator:
                 inputs.check.side_effect = checked
-                teleport.return_value.prepare.side_effect = checked
+                entry = SimpleNamespace(x=1, y=2)
+                teleport.return_value.prepare.side_effect = lambda route: checked(route) and entry
                 navigator.return_value.__enter__.return_value = navigator.return_value
                 navigator.return_value.__exit__.return_value = False
                 navigator.return_value.active_route = None
                 navigator.return_value.follow.side_effect = checked
                 self.assertTrue(rt.navigate("test", "home", card))
+                self.assertIs(navigator.return_value.follow.call_args.kwargs["entry_pose"], entry)
                 focus.assert_called_once_with(rt, inputs)
                 inputs.release.assert_called_once()
                 self.assertIsNone(rt.navigation_inputs)

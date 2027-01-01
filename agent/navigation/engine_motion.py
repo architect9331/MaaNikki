@@ -460,7 +460,7 @@ class MotionMixin:
 
     def _ensure_float_press_mode(self, motion: Motion, route: Route, generation: int, deadline: float) -> bool:
         """Auto-detect whether Float requires a 3rd jump press (v3.0 non-autofloat cushions)."""
-        if not any(p.jump and not p.single_jump for p in route.points):
+        if not any(p.jump and not p.single_jump for p in route.points[self.current_index:]):
             return False
         cached = self._cached_float_press_mode(generation)
         if cached is not None:

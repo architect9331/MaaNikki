@@ -145,7 +145,7 @@
       "type": "select",
       "label": "最大刷取轮数",
       "default_case": "Full300",
-      "description": "神女使用战技与弓箭，影套长按左键一次，两者每 10 轮回退按 Q 并回正。龙骨每轮放一次大招。首次测试建议试跑 1 轮。",
+      "description": "神女和影套自动跑到营地后直接清怪，计为第 1 轮，之后进出幻境刷新。每 10 轮回退按 Q 并回正。龙骨的开场攻击不计入轮数。首次测试建议试跑 1 轮。",
       "cases": [
         {
           "name": "Full300",
@@ -249,11 +249,11 @@
       "type": "select",
       "label": "起点方式",
       "default_case": "AutoNavigate",
-      "description": "默认从巨森码头自动跑到所选套装的刷怪点。手动到点后可跳过传送与跑图。",
+      "description": "自动前往时，角色在路线附近会直接沿路线前进，离路线较远才传送至巨森码头。已在营地或手动到点时，神女和影套会先刷新再清怪。",
       "cases": [
         {
           "name": "AutoNavigate",
-          "label": "自动传送巨森码头并前往营地（默认）",
+          "label": "自动前往营地（按需传送）",
           "pipeline_override": {
             "MaaNikki_JusenDockFarm": {
               "custom_action_param": {
@@ -308,7 +308,7 @@
     "JusenDockShadowCharge": {
       "type": "input",
       "label": "影套蓄力时长（毫秒）",
-      "description": "请先装配「影之息」。每轮出幻境后按住 Q 加盾并同时转向，对准即开始左键蓄力。Q 单独计时 1 秒。默认 2500 毫秒，建议试跑 1 轮后逐步缩短。",
+      "description": "请先装配「影之息」。每轮按住 Q 加盾并同时转向，对准即开始左键蓄力。Q 单独计时 1 秒。默认 2500 毫秒，建议试跑 1 轮后逐步缩短。",
       "inputs": [
         {
           "name": "charge_ms",

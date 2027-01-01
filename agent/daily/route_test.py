@@ -410,9 +410,9 @@ class TestInputs(ForegroundInput):
 
 
 class TestTeleporter(Teleporter):
-    def nearby(self, checkpoint):
-        self.rt.phase("nearby", "正在检查传送点附近的位置。")
-        return super().nearby(checkpoint)
+    def nearby(self, route):
+        self.rt.phase("nearby", "正在确认角色到路线的最短距离。")
+        return super().nearby(route)
 
     def transport(self, checkpoint, *, on_map_ready=None, reuse_map=False):
         self.rt.phase("teleport", "正在打开地图并选择传送点："+checkpoint["name"]+"。")
@@ -526,6 +526,13 @@ class RouteTest(Runtime):
 
     def event(self, value):
         self.telemetry_events.append(value)
+        if value.get("type") == "route_entry":
+            self.current_local_index = value["index"]
+            number = self.start_offset + self.current_local_index + 1
+            self.progress_message = f"距路线 {value['distance']:.1f} 地图像素，就近接入并前往第 {number} 点。"
+            if self.trial_document is not None:
+                self.trial_document.update(current_index=number - 1, message=self.progress_message)
+                self.publish_trial(force=True)
         if value.get("type") == "pose":
             self.last_pose = value
             if self.trial_document is not None and value.get("position_reliable", True):
@@ -805,8 +812,7 @@ class RouteTest(Runtime):
                         if k in settings}),
                 }
                 ok = runner.run_single(child_run_settings, prepared=(model, spec),
-                                       directory=child, refocus=needs_refocus,
-                                       force_teleport=bool(model.document.get("teleport")))
+                                       directory=child, refocus=needs_refocus)
                 needs_refocus = False
                 details = runner.last_result or {"success": False, "error": "执行结果未保存"}
                 if account is None and not self.dev_only:
@@ -1097,10 +1103,13 @@ class RouteTest(Runtime):
                 planned = sum(point.action == "bottle" for point in model.points)
                 result["bottle_points_planned"] = planned
                 self.log(f"漂流瓶全点位：共 {planned} 个拾取点，拾取成功后继续跑完整条路线。")
+            entry_pose = None
             if force_teleport:
                 teleporter.transport(model.document["teleport"])
+            elif self.start_offset:
+                teleporter.check_start(model)
             else:
-                teleporter.prepare(model)
+                entry_pose = teleporter.prepare(model)
             self.prepare_route(settings, actions, inputs)
             if (actions is not None
                     and any(point.action in {"collect", "insect"} for point in model.points)):
@@ -1108,18 +1117,19 @@ class RouteTest(Runtime):
                 if is_gingerbread_active(self):
                     actions.enable_gingerbread_proximity(reset_baseline=False)
                     self.log("已开启小姜饼人随行，路线中的采集与捕虫点位改为靠近自动完成。", detail=True)
-            self.phase("follow", "正在检查第 1 点并沿路线行走。")
+            self.phase("follow", "正在确认当前位置并沿路线行走。")
             map_mismatch_retries = 2 if model.document.get("teleport") else 0
             mismatch_attempts = 0
             while True:
                 try:
                     with create_navigator(self, teleporter, actions=actions, event=self.event) as navigator:
-                        pose = navigator.follow(model)
+                        pose = navigator.follow(model, entry_pose=entry_pose)
                     break
                 except NavigationMapMismatchError as error:
                     if self.stopped or not map_mismatch_retries:
                         raise
                     mismatch_attempts += 1
+                    entry_pose = None
                     teleporter.retry_after_map_mismatch(
                         model.document["teleport"],
                         error,
