@@ -29,7 +29,6 @@ SHOP_MODAL_UNIT_ROI = [510, 450, 110, 38]
 SHOP_MODAL_LIMIT_ROI = [700, 365, 195, 38]
 SHOP_MODAL_QTY_ROI = [750, 266, 95, 36]
 SHOP_MODAL_TOTAL_ROI = [765, 446, 150, 42]
-# Merged ROI enclosing QTY, LIMIT, UNIT and TOTAL fields on the exchange modal.
 SHOP_MODAL_FIELDS_ROI = [500, 255, 430, 240]
 SHOP_MODAL_MIN_BOX = [678, 271, 28, 28]
 SHOP_MODAL_MINUS_BOX = [717, 271, 28, 28]
@@ -58,6 +57,97 @@ def _parse_ratio(text):
     if not match:
         return None
     return int(match.group(1)), int(match.group(2))
+
+
+def _has_icon_digit_prefix(corrupted, clean):
+    """Return True when `corrupted` prepends leading icon-misread digit(s) onto `clean`."""
+    return (
+        corrupted is not None
+        and clean is not None
+        and corrupted > clean > 0
+        and str(corrupted).endswith(str(clean))
+    )
+
+
+def _strip_currency_icon_roi(image, roi):
+    """Return a sub-ROI shifted past any left-side cyan-blue crystal currency icon.
+
+    At 720p, PP-OCR merges the triangular Summit shard icon (`◢`) with adjacent
+    price or balance digits as a leading `4` (e.g. `<icon> 120` -> `4120`). Warm
+    modal surfaces and brown/white/red digits never carry strong blue dominance
+    (`B >= 130` and `B - R >= 20`), whereas the shard icon forms a compact
+    (`<= 30px`) blue-dominant column cluster immediately to the left of the digits.
+    """
+    if image is None or not hasattr(image, "shape") or len(image.shape) < 3:
+        return list(roi)
+    x, y, w, h = [int(v) for v in roi]
+    ih, iw = image.shape[:2]
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(iw, x + w), min(ih, y + h)
+    cw, ch = x1 - x0, y1 - y0
+    if cw < 24 or ch < 8:
+        return [x0, y0, max(1, cw), max(1, ch)]
+    crop = image[y0:y1, x0:x1]
+    b = crop[:, :, 0].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
+    blue_col_counts = ((b >= 130) & ((b - r) >= 20)).sum(axis=0)
+    valid_cols = np.where(blue_col_counts >= 2)[0]
+    valid_cols = valid_cols[valid_cols < cw - 16]
+    if valid_cols.size == 0:
+        return [x0, y0, cw, ch]
+    start_col = int(valid_cols[0])
+    if start_col > int(cw * 0.65):
+        return [x0, y0, cw, ch]
+    end_col = start_col
+    for col in valid_cols[1:]:
+        col_i = int(col)
+        if col_i - end_col <= 8 and col_i - start_col <= 30:
+            end_col = col_i
+        else:
+            break
+    if int(blue_col_counts[start_col:end_col + 1].sum()) < 4:
+        return [x0, y0, cw, ch]
+    cut = min(cw - 14, end_col + 4)
+    return [x0 + cut, y0, cw - cut, ch]
+
+
+def _reconcile_shop_modal_numbers(unit_price, total_cost, qty, remaining, *, known_unit_price=None):
+    """Cross-check modal unit price, total cost, and quantity using `total == unit * qty`."""
+    if known_unit_price is not None and known_unit_price > 0:
+        if unit_price is None or _has_icon_digit_prefix(unit_price, known_unit_price):
+            unit_price = known_unit_price
+
+    if qty is not None and (qty <= 0 or (remaining is not None and remaining > 0 and qty > remaining)):
+        qty = None
+
+    if qty is not None:
+        if total_cost is not None and total_cost > 0 and total_cost % qty == 0:
+            inferred_unit = total_cost // qty
+            if unit_price is None or _has_icon_digit_prefix(unit_price, inferred_unit):
+                unit_price = inferred_unit
+        if unit_price is not None and unit_price > 0:
+            expected_total = unit_price * qty
+            if total_cost is None or _has_icon_digit_prefix(total_cost, expected_total):
+                total_cost = expected_total
+    else:
+        if _has_icon_digit_prefix(unit_price, total_cost):
+            unit_price = total_cost
+            qty = 1
+        elif _has_icon_digit_prefix(total_cost, unit_price):
+            total_cost = unit_price
+            qty = 1
+        elif (
+            total_cost is not None
+            and unit_price is not None
+            and unit_price > 0
+            and total_cost > 0
+            and total_cost % unit_price == 0
+        ):
+            inferred_qty = total_cost // unit_price
+            if inferred_qty >= 1 and (remaining is None or remaining <= 0 or inferred_qty <= remaining):
+                qty = inferred_qty
+
+    return unit_price, total_cost, qty
 
 
 def count_stage_stars(frame, label_box):
@@ -267,10 +357,16 @@ class Crown(Runtime):
             if item is None:
                 continue
             text = str(getattr(item, "text", "") or "").strip()
-            box = getattr(item, "box", None)
-            if not text or box is None or len(box) < 4:
+            raw_box = getattr(item, "box", None)
+            if not text or raw_box is None:
                 continue
-            rows.append((text, [int(box[0]), int(box[1]), int(box[2]), int(box[3])]))
+            try:
+                coords = [int(v) for v in raw_box]
+            except (TypeError, ValueError):
+                continue
+            if len(coords) < 4:
+                continue
+            rows.append((text, coords[:4]))
         return rows
 
     @staticmethod
@@ -717,13 +813,43 @@ class Crown(Runtime):
                     return
             self.key("menu", 0.35)
 
-    def _read_shop_modal(self, frame=None):
+    def _read_currency_int(self, roi, *, image):
+        clean_roi = _strip_currency_icon_roi(image, roi)
+        value = _parse_int(self.text(clean_roi, image=image))
+        if value is None and clean_roi != list(roi):
+            value = _parse_int(self.text(roi, image=image))
+        return value
+
+    def _shop_confirm_disabled(self, frame=None):
+        """Detect a greyed-out 确认 button on the exchange modal (selected total exceeds balance).
+
+        Enabled golden 确认 buttons (`buttonmiracrownshopconfirm.png`) have warm gold background
+        chroma (`R - B ~ +106`), whereas disabled insufficient-balance buttons render in neutral
+        grey (`R - B` near 0).
+        """
+        image = self.capture() if frame is None else frame
+        if image is None or getattr(image, "size", 0) == 0:
+            return False
+        x, y, w, h = [int(v) for v in self.ui.roi("ButtonMiraCrownShopConfirm")]
+        ih, iw = image.shape[:2]
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(iw, x + w), min(ih, y + h)
+        if x1 <= x0 or y1 <= y0:
+            return False
+        patch = image[y0:y1, x0:x1]
+        bg = patch[patch[:, :, 0] < 215]
+        sample = bg if bg.size > 0 else patch.reshape(-1, 3)
+        mean_rb = float(sample[:, 2].mean() - sample[:, 0].mean())
+        return mean_rb < 25.0
+
+    def _read_shop_modal(self, frame=None, *, known_unit_price=None):
         image = self.capture() if frame is None else frame
         if image is None:
             return None
-        balance = _parse_int(self.text(SHOP_BALANCE_ROI, image=image))
+        balance = self._read_currency_int(SHOP_BALANCE_ROI, image=image)
+        has_pixels = hasattr(image, "shape") and len(image.shape) >= 3
         # Read all 4 modal fields (QTY, LIMIT, UNIT, TOTAL) in one merged OCR pass
-        # and dispatch by box center, falling back to single-ROI OCR only on misses.
+        # and dispatch by box center, stripping left-side crystal shard icons when present.
         rows = self._ocr_roi_rows(SHOP_MODAL_FIELDS_ROI, image=image)
 
         def _collect_field(sub_roi):
@@ -737,39 +863,80 @@ class Crown(Runtime):
             parts.sort(key=lambda item: item[0])
             return " ".join(t for _, t in parts)
 
-        unit_price = _parse_int(_collect_field(SHOP_MODAL_UNIT_ROI))
+        unit_price = None
+        if has_pixels:
+            clean_unit_roi = _strip_currency_icon_roi(image, SHOP_MODAL_UNIT_ROI)
+            if clean_unit_roi != list(SHOP_MODAL_UNIT_ROI):
+                unit_price = _parse_int(self.text(clean_unit_roi, image=image))
         if unit_price is None:
-            unit_price = _parse_int(self.text(SHOP_MODAL_UNIT_ROI, image=image))
+            unit_price = _parse_int(_collect_field(SHOP_MODAL_UNIT_ROI))
+        if unit_price is None:
+            unit_price = self._read_currency_int(SHOP_MODAL_UNIT_ROI, image=image)
+
         limit_ratio = _parse_ratio(_collect_field(SHOP_MODAL_LIMIT_ROI))
         if limit_ratio is None:
             limit_ratio = _parse_ratio(self.text(SHOP_MODAL_LIMIT_ROI, image=image))
-        total_cost = _parse_int(_collect_field(SHOP_MODAL_TOTAL_ROI))
+        remaining = limit_ratio[0] if limit_ratio is not None else None
+
+        total_cost = None
+        if has_pixels:
+            clean_total_roi = _strip_currency_icon_roi(image, SHOP_MODAL_TOTAL_ROI)
+            if clean_total_roi != list(SHOP_MODAL_TOTAL_ROI):
+                total_cost = _parse_int(self.text(clean_total_roi, image=image))
         if total_cost is None:
-            total_cost = _parse_int(self.text(SHOP_MODAL_TOTAL_ROI, image=image))
+            total_cost = _parse_int(_collect_field(SHOP_MODAL_TOTAL_ROI))
+        if total_cost is None:
+            total_cost = self._read_currency_int(SHOP_MODAL_TOTAL_ROI, image=image)
+
         qty = _parse_int(_collect_field(SHOP_MODAL_QTY_ROI))
         if qty is None:
             qty = _parse_int(self.text(SHOP_MODAL_QTY_ROI, image=image))
+
         unit_price = _resolve_unit_price(unit_price, total_cost, qty)
-        if (
-            total_cost is not None
-            and unit_price is not None
-            and unit_price > 0
-            and total_cost > 0
-            and total_cost % unit_price == 0
-        ):
-            qty = total_cost // unit_price
+        unit_price, total_cost, qty = _reconcile_shop_modal_numbers(
+            unit_price,
+            total_cost,
+            qty,
+            remaining,
+            known_unit_price=known_unit_price,
+        )
         return {
             "frame": image,
             "balance": balance,
             "unit_price": unit_price,
-            "remaining": limit_ratio[0] if limit_ratio is not None else None,
+            "remaining": remaining,
             "total_cost": total_cost,
             "qty": qty,
         }
 
-    def _adjust_shop_qty(self, desired, *, remaining=None):
+    def _adjust_shop_qty(
+        self,
+        desired,
+        *,
+        remaining=None,
+        current_qty=1,
+        at_max=False,
+        known_unit_price=None,
+    ):
         """Adjust exchange modal quantity to `desired` with bounded clicks and live verification."""
-        if remaining is not None and desired > remaining // 2 and remaining - desired <= 30:
+        if at_max:
+            max_qty = current_qty if current_qty is not None else remaining
+            if max_qty is not None and desired >= max_qty:
+                pass
+            elif max_qty is not None and 0 < max_qty - desired <= max(1, desired) and max_qty - desired <= 30:
+                for _ in range(max_qty - desired):
+                    if self.stopped or not self.action("Click", target=SHOP_MODAL_MINUS_BOX):
+                        break
+                    self.pause(0.15)
+            else:
+                if not self.action("Click", target=SHOP_MODAL_MIN_BOX):
+                    return
+                self.pause(0.2)
+                for _ in range(min(30, max(0, desired - 1))):
+                    if self.stopped or not self.action("Click", target=SHOP_MODAL_PLUS_BOX):
+                        break
+                    self.pause(0.15)
+        elif remaining is not None and desired > remaining // 2 and remaining - desired <= 30:
             self.require(self.wait_asset("ButtonMiraCrownShopMax", click=True), "未找到最大数量按钮")
             self.pause(0.25)
             for _ in range(remaining - desired):
@@ -777,8 +944,12 @@ class Crown(Runtime):
                     break
                 self.pause(0.15)
         else:
-            info = self._read_shop_modal()
-            cur_qty = (info["qty"] or 1) if info else 1
+            info = self._read_shop_modal(known_unit_price=known_unit_price)
+            cur_qty = (
+                info["qty"]
+                if (info is not None and info["qty"] is not None)
+                else (current_qty or 1)
+            )
             if cur_qty > desired:
                 if not self.action("Click", target=SHOP_MODAL_MIN_BOX):
                     return
@@ -789,12 +960,15 @@ class Crown(Runtime):
                     break
                 self.pause(0.15)
         self.pause(0.25)
-        for _ in range(5):
-            check = self._read_shop_modal()
+        for _ in range(6):
+            check = self._read_shop_modal(known_unit_price=known_unit_price)
             if check is None or self.stopped:
                 return
             c_bal, c_cost, c_qty = check["balance"], check["total_cost"], check["qty"]
-            over_budget = c_bal is not None and c_cost is not None and c_cost > c_bal
+            over_budget = (
+                (c_bal is not None and c_cost is not None and c_cost > c_bal)
+                or self._shop_confirm_disabled(check["frame"])
+            )
             if over_budget or (c_qty is not None and c_qty > desired):
                 if c_qty is not None and c_qty <= 1:
                     return
@@ -841,45 +1015,90 @@ class Crown(Runtime):
         )
         if desired is None or (remaining is not None and desired >= remaining):
             # Either affordable covers the full limit, or limit/price OCR missed:
-            # jump to Max once, then inspect actual max qty and adjust down if over budget.
-            self.require(self.wait_asset("ButtonMiraCrownShopMax", click=True), "未找到最大数量按钮")
-            self.pause(0.3)
-            after_max = self._read_shop_modal()
+            # jump to Max (retrying if the modal's open transition swallowed the click),
+            # then inspect actual max qty and adjust down if over budget.
+            expected_max = desired if desired is not None else remaining
+            after_max = None
+            for _ in range(3):
+                self.require(self.wait_asset("ButtonMiraCrownShopMax", click=True), "未找到最大数量按钮")
+                self.pause(0.3)
+                after_max = self._read_shop_modal(known_unit_price=unit_price)
+                if after_max is None or self.stopped:
+                    break
+                if expected_max is None or expected_max <= 1:
+                    break
+                if after_max["qty"] is not None and after_max["qty"] >= expected_max:
+                    break
+                if self._shop_confirm_disabled(after_max["frame"]):
+                    break
             if after_max is not None:
-                a_bal = after_max["balance"]
+                a_bal = after_max["balance"] if after_max["balance"] is not None else balance
                 a_unit = after_max["unit_price"] or unit_price
+                if a_unit is not None:
+                    unit_price = a_unit
                 a_cost = after_max["total_cost"]
                 a_qty = after_max["qty"]
-                if (
-                    a_bal is not None
-                    and a_cost is not None
-                    and a_cost > a_bal
-                    and a_unit is not None
-                    and a_unit > 0
-                ):
-                    affordable = a_bal // a_unit
-                    if affordable <= 0:
-                        self._close_shop_modal()
-                        self.log(f"“{target}”所需晶石不足（当前 {a_bal}，单价 {a_unit}），跳过。")
-                        return
-                    desired = min(a_qty, affordable) if a_qty is not None else affordable
-                    self._adjust_shop_qty(desired, remaining=a_qty)
+                max_over_budget = (
+                    (a_bal is not None and a_cost is not None and a_cost > a_bal)
+                    or self._shop_confirm_disabled(after_max["frame"])
+                )
+                if max_over_budget:
+                    if a_bal is not None and a_unit is not None and a_unit > 0:
+                        affordable = a_bal // a_unit
+                        if affordable <= 0:
+                            self._close_shop_modal()
+                            self.log(f"“{target}”所需晶石不足（当前 {a_bal}，单价 {a_unit}），跳过。")
+                            return
+                        max_qty = a_qty if a_qty is not None else remaining
+                        desired = min(max_qty, affordable) if max_qty is not None else affordable
+                        self._adjust_shop_qty(
+                            desired,
+                            remaining=max_qty,
+                            current_qty=max_qty,
+                            at_max=True,
+                            known_unit_price=a_unit,
+                        )
+                    else:
+                        step_budget = min(30, max(1, (a_qty or remaining or 10) - 1))
+                        for _ in range(step_budget):
+                            if self.stopped or not self.action("Click", target=SHOP_MODAL_MINUS_BOX):
+                                break
+                            self.pause(0.2)
+                            probe = self._read_shop_modal(known_unit_price=a_unit)
+                            if probe is None or not self._shop_confirm_disabled(probe["frame"]):
+                                break
+                elif desired is not None and a_qty is not None and a_qty < desired:
+                    self._adjust_shop_qty(
+                        desired,
+                        remaining=remaining,
+                        current_qty=a_qty,
+                        known_unit_price=a_unit,
+                    )
         elif desired >= 1:
-            self._adjust_shop_qty(desired, remaining=remaining)
+            self._adjust_shop_qty(
+                desired,
+                remaining=remaining,
+                current_qty=info["qty"] or 1,
+                known_unit_price=unit_price,
+            )
 
-        final = self._read_shop_modal()
+        final = self._read_shop_modal(known_unit_price=unit_price)
         if final is None or self.stopped:
             self._close_shop_modal()
             return
         if (
-            final["balance"] is not None
-            and final["total_cost"] is not None
-            and final["total_cost"] > final["balance"]
+            (final["balance"] is not None
+             and final["total_cost"] is not None
+             and final["total_cost"] > final["balance"])
+            or self._shop_confirm_disabled(final["frame"])
         ):
             self._close_shop_modal()
-            self.log(
-                f"“{target}”晶石不足（当前 {final['balance']}，合计需 {final['total_cost']}），跳过。"
-            )
+            if final["balance"] is not None and final["total_cost"] is not None:
+                self.log(
+                    f"“{target}”晶石不足（当前 {final['balance']}，合计需 {final['total_cost']}），跳过。"
+                )
+            else:
+                self.log(f"“{target}”所需晶石不足，跳过。")
             return
         if desired is not None and final["qty"] is not None and final["qty"] > desired:
             self._close_shop_modal()
