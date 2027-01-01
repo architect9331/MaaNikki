@@ -3129,7 +3129,7 @@ dependencies = [
 
 [[package]]
 name = "mxu"
-version = "2.7.1-maanikki.75"
+version = "2.7.1-maanikki.76"
 dependencies = [
  "axum",
  "base64 0.22.1",
