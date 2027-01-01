@@ -41,6 +41,18 @@ def _parse_int(text):
     return int(match.group(0)) if match else None
 
 
+def _resolve_unit_price(unit_price, total_cost, qty):
+    """Drop a currency icon that OCR read as one leading digit of the unit price.
+
+    The icon sits right next to the number, so 120 can come back as 4120. The
+    modal also shows the quantity and the total, which settle the real price.
+    """
+    if not unit_price or not total_cost or not qty or total_cost % qty:
+        return unit_price
+    actual = total_cost // qty
+    return actual if str(unit_price)[1:] == str(actual) else unit_price
+
+
 def _parse_ratio(text):
     match = re.search(r"(\d+)\s*[/／]\s*(\d+)", text or "")
     if not match:
@@ -735,6 +747,9 @@ class Crown(Runtime):
         if total_cost is None:
             total_cost = _parse_int(self.text(SHOP_MODAL_TOTAL_ROI, image=image))
         qty = _parse_int(_collect_field(SHOP_MODAL_QTY_ROI))
+        if qty is None:
+            qty = _parse_int(self.text(SHOP_MODAL_QTY_ROI, image=image))
+        unit_price = _resolve_unit_price(unit_price, total_cost, qty)
         if (
             total_cost is not None
             and unit_price is not None
@@ -743,8 +758,6 @@ class Crown(Runtime):
             and total_cost % unit_price == 0
         ):
             qty = total_cost // unit_price
-        elif qty is None:
-            qty = _parse_int(self.text(SHOP_MODAL_QTY_ROI, image=image))
         return {
             "frame": image,
             "balance": balance,
