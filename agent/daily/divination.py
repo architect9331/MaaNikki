@@ -531,6 +531,16 @@ class Divination:
             self.pause(.08 if hits else .22)
         raise NavigationError(reason)
 
+    def _talk_prompt_at_stall(self, locator):
+        main = self.rt.hit(MAIN, image=self.image) or world_icons(self.gray)
+        pose = nearby_pose(locator, self.image, WALK.points[-1], 7) if main else None
+        if not pose:
+            return False
+        return bool(
+            prompt(self.gray)
+            or self.rt.text(list(TALK_ROI), r"^\s*[A-Za-z]?\s*对\s*话\s*$", image=self.image)
+        )
+
     def enter(self, inputs):
         locator = Locator(STREET)
         self.capture()
@@ -538,6 +548,33 @@ class Divination:
                 and near(locator, self.image, WALK.points[-1], 7)):
             self.travel(locator, inputs)
         self.approach(locator)
+        for retry in range(3):
+            try:
+                self.wait(
+                    "希比娅对话或水晶球",
+                    lambda g: crystal(g) or dialogue(g),
+                    seconds=3.5 if retry < 2 else 8,
+                    allow_tutorial=True,
+                )
+                break
+            except NavigationError:
+                if retry == 2:
+                    raise
+                self.capture()
+                if crystal(self.gray) or dialogue(self.gray):
+                    break
+                if not self._talk_prompt_at_stall(locator):
+                    self.wait("希比娅对话或水晶球", lambda g: crystal(g) or dialogue(g), allow_tutorial=True)
+                    break
+                self.pause(.16)
+                self.capture()
+                if crystal(self.gray) or dialogue(self.gray):
+                    break
+                if not self._talk_prompt_at_stall(locator):
+                    self.wait("希比娅对话或水晶球", lambda g: crystal(g) or dialogue(g), allow_tutorial=True)
+                    break
+                self.rt.log(f"真真占卜：对话交互未生效，重试（第 {retry + 2}/3 次）。", detail=True)
+                self.interact()
         chosen = False
         continued = False
         for _ in range(20):

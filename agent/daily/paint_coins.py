@@ -234,6 +234,20 @@ class PaintCoins:
     def stall_pose(self, locator):
         return nearby_pose(locator, self.image, STALL, STALL.radius)
 
+    def _talk_prompt_at_stall(self, locator):
+        pose = self.stall_pose(locator) if self.world() else None
+        if not pose:
+            return False
+        has_talk = (
+            find_dialogue(self.gray, "talk", TALK_ROI)
+            or self.rt.text(list(TALK_ROI), r"^\s*[A-Za-z]?\s*对\s*话\s*$", image=self.image)
+        )
+        if not has_talk:
+            return False
+        if math.hypot(pose.x - STALL.x, pose.y - STALL.y) > 4 and not npc_visible(self.gray):
+            return False
+        return True
+
     def approach(self, locator):
         self.stage = "巴赛勒对话提示"
         pending = target = previous_distance = None
@@ -355,18 +369,40 @@ class PaintCoins:
         return self.wait("地下·锈舌巷落点", lambda g: "spire" if location(g) == "spire" else None, 55)
 
     def enter(self, kind, button, inputs):
-        if kind in ("map", "teleport", "world"):
-            locator = Locator(ALLEY)
-            if self.travel(kind, button, inputs, locator) == "spire":
-                self.walk(locator, inputs)
-            self.approach(locator)
-
         def page(gray):
             if progress(gray) == 0:
                 return "game"
             if dialogue_active(gray):
                 return "choice" if start_choice(gray) else "line"
             return None
+
+        if kind in ("map", "teleport", "world"):
+            locator = Locator(ALLEY)
+            if self.travel(kind, button, inputs, locator) == "spire":
+                self.walk(locator, inputs)
+            self.approach(locator)
+            for retry in range(3):
+                try:
+                    self.wait("巴赛勒对话或彩桶", page, 4 if retry < 2 else 24)
+                    break
+                except ScreenTimeout:
+                    if retry == 2:
+                        raise
+                    self.capture()
+                    if page(self.gray) is not None:
+                        break
+                    if not self._talk_prompt_at_stall(locator):
+                        self.wait("巴赛勒对话或彩桶", page, 24)
+                        break
+                    self.pause(.16)
+                    self.capture()
+                    if page(self.gray) is not None:
+                        break
+                    if not self._talk_prompt_at_stall(locator):
+                        self.wait("巴赛勒对话或彩桶", page, 24)
+                        break
+                    self.log(f"等待巴赛勒对话时仍在摊位前，已重试交互（第 {retry + 2}/3 次）。")
+                    self.interact()
 
         def after_start(gray):
             state = page(gray)
