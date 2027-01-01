@@ -819,6 +819,8 @@ class RouteActions:
                     self.navigator.face_heading(heading, tolerance=10)
                 ok = True
             except NavigationError as error:
+                if point.params.get("required") is True:
+                    raise
                 # 到店转向失败不能中断路线，否则后面的购买流程接不上。
                 self.event({"type": "face_failed", "heading": heading, "reason": str(error)})
                 self.rt.log(f"转向 {heading} 度未完成，继续路线：{error}", detail=True)

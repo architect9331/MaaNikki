@@ -13,6 +13,7 @@ from maa.custom_action import CustomAction
 from client_config import logs_dir, parse_custom_param
 from registration import agent_action
 from task_control import ForegroundChanged, GameWindowClosed, TaskStopped, active_session, task_time as time
+from daily import beast_parade
 from daily.runtime import Executors, ROOT
 from daily.ui import find_expired_notice_confirm_box, find_network_notice_confirm_box
 from game_view import ALLOWED_FRAME_SIZES, GameFrameSizeError, is_clipped_game_frame, require_game_frame
@@ -932,6 +933,11 @@ class StartGameAction(CustomAction):
                     entered = max(0, entered - 1)
                     entry_hidden_since = None
                 continue
+            elif not main and beast_parade.reward_visible(cur_frame):
+                runtime.log("检测到萌兽排排走奖励，正在关闭奖励并退出结算。")
+                if beast_parade.close_reward_and_exit(runtime, runtime._focus_generation) and runtime.main():
+                    return complete()
+                return incomplete("未能从萌兽排排走奖励页返回游戏主页")
             elif reward:
                 if not close_reward():
                     return incomplete()
@@ -1000,6 +1006,12 @@ class StartGameAction(CustomAction):
                     return complete()
                 return incomplete()
             elif not enter and not login:
+                exit_box = beast_parade.result_exit_box(cur_frame)
+                if exit_box:
+                    runtime.log("检测到萌兽排排走结算页，先退出到选关页，再继续启动流程。")
+                    if beast_parade.exit_to_menu(runtime, runtime._focus_generation, exit_box) and runtime.main():
+                        return complete()
+                    return incomplete("未能从萌兽排排走结算页返回游戏主页")
                 if (update_waiting or (intro_logged and not entered)
                         or time.monotonic() < transition_grace_until
                         or runtime.ui.asset("IconUILoading", image=cur_frame, threshold=.99)):

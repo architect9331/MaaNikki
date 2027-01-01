@@ -435,6 +435,7 @@ class RouteTest(Runtime):
     dev_only = True
     label = "路线测试"
     default_mode = "movement"
+    teleporter_type = None
 
     def telemetry_mode(self, mode):
         return f"test_{mode}"
@@ -1082,7 +1083,7 @@ class RouteTest(Runtime):
                 inputs.check()
             self.navigation_inputs = inputs
             self.event({"type": "window_ready", **inputs.focus_details()})
-            teleporter = TestTeleporter(self, locator, self.event, inputs)
+            teleporter = (self.teleporter_type or TestTeleporter)(self, locator, self.event, inputs)
             if mode == "home" or any(point.action for point in model.points):
                 # The trial has no daily quota: every bottle stop must run.
                 executor = {"home": "home", "bottle": "bottle_test"}.get(mode, "navigation")

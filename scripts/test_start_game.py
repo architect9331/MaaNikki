@@ -154,6 +154,28 @@ def start(game, timeout=120):
 
 
 class StartupTests(unittest.TestCase):
+    def test_startup_continues_from_beast_menu_to_home(self):
+        game = FakeGame("victory")
+        game.main = Mock(return_value=True)
+        box = [609, 455, 62, 36]
+        with patch.object(start_game.beast_parade, "result_exit_box", return_value=box), \
+                patch.object(start_game.beast_parade, "_wait_for_menu", return_value=True) as wait:
+            self.assertTrue(start(game))
+        game.ui.click_box.assert_called_once_with(box, focus_generation=0)
+        wait.assert_called_once_with(game, 0)
+        game.main.assert_called_once_with()
+        self.assertEqual(game.sent, [])
+
+    def test_beast_reward_uses_its_own_exit_sequence(self):
+        game = FakeGame("reward")
+        game.main = Mock(return_value=True)
+        with patch.object(start_game.beast_parade, "reward_visible", return_value=True), \
+                patch.object(start_game.beast_parade, "close_reward_and_exit", return_value=True) as close:
+            self.assertTrue(start(game))
+        close.assert_called_once_with(game, 0)
+        game.main.assert_called_once_with()
+        self.assertEqual(game.sent, [])
+
     def test_stalled_reward_gets_one_press(self):
         game = FakeGame("reward", stall=3.5)
         self.assertTrue(start(game))

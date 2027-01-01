@@ -1,0 +1,29 @@
+{
+  "schema_version": 3,
+  "id": "beast_parade",
+  "title": "安眠之林 · 萌兽排排走",
+  "map": "miraland",
+  "teleport": {
+    "name": "安眠之林",
+    "province": "伊赞之土",
+    "region": "巨木之森",
+    "x": 4069.368,
+    "y": 9156.471
+  },
+  "start_radius": 6,
+  "timeout": 900,
+  "points": [
+    {"x": 4069.93, "y": 9155.17, "radius": 1, "jump": false},
+    {"x": 4049.28, "y": 9119.33, "radius": 1, "jump": false},
+    {"x": 4040.38, "y": 9087.62, "radius": 0.6, "jump": false},
+    {"x": 4066.44, "y": 9101.05, "radius": 0.6, "jump": false},
+    {"x": 4080.82, "y": 9103.77, "radius": 0.6, "jump": false},
+    {"x": 4094.47, "y": 9103.65, "radius": 1, "jump": false},
+    {"x": 4089.85, "y": 9111.03, "radius": 0.6, "jump": false},
+    {
+      "x": 4089.85, "y": 9111.03, "radius": 0.6, "jump": false,
+      "action": "face",
+      "params": {"facing_heading": 217.94, "required": true}
+    }
+  ]
+}
