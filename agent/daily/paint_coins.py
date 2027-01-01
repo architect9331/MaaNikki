@@ -9,7 +9,9 @@ from account_state import AccountState, period_key
 from navigation.models import MapSpec, NavigationError, Point, Route
 from navigation.vision import Locator
 from task_control import TaskStopped, task_time as time
-from .divination import TALK_ROI, nearby_pose, prompt, world_icons
+from . import beast_parade
+from .divination import nearby_pose, world_icons
+from .divination_board import find as find_dialogue
 from .paint_board import (
     CANS, BudgetPrompt, Result, amount, budget_button, budget_roi, confirm_button,
     find, highlighted, npc_visible, progress, ready, result, round_end,
@@ -22,6 +24,9 @@ MAIN = "MaaNikki_MainDetected"
 ALLEY = MapSpec("paint", "地下·锈舌巷", ROOT / "resource/navigation/paint.png",
                 1., 288, 288, position_score_floor=.68)
 STALL = Point(104.5, 147.35, 6.5)
+# At the counter the interaction prompt can follow 巴赛勒 to the bottom
+# edge (observed at y=654). Only look for it after confirming the stall pose.
+TALK_ROI = (0, 0, 1280, 720)
 # Hand off to prompt-guided steps on either side of the counter. The whole
 # arrival circle is within four minimap units of the stall.
 ARRIVAL = Point(104, 147.25, 3.4)
@@ -172,6 +177,8 @@ class PaintCoins:
             return selected
         if self.world():
             return "world", None
+        if beast_parade.menu_visible(self.image):
+            return "beast_menu", None
         return None
 
     def walk(self, locator, inputs):
@@ -209,8 +216,8 @@ class PaintCoins:
             pose = self.stall_pose(locator) if self.world() else None
             if not pose:
                 pending = None
-            elif prompt(self.gray) or self.rt.text(list(TALK_ROI), r"^\s*[A-Za-z]?\s*对\s*话\s*$",
-                                                   image=self.image):
+            elif find_dialogue(self.gray, "talk", TALK_ROI) or self.rt.text(
+                    list(TALK_ROI), r"^\s*[A-Za-z]?\s*对\s*话\s*$", image=self.image):
                 # The counter can occlude the name. Never walk past a prompt.
                 if math.hypot(pose.x - STALL.x, pose.y - STALL.y) > 4 and not npc_visible(self.gray):
                     pending = None
@@ -527,6 +534,13 @@ class PaintCoins:
                 self.log("跟随后台运行设置，选桶时会短暂借用鼠标，请勿最小化游戏。")
             with self.rt.input_guard() as inputs:
                 kind, value = self.wait("大世界、巴赛勒或彩桶新局", self.entry)
+                if kind == "beast_menu":
+                    self.stage = "从萌兽选关页返回大世界"
+                    self.log("已识别萌兽排排走选关页，正在返回大世界。")
+                    self.fresh()
+                    if not self.rt.main() or self.rt.stopped:
+                        raise NavigationError("未能确认返回大世界")
+                    kind = "world"
                 account = None
                 key = period_key("paint_coins")
                 if kind == "world":

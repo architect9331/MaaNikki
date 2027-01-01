@@ -91,10 +91,10 @@ def budget_roi(gray):
 
 
 def npc_visible(gray):
-    # The overhead label shrinks with distance.
+    # The overhead label ranges from 42 px to about 96 px at the counter.
     ref = template("name")
     return any(match(gray[60:320, 90:1180], cv2.resize(ref, (w, round(w/2.7))))[0] > .75
-               for w in (42, 44, 48, 54))
+               for w in (42, 44, 48, 54, 60, 66, 72, 78, 84, 90, 96))
 
 
 def _question_pairs():
