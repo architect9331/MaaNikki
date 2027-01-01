@@ -1,7 +1,7 @@
 """Offline farming regressions. Run with python -B scripts/test_jusen_dock_farm.py."""
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch, call
+from unittest.mock import DEFAULT, Mock, patch, call
 import sys
 import tempfile
 import math
@@ -147,10 +147,13 @@ class FarmingTests(unittest.TestCase):
             setattr(rt, name, Mock())
         rt.background_mode = lambda: False
         rt.recognize = Mock(return_value=SimpleNamespace(hit=True))
+        # The default farm fixture already has the staff and cannot also show 铳.
+        rt.recognize.side_effect = lambda node, fields=None, image=None: (
+            SimpleNamespace(hit=False) if (fields or {}).get("expected") == "^铳$" else DEFAULT)
         rt._inspect_drops_and_caps = Mock()
         self.pose = SimpleNamespace(x=3768.12, y=9573.38, heading=359, heading_confidence=0.9)
         rt._locate_camp = Mock(return_value=self.pose)
-        rt.capture = Mock(return_value=object())
+        rt.capture = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
         self.animation = self.enterContext(patch.object(farm, "DragonAnimation")).return_value
         self.ready = self.enterContext(patch.object(farm, "burst_ready", return_value=True))
         rt.ui.network_notice_box.return_value = None
@@ -181,6 +184,28 @@ class FarmingTests(unittest.TestCase):
         for method in (self.rt._run_approach_route, self.rt._run_batch_reset,
                        self.rt._enter_jihua_realm, self.rt._execute_combat_burst):
             method.assert_not_called()
+
+    def test_one_initial_scan_finds_both_caps_before_changing_suit(self):
+        rows = [SimpleNamespace(text=text, box=box) for text, box in [
+            ("今日噗灵获取已达上限", [790, 80, 220, 25]),
+            ("今日丝线获取已达上限", [810, 126, 203, 25])]]
+        self.rt.recognize.return_value = SimpleNamespace(hit=True, filtered_results=rows)
+        self.assertTrue(self.rt.run({"suit": "shadow", "stop_mode": "both_cap"}))
+        self.rt.recognize.assert_called_once()
+        self.assertEqual(self.rt.recognize.call_args.args[1]["roi"], [0, 0, 1280, 720])
+        self.rt._run_approach_route.assert_not_called()
+        self.rt._sync_bling_balance.assert_not_called()
+        self.rt._enter_jihua_realm.assert_not_called()
+
+    def test_initial_scan_ignores_generic_caps_and_respects_rounds_only(self):
+        rows = [SimpleNamespace(text=text, box=[420, 80, 125, 25]) for text in
+                ["今日经验已达上限", "噗灵×500", "今日心得已达上限噗灵×500", "今日丝线获取已达上限"]]
+        self.rt.recognize.return_value = SimpleNamespace(hit=True, filtered_results=rows)
+        stats = dict(bling_capped=False, thread_capped=False, generic_capped=False)
+        self.assertFalse(self.rt._initial_caps("both_cap", stats))
+        self.assertEqual(stats, dict(bling_capped=False, thread_capped=True, generic_capped=False))
+        self.assertFalse(self.rt._initial_caps("rounds_only", stats))
+        self.rt.recognize.assert_called_once()
 
     def test_delayed_loading_interrupts_transient_world_hud(self):
         rt = self.rt
@@ -449,12 +474,52 @@ class FarmingTests(unittest.TestCase):
 
         rt._run_approach_route.side_effect = route
         rt._enter_jihua_realm.side_effect = lambda: events.append("realm") or "entered"
-        rt._execute_shadow_charge = Mock()
+        rt._execute_shadow_charge = Mock(side_effect=lambda *args, **kw: events.append("charge"))
         with patch.object(rt, "_apply_plan", side_effect=lambda *args, **kw: events.append("plan")), patch.object(
             farm.shadow_staff, "ensure_element", side_effect=lambda *args: events.append("element")
         ):
             self.assertTrue(rt.run({"suit": "shadow", "rounds": 1}))
-        self.assertEqual(events, ["locate", "teleport", "plan", "element", "route", "locate", "realm"])
+        self.assertEqual(events, ["locate", "teleport", "plan", "element", "route", "locate", "charge"])
+        rt._exit_jihua_to_camp.assert_not_called()
+        self.assertFalse(rt._execute_shadow_charge.call_args.kwargs["open_calendar"])
+        rt._inspect_drops_and_caps.assert_called_once()
+        self.assertEqual(farm.write_json.call_args.args[1]["completed_rounds"], 1)
+
+    def test_goddess_approach_clears_first_then_refreshes_once_per_remaining_round(self):
+        rt = self.rt
+        events = []
+        camp = SimpleNamespace(x=farm.CAMP_FIGHT_X, y=farm.CAMP_FIGHT_Y)
+        rt._locate_camp.side_effect = [None, camp]
+        rt._run_approach_route.side_effect = lambda name, *, setup: setup() or True
+        rt._enter_jihua_realm.side_effect = lambda: events.append("enter") or "entered"
+        rt._exit_jihua_to_camp.side_effect = lambda *_: events.append("exit") or True
+        rt._execute_combat_burst.side_effect = lambda *a, **kw: events.append("attack")
+        self.assertTrue(rt.run({"rounds": 3, "batch_size": 2}))
+        self.assertEqual(events, ["attack", "enter", "exit", "attack", "enter", "exit", "attack"])
+        self.assertEqual(farm.write_json.call_args.args[1]["completed_rounds"], 3)
+        rt._run_batch_reset.assert_called_once()
+
+    def test_first_clear_cap_stops_without_realm_or_extra_round(self):
+        rt = self.rt
+        rt._locate_camp.side_effect = [None, SimpleNamespace(x=farm.CAMP_FIGHT_X, y=farm.CAMP_FIGHT_Y)]
+        rt._run_approach_route.side_effect = lambda name, *, setup: setup() or True
+        rt._execute_combat_burst.side_effect = lambda *a, stats, **kw: stats.update(bling_capped=True)
+        self.assertTrue(rt.run({"rounds": 3, "stop_mode": "bling_cap"}))
+        rt._enter_jihua_realm.assert_not_called()
+        rt._execute_combat_burst.assert_called_once()
+        result = farm.write_json.call_args.args[1]
+        self.assertEqual((result["completed_rounds"], result["stop_reason"]), (1, "daily_cap_reached"))
+
+    def test_manual_goddess_start_at_camp_still_refreshes_first(self):
+        rt = self.rt
+        rt._locate_camp.return_value = SimpleNamespace(x=farm.CAMP_FIGHT_X, y=farm.CAMP_FIGHT_Y)
+        events = []
+        rt._enter_jihua_realm.side_effect = lambda: events.append("enter") or "entered"
+        rt._exit_jihua_to_camp.side_effect = lambda *_: events.append("exit") or True
+        rt._execute_combat_burst.side_effect = lambda *a, **kw: events.append("attack")
+        self.assertTrue(rt.run({"navigate": False, "rounds": 1}))
+        rt._run_approach_route.assert_not_called()
+        self.assertEqual(events, ["enter", "exit", "attack"])
 
     def test_shadow_missing_camp_never_switches_element(self):
         self.rt._locate_camp.return_value = None
@@ -482,12 +547,74 @@ class FarmingTests(unittest.TestCase):
             icon[farm.shadow_staff._ELEMENT > 0] = color
             self.assertGreaterEqual(farm.shadow_staff.element_score(frame), 0.60)
 
-    def test_shadow_staff_already_selected_does_not_reclick(self):
+    def test_shadow_staff_without_list_icon_never_clicks_blindly(self):
         rt = self.rt
+        rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(
+            hit=fields["expected"] in ("^漂浮$", "^法杖$", "^世界$"))
         frame = np.full((720, 1280, 3), 100, np.uint8)
         rt.capture.return_value = frame
         farm.shadow_staff.select_staff(rt)
         self.assertEqual([c.args[0] for c in rt.ui.click_box.call_args_list], [[152, 304]])
+
+    def test_shadow_staff_clicks_visible_choice_even_when_left_slot_matches(self):
+        rt = self.rt
+        staff = farm.shadow_staff
+        rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(
+            hit=fields["expected"] in ("^漂浮$", "^世界$"))
+        icon = np.clip(120 + staff._staff_templates()[0], 0, 255).astype(np.uint8)
+        left = np.full((720, 1280, 3), 120, np.uint8)
+        left[277:331, 125:179] = icon[:, :, None]
+        both = left.copy()
+        both[128:182, 1077:1131] = icon[:, :, None]
+        rt.ui.wait_page.side_effect = lambda check: check()
+        for delay in (0, 2):
+            with self.subTest(delay=delay):
+                rt.capture.side_effect = [left] + [left] * delay + [both, left]
+                rt.ui.click_box.reset_mock()
+                rt.ui.wait_page.reset_mock()
+                staff.select_staff(rt)
+                self.assertEqual([c.args[0] for c in rt.ui.click_box.call_args_list],
+                                 [[152, 304], [1104, 155]])
+                rt.ui.wait_page.assert_called_once()
+
+    def test_shadow_gun_remaining_after_staff_click_prevents_save(self):
+        rt = self.rt
+        staff = farm.shadow_staff
+        icon = np.clip(120 + staff._staff_templates()[0], 0, 255).astype(np.uint8)
+        frame = np.full((720, 1280, 3), 120, np.uint8)
+        frame[128:182, 1077:1131] = icon[:, :, None]
+        rt.capture.return_value = frame
+        # Even a spurious left-slot match must not override an explicit 铳 label.
+        rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(
+            hit=fields["expected"] in ("^漂浮$", "^法杖$")
+            or (fields["expected"] == "^铳$" and fields["only_rec"]))
+        rt.ui.wait_page.side_effect = lambda check: check()
+        with patch.object(rt, "_open_farm_plan"), self.assertRaisesRegex(NavigationError, "取消保存"):
+            rt._apply_plan(Mock(), 0, shadow=True)
+        self.assertEqual([c.args[0] for c in rt.ui.click_box.call_args_list],
+                         [[152, 304], [1104, 155]])
+        rt.ui.asset.assert_not_called()
+        rt.ui.click_asset.assert_not_called()
+
+    def test_shadow_gun_reopens_attack_list_then_confirms_staff_before_save(self):
+        rt = self.rt
+        staff = farm.shadow_staff
+        gun = np.full((720, 1280, 3), 120, np.uint8)
+        listing = gun.copy()
+        listing[128:182, 1077:1131] = np.clip(
+            120 + staff._staff_templates()[0], 0, 255).astype(np.uint8)[:, :, None]
+        equipped = gun.copy()
+        rt.capture.side_effect = [gun] * 5 + [listing, equipped, equipped, equipped]
+        rt.recognize.side_effect = lambda node, fields, image: SimpleNamespace(
+            hit=fields["expected"] in ("^漂浮$", "^法杖$")
+            or (fields["expected"] == "^全部$" and image is gun)
+            or (fields["expected"] == "^铳$" and image is not equipped))
+        rt.ui.wait_page.side_effect = lambda check: check()
+        rt.ui.asset.return_value = [150, 660]
+        with patch.object(rt, "_open_farm_plan"):
+            rt._apply_plan(Mock(), 0, shadow=True)
+        self.assertEqual([c.args[0] for c in rt.ui.click_box.call_args_list],
+                         [[152, 304], [152, 304], [1104, 155], [150, 660]])
 
     def test_shadow_shields_before_each_turn_and_checks_element_once(self):
         self.rt._nudge_to_point = Mock()

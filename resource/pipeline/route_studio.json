@@ -86,6 +86,15 @@
     "pre_delay": 0,
     "post_delay": 0
   },
+  "MaaNikki_BeastParade": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.beast_parade",
+    "custom_action_param": {"navigate": true, "rounds": 83, "duration_seconds": 28, "first_click_delay": 0},
+    "pre_delay": 0,
+    "post_delay": 0,
+    "next": []
+  },
   "MaaNikki_MinigameBling": {
     "recognition": "DirectHit",
     "action": "Custom",

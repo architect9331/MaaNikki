@@ -1,0 +1,118 @@
+{
+  "task": [
+    {
+      "name": "beast_parade",
+      "label": "萌兽排排走 VIII",
+      "entry": "MaaNikki_BeastParade",
+      "group": ["daily", "periodic"],
+      "default_check": false,
+      "description": "自动连刷，单局 1950 噗灵，无消耗。需先完成前置任务「巨兽养成」。支持自动跑图和满额自动停止。前台运行，支持 1600×900、1920×1080、2560×1440。",
+      "option": ["BeastParadeTarget", "BeastParadeDuration", "BeastParadeFirstClickDelay", "BeastParadeStart"]
+    }
+  ],
+  "option": {
+    "BeastParadeTarget": {
+      "type": "select",
+      "label": "刷取目标",
+      "default_case": "Full160k",
+      "cases": [
+        {
+          "name": "Full160k",
+          "label": "16 万噗灵（每日上限）",
+          "pipeline_override": {
+            "MaaNikki_BeastParade": {"custom_action_param": {"rounds": 83}}
+          }
+        },
+        {
+          "name": "Full120k",
+          "label": "12 万噗灵（丝线已刷满）",
+          "pipeline_override": {
+            "MaaNikki_BeastParade": {"custom_action_param": {"rounds": 62}}
+          }
+        },
+        {
+          "name": "CustomRounds",
+          "label": "自定义局数",
+          "option": ["BeastParadeRounds"]
+        }
+      ]
+    },
+    "BeastParadeRounds": {
+      "type": "input",
+      "layout": "inline",
+      "label": "自定义局数",
+      "inputs": [
+        {
+          "name": "rounds",
+          "label": "局数",
+          "default": "1",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]*$",
+          "pattern_msg": "请输入大于 0 的整数局数。"
+        }
+      ],
+      "pipeline_override": {
+        "MaaNikki_BeastParade": {"custom_action_param": {"rounds": "{rounds}"}}
+      }
+    },
+    "BeastParadeDuration": {
+      "type": "input",
+      "layout": "inline",
+      "label": "每局点击总时长（秒）",
+      "description": "首局验证通过后生效。若有漏点，可适当调长。",
+      "inputs": [
+        {
+          "name": "duration_seconds",
+          "label": "秒",
+          "default": "28",
+          "pipeline_type": "string",
+          "verify": "^([1-9][0-9]*(\\.[0-9]+)?|0\\.0*[1-9][0-9]*)$",
+          "pattern_msg": "请输入大于 0 的秒数。"
+        }
+      ],
+      "pipeline_override": {
+        "MaaNikki_BeastParade": {"custom_action_param": {"duration_seconds": "{duration_seconds}"}}
+      }
+    },
+    "BeastParadeFirstClickDelay": {
+      "type": "input",
+      "layout": "inline",
+      "label": "首击延时（秒）",
+      "description": "开启挑战后到首次点击的等待时间。填 0 自动调整。",
+      "inputs": [
+        {
+          "name": "first_click_delay",
+          "label": "秒",
+          "default": "0",
+          "pipeline_type": "string",
+          "verify": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "pattern_msg": "请输入非负秒数，例如 2.36。填 0 表示自动。"
+        }
+      ],
+      "pipeline_override": {
+        "MaaNikki_BeastParade": {"custom_action_param": {"first_click_delay": "{first_click_delay}"}}
+      }
+    },
+    "BeastParadeStart": {
+      "type": "select",
+      "label": "起点方式",
+      "default_case": "Auto",
+      "cases": [
+        {
+          "name": "Auto",
+          "label": "自动跑图并选关（支持美鸭梨、大世界）",
+          "pipeline_override": {
+            "MaaNikki_BeastParade": {"custom_action_param": {"navigate": true}}
+          }
+        },
+        {
+          "name": "Board",
+          "label": "从选关页、棋盘或结算页继续",
+          "pipeline_override": {
+            "MaaNikki_BeastParade": {"custom_action_param": {"navigate": false}}
+          }
+        }
+      ]
+    }
+  }
+}

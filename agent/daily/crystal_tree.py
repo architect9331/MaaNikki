@@ -133,19 +133,20 @@ class CrystalTree(Starsea):
         return state
 
     def follow(self, teleporter, route):
-        teleporter.prepare(route)
+        entry_pose = teleporter.prepare(route)
         checkpoint = route.document.get("teleport")
         map_mismatch_retries = 2 if checkpoint else 0
         mismatch_attempts = 0
         while True:
             try:
                 with create_navigator(self.rt, teleporter, event=self.events.append) as nav:
-                    nav.follow(route)
+                    nav.follow(route, entry_pose=entry_pose)
                 break
             except NavigationMapMismatchError as error:
                 if self.rt.stopped or not map_mismatch_retries:
                     raise
                 mismatch_attempts += 1
+                entry_pose = None
                 teleporter.retry_after_map_mismatch(
                     checkpoint,
                     error,

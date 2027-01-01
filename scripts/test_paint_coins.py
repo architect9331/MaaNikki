@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 from account_state import period_key
 from client_config import read_json
+from daily import beast_parade
 from daily.paint_board import CANS, amount, budget_button, confirm_button, progress, result, template
 from daily.paint_coins import ENTRY, MAX_STALLED, MAX_STEPS, STALL, WALK, PaintCoins, ScreenTimeout
 from daily.divination_board import template as dialogue_template
@@ -117,6 +118,44 @@ class TaskTests(unittest.TestCase):
 
 
 class MapTests(unittest.TestCase):
+    def test_leave_verified_beast_menu_before_starting_paint(self):
+        menu = frame()
+        with np.load(beast_parade.MENU_REFERENCE) as tiles:
+            for name in ("menu", "normal"):
+                x, y = beast_parade.MENU_ORIGINS[name]
+                tile = tiles[name]
+                h, w = tile.shape
+                menu[y:y+h, x:x+w] = tile[:, :, None]
+        for returned in (True, False):
+            rt = runtime([menu]*2)
+            rt.hit.return_value = False
+            rt.main.return_value = returned
+            game = PaintCoins(rt, {})
+            with patch("daily.paint_coins.AccountState.for_runtime") as account, \
+                    patch.object(game, "enter", return_value=0) as enter, \
+                    patch.object(game, "play", return_value=1000):
+                account.return_value.load.return_value = {"observations": {}}
+                self.assertEqual(game.run(), returned)
+                rt.main.assert_called_once()
+                if returned:
+                    self.assertEqual(enter.call_args.args[:2], ("world", None))
+                else:
+                    enter.assert_not_called()
+                    account.assert_not_called()
+
+    def test_beast_title_alone_does_not_trigger_exit(self):
+        im = frame()
+        with np.load(beast_parade.MENU_REFERENCE) as tiles:
+            x, y = beast_parade.MENU_ORIGINS["menu"]
+            tile = tiles["menu"]
+            im[y:y+tile.shape[0], x:x+tile.shape[1]] = tile[:, :, None]
+        rt = runtime([im])
+        rt.hit.return_value = False
+        game = PaintCoins(rt, {})
+        game.capture()
+        self.assertIsNone(game.entry(game.gray))
+        rt.main.assert_not_called()
+
     def test_project_after_pan_and_require_pin(self):
         for dx, dy in ((-103, -370), (0, 0), (-68, 42)):
             im = city(dx, dy)
@@ -140,6 +179,18 @@ class MapTests(unittest.TestCase):
         self.assertIsNone(visible_pin(im, im[:, :, 0]))
         im[690:697, 76:94] = (78, 156, 215)
         self.assertIsNone(zoom_level(im))
+
+    def test_translucent_alley_row_requires_name_and_spire_on_same_line(self):
+        gray = frame(("city_row", 851, 373))[:, :, 0]
+        gray[373:397, 851:901] = 45  # Map marker obscures 地下·.
+        self.assertIsNone(selection(gray))
+        icon = cv2.resize(template("alley_pin"), (17, 23))
+        gray[421:444, 821:838] = icon
+        self.assertIsNone(selection(gray))
+        gray[373:396, 821:838] = icon
+        self.assertEqual(selection(gray), ("map", (910, 385)))
+        gray[373:397, 901:970] = 45
+        self.assertIsNone(selection(gray))
 
     def test_cross_region_relocates_after_drag_and_confirms_landing(self):
         row = frame(("city_row", 851, 373))
@@ -316,6 +367,37 @@ class StallTests(unittest.TestCase):
         rt.key.assert_called_once_with("interact", .4)
         rt.hold.assert_not_called()
         rt.text.assert_not_called()
+
+    def test_bottom_edge_prompt_at_counter_stops_before_moving(self):
+        im = frame()
+        talk = dialogue_template("talk")
+        im[644:644+talk.shape[0], 324:324+talk.shape[1]] = talk[:, :, None]
+        # Close-up label; at the outer edge of the stall a name is required.
+        im[210:246, 238:334] = cv2.resize(template("name"), (96, 36))[:, :, None]
+        for x in (104.2, 109.0):
+            rt = runtime([im]*2)
+            rt.text.return_value = ""
+            locator = self._mock_locator()
+            locator.locate.return_value = Pose(x, 150.3, .94, .09, 204, 1)
+            PaintCoins(rt, {}).approach(locator)
+            rt.key.assert_called_once_with("interact", .4)
+            rt.hold.assert_not_called()
+            rt.text.assert_not_called()
+
+    def test_bottom_prompt_ocr_fallback_and_distant_name_guard(self):
+        locator = self._mock_locator()
+        locator.locate.return_value = Pose(104.2, 150.3, .94, .09, 204, 1)
+        rt = runtime([frame()]*2)
+        rt.text.return_value = "对话"
+        PaintCoins(rt, {}).approach(locator)
+        self.assertEqual(rt.text.call_args.args[0], [0, 0, 1280, 720])
+        rt.key.assert_called_once_with("interact", .4)
+        locator.locate.return_value = Pose(109, 150.3, .94, .09, 204, 1)
+        rt = runtime([frame()]*2 + [TaskStopped("stop")])
+        rt.text.return_value = "对话"
+        with self.assertRaises(TaskStopped):
+            PaintCoins(rt, {}).approach(locator)
+        rt.key.assert_not_called()
 
     def test_correct_on_each_side_then_stop_on_prompt(self):
         for x, y, heading, key in ((102.5, 144, 180, "forward"), (103.7, 149.4, 79, "forward"),

@@ -1,10 +1,10 @@
 """Automated Jusen Dock (巨森码头) monster farming loop for daily Bling & Thread.
 
-Shadow uses the Goddess route with one charged staff attack per realm exit.
+Shadow uses the Goddess route with one charged staff attack per round.
 Dragonbone uses the recorded route by default and refreshes via Crown.
 The default Goddess strategy navigates from the Jusen Dock Warp Spire (巨森码头) in Itzaland's Giant Tree Forest
 (巨木之森) to the northern cliff camp, then loops:
-  1. Enter Material Escalation Realm (素材激化幻境) via Whim Calendar without spending
+  1. Unless just arriving by route, enter Material Escalation Realm (素材激化幻境) without spending
      vital energy and immediately exit back to the overworld camp (respawning camp
      Esselings in place).
   2. Cast the Born Flawless (生于无瑕 / 神女套装) combat skill (E) and bow attack
@@ -67,6 +67,7 @@ from .dragonbone import burst_ready, floating_icon, landed, refresh_monsters, sp
 from .modal_handlers import NetworkNoticeWatch
 from .route_test import RouteTest
 from .runtime import RESOURCE, Runtime
+from .screen_text import screen_text
 from .settings import ROOT, foreground_inputs as inputs_allowed
 from .startup import focus_game
 
@@ -612,7 +613,7 @@ class JusenDockFarmRun(Runtime):
         return bool(pose is not None and math.hypot(target_x - pose.x, target_y - pose.y) <= arrive_radius_px + 1.2)
 
     def _run_approach_route(self, route_name: str, *, setup=None, flying=False) -> bool:
-        self.log("正在传送至「巨森码头」并前往刷怪营地…")
+        self.log("正在匹配巨森码头路线，前往刷怪营地…")
         # Release the 363 MB miraland Locator before RouteTest creates its own to avoid 726 MB peak.
         self._locator = None
         nav = _ApproachRoute(self.context, setup, flying=flying)
@@ -1102,6 +1103,21 @@ class JusenDockFarmRun(Runtime):
             )
         # Default 'bling_cap': stop on Bling cap or generic daily cap notice.
         return bool(stats["bling_capped"] or stats["generic_capped"])
+
+    def _initial_caps(self, stop_mode, stats):
+        """Read visible notices before opening the backpack or changing the suit."""
+        if stop_mode == "rounds_only":
+            return False
+        frame = self.capture()
+        lines = screen_text(self, frame)
+        # Outside the usual toast area, require an explicit daily limit for
+        # a named reward. A quest label or a combat EXP cap must not stop us.
+        notices = [line for line in lines
+                   if re.search(r"今日|每日|当天", line.text)
+                   and re.search(r"(?:噗灵|丝线).*已达.*上限|无法获得更多(?:噗灵|丝线)", line.text)]
+        if notices:
+            _DropToastTracker.inspect_cap_rows(notices, stats)
+        return self._should_stop_on_cap(stop_mode, stats)
 
     def _wait_and_poll_toasts(
         self,
@@ -1845,6 +1861,14 @@ class JusenDockFarmRun(Runtime):
                     self.log("未能确认大世界主界面，无法开始巨森码头刷怪。")
                     return False
 
+                if self._initial_caps(stop_mode, stats):
+                    stats["stop_reason"] = "daily_cap_reached"
+                    self.log("开始刷怪前已确认今日奖励达到设定上限，结束任务。")
+                    return not self.stopped
+                if self.stopped:
+                    stats["stop_reason"] = "stopped"
+                    return False
+
                 prepared = False
 
                 def setup():
@@ -1887,6 +1911,7 @@ class JusenDockFarmRun(Runtime):
                 if shadow:
                     stats["charge_ms"] = charge_ms
 
+                clear_on_arrival = False
                 if dragon:
                     stats["initial_heading"], flew = self._prepare_dragon(
                         fg_inputs, navigate, setup, dragon_follow_binding)
@@ -1907,7 +1932,7 @@ class JusenDockFarmRun(Runtime):
                             self.log("检测到已位于巨森码头刷怪营地，直接开始循环刷怪。")
                             self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
                         else:
-                            self.log(f"当前不在巨森码头刷怪点（{self._describe_pose()}），准备传送并跑图前往。", detail=True)
+                            self.log(f"当前不在巨森码头刷怪点（{self._describe_pose()}），准备跑图前往。", detail=True)
                             nav_ok = self._run_approach_route(route_name, setup=setup)
                             focus_game(self, fg_inputs)
                             if self.stopped:
@@ -1924,6 +1949,7 @@ class JusenDockFarmRun(Runtime):
                                 return False
                             if math.hypot(CAMP_FIGHT_X - pose.x, CAMP_FIGHT_Y - pose.y) > ANCHOR_ARRIVE_RADIUS_PX:
                                 self._nudge_to_point(fg_inputs, CAMP_FIGHT_X, CAMP_FIGHT_Y)
+                            clear_on_arrival = True
                     else:
                         pose = self._locate_camp(max_radius_px=MANUAL_START_RADIUS_PX)
                         if pose is None:
@@ -1982,56 +2008,60 @@ class JusenDockFarmRun(Runtime):
                             return False
 
                         shadow_calendar_ready = False
-                        enter_state = self._enter_jihua_realm()
-                        if enter_state == "stopped":
-                            stats["stop_reason"] = "stopped"
-                            break
-                        if enter_state == "map_redirect":
-                            stats["stop_reason"] = "map_redirect"
-                            self.log("前往素材激化幻境时跳转到大地图（当前可能不在奇迹大陆），任务停止。")
-                            return False
-                        if enter_state != "entered":
-                            consecutive_realm_failures += 1
-                            stats["failed_realm_cycles"] += 1
-                            if enter_state == "not_loaded":
-                                self.log(
-                                    f"点击前往后未触发进入素材激化幻境读图"
-                                    f"（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次），准备重试。"
-                                )
-                            else:
-                                self.log(
-                                    f"进入素材激化幻境失败（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
-                                )
-                            if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
-                                stats["stop_reason"] = "realm_enter_failed"
-                                return False
-                            if enter_state == "realm_blocked":
-                                self._recover_blocked_realm_entry(
-                                    fg_inputs,
-                                    route_name=route_name,
-                                    navigate=navigate,
-                                    stats=stats,
-                                    attempt_num=consecutive_realm_failures,
-                                )
-                            else:
-                                self.main()
-                                self.pause(1.0)
-                            continue
-
-                        if not self._exit_jihua_to_camp(fg_inputs):
-                            if self.stopped:
+                        if clear_on_arrival:
+                            clear_on_arrival = False
+                            self.log("已跑到营地，第 1 轮直接清怪，跳过幻境刷新。", live=True)
+                        else:
+                            enter_state = self._enter_jihua_realm()
+                            if enter_state == "stopped":
                                 stats["stop_reason"] = "stopped"
                                 break
-                            consecutive_realm_failures += 1
-                            stats["failed_realm_cycles"] += 1
-                            self.diagnostic("jusen_dock_exit_failed", "退出素材激化幻境后未能确认回到巨森码头营地")
-                            self.log(
-                                f"退出素材激化幻境后未确认回到营地（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
-                            )
-                            if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
-                                stats["stop_reason"] = "realm_exit_failed"
+                            if enter_state == "map_redirect":
+                                stats["stop_reason"] = "map_redirect"
+                                self.log("前往素材激化幻境时跳转到大地图（当前可能不在奇迹大陆），任务停止。")
                                 return False
-                            continue
+                            if enter_state != "entered":
+                                consecutive_realm_failures += 1
+                                stats["failed_realm_cycles"] += 1
+                                if enter_state == "not_loaded":
+                                    self.log(
+                                        f"点击前往后未触发进入素材激化幻境读图"
+                                        f"（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次），准备重试。"
+                                    )
+                                else:
+                                    self.log(
+                                        f"进入素材激化幻境失败（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
+                                    )
+                                if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
+                                    stats["stop_reason"] = "realm_enter_failed"
+                                    return False
+                                if enter_state == "realm_blocked":
+                                    self._recover_blocked_realm_entry(
+                                        fg_inputs,
+                                        route_name=route_name,
+                                        navigate=navigate,
+                                        stats=stats,
+                                        attempt_num=consecutive_realm_failures,
+                                    )
+                                else:
+                                    self.main()
+                                    self.pause(1.0)
+                                continue
+
+                            if not self._exit_jihua_to_camp(fg_inputs):
+                                if self.stopped:
+                                    stats["stop_reason"] = "stopped"
+                                    break
+                                consecutive_realm_failures += 1
+                                stats["failed_realm_cycles"] += 1
+                                self.diagnostic("jusen_dock_exit_failed", "退出素材激化幻境后未能确认回到巨森码头营地")
+                                self.log(
+                                    f"退出素材激化幻境后未确认回到营地（连续 {consecutive_realm_failures}/{MAX_CONSECUTIVE_REALM_FAILURES} 次）。"
+                                )
+                                if consecutive_realm_failures >= MAX_CONSECUTIVE_REALM_FAILURES:
+                                    stats["stop_reason"] = "realm_exit_failed"
+                                    return False
+                                continue
 
                         consecutive_realm_failures = 0
                         if shadow:

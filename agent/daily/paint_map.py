@@ -51,11 +51,21 @@ def selection(gray):
     # The unhovered entry over the surface map has a different background
     # from the red selected row on the underground map.
     roi = (670, 162, 546, 393)
-    # macOS capture scores the 地下·锈舌巷 row at ~.81-.83 while the other rows
-    # of the overlap list stay below .4, so .78 keeps a wide margin.
     row = find(gray, "city_row", roi, .78) or find(gray, "row", roi, .78)
     if row:
         return "map", row
+
+    # The translucent list can put a map marker behind 地下· and drop the
+    # full-row score to .71. Require both 锈舌巷 and its smaller list icon.
+    x, y, w, h = roi
+    suffix = template("city_row")[:, 50:]
+    score, u, v = match(gray[y:y+h, x:x+w], suffix)
+    if score >= .76:
+        cx, cy = x + u - 25, y + v  # Restore the centre of the full label.
+        icon = cv2.resize(template("alley_pin"), (17, 23))
+        icon_x = cx - 81
+        if match(gray[cy-17:cy+17, icon_x-14:icon_x+14], icon)[0] >= .74:
+            return "map", (cx, cy)
     return None
 
 

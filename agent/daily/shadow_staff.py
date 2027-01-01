@@ -45,6 +45,7 @@ def _text(rt, frame, roi, label):
 _ATTACK_SLOT_TARGET = [152, 304]
 _ATTACK_ICON_ROI = [108, 260, 88, 86]
 _ATTACK_TEXT_ROI = [130, 340, 45, 21]
+_GUN_TEXT_ROI = [136, 339, 32, 23]
 # Wide enough for 1-4 character weapon/aerial names (e.g. 铳, 法杖, 漂浮, 悬羽) centred at x=152.
 _ATTACK_LABEL_ROI = [118, 339, 68, 23]
 _FLOAT_TEXT_ROI = [131, 457, 44, 22]
@@ -60,6 +61,11 @@ _ABILITY_NAME_PATTERN = "[一-龥]{1,6}"
 
 def staff_selected(rt, frame=None):
     frame = rt.frame() if frame is None else frame
+    if frame is None:
+        return False
+    # Bypass the text detector: it often drops the single-character gun label.
+    if _text(rt, frame, _GUN_TEXT_ROI, "铳"):
+        return False
     return (_staff_icon(frame, _ATTACK_ICON_ROI) is not None
             or _text(rt, frame, _ATTACK_TEXT_ROI, "法杖")
             or _text(rt, frame, _ATTACK_LABEL_ROI, "法杖"))
@@ -106,15 +112,16 @@ def select_staff(rt):
     for attempt in range(16):
         if not rt.pause(0.25) or rt._focus_generation != generation:
             break
-        frame = rt.capture()
-        if frame is None:
-            continue
-        if rt.ui.ability_page_visible() and staff_selected(rt, frame):
-            return
-        icon = _staff_icon(frame, _WEAPON_LIST_ROI)
+        with rt.observe(fresh=True):
+            frame = rt.frame()
+            if frame is None or not rt.ui.ability_page_visible():
+                continue
+            # The left slot may look like a staff before the weapon switch takes
+            # effect. Always click a visible staff in the list, exactly once.
+            icon = _staff_icon(frame, _WEAPON_LIST_ROI)
         if icon is not None:
             if not rt.ui.click_box(icon, focus_generation=generation):
-                break
+                raise NavigationError("未能点击法杖图标，取消保存。")
             if rt.ui.wait_page(lambda: rt.ui.ability_page_visible() and staff_selected(rt)):
                 return
             raise NavigationError("已点击法杖图标，但左侧攻击槽未切换为法杖，取消保存。")
@@ -123,6 +130,10 @@ def select_staff(rt):
         if not world_open and attempt in (3, 7) and _text(rt, frame, _ALL_FILTER_ROI, "全部"):
             if not rt.ui.click_box(_ATTACK_SLOT_TARGET, focus_generation=generation):
                 break
+        elif ((attempt >= 3 and world_open) or attempt > 7) and staff_selected(rt, frame):
+            # Allow the list to animate in before accepting an already equipped
+            # staff that has no separate clickable entry.
+            return
         elif saw_world_list and attempt == 7:
             rt.ui.scroll(_WEAPON_SCROLL_ROI, -1200)
     raise NavigationError("未找到法杖图标，请确认已拥有影套并解锁法杖。")

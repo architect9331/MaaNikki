@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
-from navigation.models import NavigationError, load_route
+from navigation.models import NavigationError, Point, Route, load_route
+from navigation.geometry import nearest_route_point, route_distance
 from navigation.vision import Locator, Pose
 from navigation.controller import ForegroundInput, relative_camera
 from navigation.daily_route import RouteActions
@@ -75,6 +76,111 @@ class CheckpointPositionTests(unittest.TestCase):
             self.assertEqual(self.tp.center(1000, 1000), [560, 360])
         self.assertEqual(self.match.call_count, 2)
         self.assertEqual(locate.call_args_list[1].kwargs["expected"], (1040, 1000))
+
+
+class RouteEntryTests(unittest.TestCase):
+    def setUp(self):
+        self.points = (Point(0, 0, action="key"), Point(40, 0), Point(40, 80, 1, action="face"))
+        self.route = Route("test", "miraland", self.points, 6, 30, None,
+                           {"teleport": {"x": 0, "y": 0}})
+        self.rt = Mock(stopped=False)
+        self.locator = Mock()
+        self.locator.spec.id = self.route.map_id
+        self.tp = Teleporter(self.rt, self.locator)
+        self.tp.transport = Mock()
+        self.action = Mock(gingerbread_proximity=False)
+        self.action.is_gingerbread_proximity_point.return_value = False
+        self.events = []
+        self.nav = Navigator(self.locator, Mock(), Mock(), lambda: False, Mock(),
+                             self.events.append, point_action=self.action, wasd_mode=True)
+
+    def test_clamped_projection_and_teleport_break(self):
+        self.assertEqual(nearest_route_point(Point(44, 32), self.points), (2, 40, 32, 4))
+        self.assertEqual(nearest_route_point(Point(43, -4), self.points), (1, 40, 0, 5))
+        self.assertEqual(nearest_route_point(Point(-3, 4), self.points), (0, 0, 0, 5))
+        points = (Point(0, 0), Point(100, 0, action="teleport"), Point(100, 0), Point(100, 60))
+        self.assertEqual(route_distance(Point(50, 0), points), 50)
+        self.assertEqual(nearest_route_point(Point(100, 0), points).index, 1)
+        self.assertEqual(nearest_route_point(Point(97, 40), points), (3, 100, 40, 3))
+        self.assertEqual(route_distance(Point(0, 0), []), float("inf"))
+
+    def test_global_match_then_walk_to_projection_and_original_action(self):
+        pose = Pose(46, 32, .9, .1, 0, 1)
+        self.locator.locate.return_value = pose
+        entry = self.tp.prepare(self.route)
+        self.assertEqual(entry, pose)
+        self.assertEqual([c.args[1] for c in self.locator.locate.call_args_list], [None, (46, 32)])
+        self.tp.transport.assert_not_called()
+        self.nav.observe = Mock(side_effect=[pose, Pose(40, 80, .9, .1, 0, 1)])
+        self.nav._ensure_float_press_mode = Mock(return_value=False)
+        self.nav._settle_precise_arrival = Mock(return_value=True)
+        moves = []
+
+        def move(state, target, *args):
+            moves.append((state.index, target.x, target.y, target.action))
+            state.pose = Pose(target.x, target.y, .9, .1, 0, 1)
+
+        self.nav._step_wasd_follow = move
+        self.nav.follow(self.route, entry_pose=entry)
+        self.assertEqual(self.nav.observe.call_args_list[0].args[0], (46, 32))
+        self.assertEqual(moves, [(2, 40, 32, ""), (2, 40, 80, "face")])
+        self.action.assert_called_once_with(self.points[-1])
+        self.assertEqual([e["index"] for e in self.events if e["type"] == "waypoint"], [2])
+
+    def test_on_segment_goes_forward_and_preserves_coincident_actions(self):
+        pose = Pose(40, 32, .9, .1, 0, 1)
+        self.route.document.clear()
+        self.locator.locate.return_value = pose
+        self.assertEqual(self.tp.prepare(self.route), pose)
+        self.assertEqual(self.nav._route_entry(self.route, pose), (2, None))
+        self.assertEqual(self.nav._route_entry(self.route, Pose(.3, 0, .9, .1, 0, 1)), (0, None))
+        points = (Point(0, 0), Point(40, 32, action="key"), Point(40, 32, action="face"), Point(80, 32))
+        route = Route("test", "miraland", points, 6, 30, None, {})
+        self.assertEqual(self.nav._route_entry(route, Pose(40.2, 32, .9, .1, 0, 1)), (1, None))
+
+    def test_outside_radius_unreliable_or_moving_falls_back_to_transport(self):
+        good = Pose(46, 32, .9, .1, 0, 1)
+        for other in (Pose(46.1, 32, .9, .1, 0, 1), Pose(46, 34, .9, .1, 0, 1),
+                      Pose(46, 32, .5, .1, 0, 1), Pose(46, 32, .9, .1, None, 0)):
+            with self.subTest(pose=other):
+                self.tp.transport.reset_mock()
+                self.locator.locate.side_effect = [good, other]
+                self.assertIsNone(self.tp.prepare(self.route))
+                self.tp.transport.assert_called_once_with(self.route.document["teleport"])
+
+    def test_teleport_gap_is_not_an_entry_even_when_stationary(self):
+        points = (Point(0, 0), Point(100, 0, action="teleport"), Point(100, 60))
+        route = Route("islands", "miraland", points, 6, 30, None, self.route.document)
+        self.locator.locate.return_value = Pose(50, 0, .9, .1, 0, 1)
+        self.assertIsNone(self.tp.prepare(route))
+        self.tp.transport.assert_called_once_with(route.document["teleport"])
+
+    def test_setup_moved_off_route_never_starts_walking(self):
+        self.nav.observe = Mock(return_value=Pose(60, 32, .9, .1, 0, 1))
+        with self.assertRaisesRegex(NavigationError, "路线附近"):
+            self.nav.follow(self.route, entry_pose=Pose(40, 32, .9, .1, 0, 1))
+        self.nav.inputs.key_down.assert_not_called()
+        self.action.assert_not_called()
+
+    def test_start_of_a_closed_lap_does_not_skip_to_the_finish(self):
+        loop = load_route(Path(__file__).resolve().parents[1] / "resource", "xinghai_crystal_tree_loop")
+        origin = loop.points[0]
+        pose = Pose(origin.x - .3, origin.y + .3, .9, .1, 0, 1)
+        self.assertEqual(nearest_route_point(pose, loop.points).index, len(loop.points) - 1)
+        self.assertEqual(self.nav._route_entry(loop, pose), (0, None))
+
+    def test_small_start_tolerance_does_not_rewind_to_an_invalid_first_point(self):
+        route = Route("narrow", "miraland", self.points, 1, 30, None, {})
+        # This is on the first segment, inside point 0's action radius but
+        # outside the start guard enforced before navigating to point 0.
+        self.assertEqual(self.nav._route_entry(route, Pose(2, 0, .9, .1, 0, 1)), (1, None))
+
+    def test_no_jump_probe_when_all_jump_segments_are_behind_us(self):
+        route = load_route(Path(__file__).resolve().parents[1] / "resource", "jusen_dock_farm")
+        self.nav.current_index = len(route.points) - 1
+        self.nav.walking_detector = Mock(return_value=True)
+        self.assertFalse(self.nav._ensure_float_press_mode(Mock(), route, 0, 100))
+        self.nav.inputs.key_down.assert_not_called()
 
 
 class SteeringTests(unittest.TestCase):
