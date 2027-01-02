@@ -51,6 +51,14 @@ pub struct Cli {
     pub run_report: Option<std::path::PathBuf>,
     #[arg(long = "control-file")]
     pub control_file: Option<std::path::PathBuf>,
+    #[arg(long = "check-update")]
+    pub check_update: bool,
+    #[arg(long = "apply-update")]
+    pub apply_update: bool,
+    #[arg(long = "update-channel")]
+    pub update_channel: Option<String>,
+    #[arg(long = "update-source", default_value = "auto")]
+    pub update_source: String,
 }
 
 #[cfg(windows)]
@@ -77,7 +85,7 @@ fn has_valid_std_handle(to_stderr: bool) -> bool {
     }
 }
 
-fn write_cli_stream(text: &str, to_stderr: bool) {
+pub fn write_cli_stream(text: &str, to_stderr: bool) {
     // Windows GUI 子系统在被父进程重定向管道（如 stdout=PIPE）时已拥有有效标准句柄；
     // 仅在交互终端未重定向时才 AttachConsole，避免覆盖管道句柄导致外部调用收不到输出。
     #[cfg(windows)]
@@ -172,6 +180,20 @@ MXU 命令行参数
   --run-report <路径>
       在 --quit-after-run（或外部停机）退出收口前，向指定路径原子写入 RunReport v1 UTF-8 JSON
       仅在退出收口路径落盘；自动创建父目录；跨 04:00（UTC+8）换日按结束时刻所在游戏日汇总
+
+  --check-update
+      无界面检查更新，向 stdout 输出 UpdateCheckResult v1 JSON（成功退出 0，失败退出 1）
+
+  --apply-update
+      无界面检查、下载（强制 HTTPS 白名单与 SHA-256 校验）并应用更新，输出 UpdateApplyResult v1 JSON
+      退出码：0 已最新 / 10 已安装待重启 (restart_required) / 1 失败
+
+  --update-source <auto|github|mirrorchyan>
+      无头更新检查/下载来源（默认 auto）；凭据请通过环境变量传入：
+      MAANIKKI_MIRRORCHYAN_CDK / MAANIKKI_GITHUB_PAT / MAANIKKI_UPDATE_PROXY
+
+  --update-channel <stable|beta>
+      无头更新频道（省略时读取本机设置，默认 stable）
 
   --control-file <路径>
       启动独立的极简 127.0.0.1 动态端口控制服务（不启用或影响常规 WebUI 设置），
@@ -1606,5 +1628,19 @@ mod cli_tests {
             equals.run_report.as_deref(),
             Some(std::path::Path::new(r"D:\自动 代理\report.json"))
         );
+
+        let update_cli = Cli::try_parse_from([
+            "MaaNikki.exe",
+            "--check-update",
+            "--update-source",
+            "github",
+            "--update-channel",
+            "beta",
+        ])
+        .unwrap();
+        assert!(update_cli.check_update);
+        assert!(!update_cli.apply_update);
+        assert_eq!(update_cli.update_source, "github");
+        assert_eq!(update_cli.update_channel.as_deref(), Some("beta"));
     }
 }
