@@ -131,7 +131,7 @@ export function useRunResultNotifier(): void {
           instanceTaskStatus: instanceTaskStatus[instance.id],
           stopRequested: autostartQuitController.isStopRequested(instance.id),
           webhookUrl: url,
-          hasObservedResult: Boolean(result),
+          hasObservedResult: Boolean(result && (result.succeeded.length > 0 || result.failed.length > 0)),
         });
         autostartQuitController.clearStopRequested(instance.id);
 
