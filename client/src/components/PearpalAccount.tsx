@@ -45,7 +45,7 @@ function activeServerOf(status: PearpalStatus): PearpalServer {
 }
 
 const GLOBAL_STEAM_LOGIN_HINT =
-  '国际服美鸭梨官网仅支持 Infold 邮箱或 Apple / Google / Facebook 登录（无 Steam 按钮），登录后按绑定角色自动识别亚服 / 欧服 / 美服 / 港澳台大区（仅 Windows）。Steam 玩家请使用该 Steam 账号已绑定的 Infold 邮箱登录；如尚未绑定，请先在 Steam 版游戏内账号中心绑定未注册过的邮箱并设置密码，切勿在登录页直接注册新账号。';
+  '国际服美鸭梨官网仅支持 Infold 邮箱或 Apple / Google / Facebook 登录（无 Steam 按钮），登录后按绑定角色自动识别亚服 / 欧服 / 美服 / 港澳台大区（仅 Windows）。Steam 国际服（海外区）玩家请使用该 Steam 账号已绑定的 Infold 邮箱登录；如尚未绑定，请先在 Steam 版游戏内账号中心绑定未注册过的邮箱并设置密码，切勿在登录页直接注册新账号。Steam 国服（国区）属于国服且不可绑定叠纸账号/邮箱，暂不支持通过内置浏览器直接登录。';
 
 export function PearPalIcon({ className }: { className?: string }) {
   return (
@@ -479,7 +479,7 @@ export function PearpalAccountModal() {
                     <p className="text-[11px] leading-4 text-text-muted">
                       {selectedServer === 'global'
                         ? GLOBAL_STEAM_LOGIN_HINT
-                        : '国际服 / Steam 玩家请先在上方切换至「国际服」（Steam 直登建号需先在游戏内账号中心绑定未注册过的邮箱并设置密码，再用该邮箱登录）。'}
+                        : '国际服 / Steam 国际服（海外区）玩家请先在上方切换至「国际服」（Steam 直登建号需先在游戏内账号中心绑定未注册过的邮箱并设置密码，再用该邮箱登录）；Steam 国服（国区）仅支持 Steam 账号且不可绑定叠纸账号/邮箱，暂不支持通过内置浏览器直接登录。'}
                     </p>
                   )}
                 </div>
@@ -718,7 +718,7 @@ export function PearpalAccountCard({ variant = 'feature' }: { variant?: 'feature
             </p>
           ) : (
             <p className="text-[11px] leading-4 text-text-muted">
-              国际服 / Steam 玩家请先在右上角切换至「国际服」；Steam 直登建号需先在游戏内账号中心绑定未注册过的邮箱并设置密码，再用该邮箱登录。
+              国际服 / Steam 国际服（海外区）玩家请先在右上角切换至「国际服」（Steam 直登建号需先在游戏内账号中心绑定未注册过的邮箱并设置密码，再用该邮箱登录）；Steam 国服（国区）仅支持 Steam 账号且不可绑定叠纸账号/邮箱，暂不支持通过内置浏览器直接登录。
             </p>
           )
         )}
