@@ -34,6 +34,8 @@ MAX_SAMPLES = 20000
 SAMPLE_INTERVAL = .2
 SAMPLE_DISTANCE = .3
 PUBLISH_INTERVAL = .5
+# The whole-map zoom sweep takes over a minute on the mainland and blocks recording.
+FULL_SWEEP_MAX_SIDE = 4096
 # A longer unreliable stretch means the old position no longer helps the search.
 LOST_RESET_SECONDS = 1.5
 # Same distance the route teleport step uses to tell a transport from a short walk.
@@ -271,7 +273,8 @@ class RouteRecorder(Runtime):
         return None, None, None
 
     @staticmethod
-    def _locate_bigmap_frame(frame, locator: Locator, bigmap_matcher: BigMapMatcher, hint=None):
+    def _locate_bigmap_frame(frame, locator: Locator, bigmap_matcher: BigMapMatcher, hint=None,
+                             *, sweep=True, cancelled=lambda: False):
         center, _ = bigmap_matcher.locate(frame, hint=hint)
         if center is not None:
             return float(center[0]), float(center[1])
@@ -280,11 +283,15 @@ class RouteRecorder(Runtime):
             center, _ = bigmap_pose(locator, frame, hint=hint, scale=s)
             if center is not None:
                 return float(center[0]), float(center[1])
+        if not sweep or max(locator.spec.width, locator.spec.height) > FULL_SWEEP_MAX_SIDE:
+            return None
         # Fallback for island maps where peripheral tiles fall in ocean/void.
         gray = luma(frame)[140:580, 260:1020]
         baseline = locator.spec.bigmap_scale
         best = None
         for i in range(16):
+            if cancelled():
+                return None
             scale = baseline * (1.095 ** i)
             patch = cv2.resize(gray, None, fx=scale * 0.25, fy=scale * 0.25, interpolation=cv2.INTER_AREA)
             if (patch.shape[0] < 24 or patch.shape[1] < 32
@@ -345,6 +352,8 @@ class RouteRecorder(Runtime):
                     center = self._locate_bigmap_frame(
                         frame, locator, bigmap_matcher,
                         hint=prev_bigmap_center or calibrated_seed or (tuple(last) if last else None),
+                        # Once calibrated, an unreadable view (e.g. the teleport panel) is skipped.
+                        sweep=calibrated_seed is None, cancelled=lambda: self.stopped,
                     )
                     if center is not None:
                         if prev_bigmap_center is not None and math.hypot(center[0] - prev_bigmap_center[0], center[1] - prev_bigmap_center[1]) <= 2.5:
