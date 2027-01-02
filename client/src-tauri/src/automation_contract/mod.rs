@@ -9,7 +9,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// 跨仓冻结的标准运行结果类型与退出码映射。
@@ -53,8 +53,48 @@ pub struct FailedTaskSummary {
     pub detail: String,
 }
 
-/// 前端或停机端点提交的统一收口请求。
+/// 单个子任务的公开终态（`RunReport v2`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTaskStatus {
+    Succeeded,
+    Failed,
+    Skipped,
+    Cancelled,
+}
+
+/// 单个子任务的公开执行摘要与耗时（`RunReport v2`，绝不包含账号 UID 或凭据）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunTaskSummary {
+    pub label: String,
+    pub status: RunTaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `RunReport v2` 公开运行统计指标（不含 UID / region / account_key 等私有账本标识）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunMetrics {
+    pub is_day_summary: bool,
+    pub entry_count: u64,
+    pub energy_spent: u64,
+    pub energy_remaining: Option<u64>,
+    pub zhaoxi_score: Option<u64>,
+    pub xinghai_score: Option<u64>,
+    pub realm_runs: u64,
+    pub combat_runs: u64,
+    pub bling_gained: u64,
+    pub starlight_crystals_gained: u64,
+    pub particles_gained: u64,
+    pub realm_materials_gained: u64,
+    pub combat_materials_gained: u64,
+    pub open_world_pickups: u64,
+}
+
+/// 前端或停机端点提交的统一收口请求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinalizeRunRequest {
     pub outcome: RunOutcome,
     #[serde(default)]
@@ -66,11 +106,14 @@ pub struct FinalizeRunRequest {
     pub failed_tasks: Vec<FailedTaskSummary>,
     #[serde(default)]
     pub diagnostics_dir: Option<String>,
+    #[serde(default)]
+    pub tasks: Vec<RunTaskSummary>,
 }
 
 static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
 static EXTERNAL_STOP_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static RUN_REPORT_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+static RUN_REPORT_VERSION: AtomicU32 = AtomicU32::new(1);
 static CLI_INSTANCE_NAME: OnceLock<Option<String>> = OnceLock::new();
 static PUBLISHED_CONTROL_FILE: OnceLock<(PathBuf, u32, String)> = OnceLock::new();
 static PROCESS_STARTED_AT: OnceLock<String> = OnceLock::new();
@@ -78,8 +121,8 @@ static REPORT_SNAPSHOT_PROVIDER: OnceLock<Arc<dyn Fn() -> ReportDataSnapshot + S
     OnceLock::new();
 static TEXT_REDACTOR: OnceLock<Arc<dyn Fn(&str) -> String + Send + Sync>> = OnceLock::new();
 
-/// 运行结果报告契约（`--run-report`，schema_version: 1）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 运行结果报告契约（`--run-report`，默认 `schema_version: 1`，显式协商 `--run-report-version 2` 输出扩展字段）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunReport {
     pub schema_version: u32,
     pub outcome: RunOutcome,
@@ -87,11 +130,17 @@ pub struct RunReport {
     pub instance_name: String,
     pub started_at: String,
     pub finished_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
     pub message: String,
     pub summary_lines: Vec<String>,
     pub highlights: Vec<String>,
     pub failed_tasks: Vec<FailedTaskSummary>,
     pub diagnostics_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<RunMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<RunTaskSummary>>,
 }
 
 /// 供纯叶子模块组装 `RunReport` 的外部只读数据快照（由组合根注入，避免反向依赖）。
@@ -123,7 +172,11 @@ pub struct ControlSession {
 }
 
 impl ControlSession {
-    pub fn new(path: PathBuf, instance_id: String, instance_name: String) -> Result<Self, String> {
+    pub fn new(
+        path: PathBuf,
+        instance_id: String,
+        instance_name: String,
+    ) -> Result<Self, String> {
         let stop_token = generate_stop_token_hex()?;
         Ok(Self {
             path,
@@ -193,7 +246,8 @@ pub fn generate_stop_token_hex() -> Result<String, String> {
 
 /// 常量时间令牌比对（基于 `ring::constant_time::verify_slices_are_equal`，拒绝空字符串）。
 pub fn constant_time_eq(expected: &str, actual: &str) -> bool {
-    !expected.is_empty() && verify_slices_are_equal(expected.as_bytes(), actual.as_bytes()).is_ok()
+    !expected.is_empty()
+        && verify_slices_are_equal(expected.as_bytes(), actual.as_bytes()).is_ok()
 }
 
 /// 将 `ControlInfo v1` 原子写入控制文件（Unix 强制 `0o600` 权限，防符号链接与临时文件抢占）。
@@ -313,6 +367,28 @@ pub fn is_external_stop_in_progress() -> bool {
 /// 配置 `--run-report` 输出路径。
 pub fn configure_run_report(path: Option<PathBuf>) {
     let _ = RUN_REPORT_PATH.set(path);
+}
+
+/// 校验并配置 `--run-report-version`（仅支持 `1` 或 `2`，默认 `1` 保证旧版插件零破坏）。
+pub fn parse_run_report_version(version: u32) -> Result<u32, String> {
+    match version {
+        1 | 2 => Ok(version),
+        other => Err(format!(
+            "不支持的 --run-report-version: {other}（仅支持 1 或 2）"
+        )),
+    }
+}
+
+/// 设置全局 `--run-report` 输出 schema 版本（仅接受 `1` 或 `2`）。
+pub fn configure_run_report_version(version: u32) -> Result<(), String> {
+    let validated = parse_run_report_version(version)?;
+    RUN_REPORT_VERSION.store(validated, Ordering::SeqCst);
+    Ok(())
+}
+
+/// 获取当前配置的 `--run-report` 输出 schema 版本。
+pub fn get_run_report_version() -> u32 {
+    RUN_REPORT_VERSION.load(Ordering::SeqCst)
 }
 
 /// 记录命令行 `--instance` 名称，供启动早期失败写出报告时兜底填充 `instance_name`。
@@ -506,16 +582,41 @@ fn format_with_commas(value: u64) -> String {
 
 #[derive(Default)]
 struct DayMetrics {
+    entry_count: u64,
     energy_spent: u64,
+    energy_remaining: Option<u64>,
     realm_runs: u64,
+    combat_runs: u64,
     bling_gained: u64,
     starlight_crystals_gained: u64,
     particles_gained: u64,
+    realm_materials_gained: u64,
+    combat_materials_gained: u64,
+    open_world_pickups: u64,
     zhaoxi_score: Option<u64>,
     xinghai_score: Option<u64>,
 }
 
 impl DayMetrics {
+    fn to_run_metrics(&self, is_day_summary: bool) -> RunMetrics {
+        RunMetrics {
+            is_day_summary,
+            entry_count: self.entry_count,
+            energy_spent: self.energy_spent,
+            energy_remaining: self.energy_remaining,
+            zhaoxi_score: self.zhaoxi_score,
+            xinghai_score: self.xinghai_score,
+            realm_runs: self.realm_runs,
+            combat_runs: self.combat_runs,
+            bling_gained: self.bling_gained,
+            starlight_crystals_gained: self.starlight_crystals_gained,
+            particles_gained: self.particles_gained,
+            realm_materials_gained: self.realm_materials_gained,
+            combat_materials_gained: self.combat_materials_gained,
+            open_world_pickups: self.open_world_pickups,
+        }
+    }
+
     fn format_lines(&self, prefix: &str) -> Vec<String> {
         let mut lines = Vec::new();
         let mut score_parts = Vec::new();
@@ -576,39 +677,64 @@ impl DayMetrics {
     }
 }
 
-fn summarize_entries(entries: &[&Value]) -> Vec<String> {
-    let mut metrics = DayMetrics::default();
+fn collect_entry_metrics<'a>(entries: &[&'a Value]) -> (DayMetrics, Vec<&'a str>) {
+    let mut metrics = DayMetrics {
+        entry_count: entries.len() as u64,
+        ..DayMetrics::default()
+    };
     let mut titles = Vec::new();
 
     for entry in entries {
+        let cat = entry.get("category").and_then(Value::as_str);
         metrics.energy_spent += entry
             .get("energy_spent")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        if entry.get("category").and_then(Value::as_str) == Some("realm") {
-            metrics.realm_runs += entry.get("runs").and_then(Value::as_u64).unwrap_or(0);
+        let runs = entry.get("runs").and_then(Value::as_u64).unwrap_or(0);
+        if cat == Some("realm") {
+            metrics.realm_runs += runs;
+        } else if cat == Some("combat") {
+            metrics.combat_runs += runs;
         }
         if let Some(items) = entry.get("items").and_then(Value::as_object) {
-            metrics.bling_gained += items.get("噗灵").and_then(Value::as_u64).unwrap_or(0);
-            metrics.starlight_crystals_gained +=
-                items.get("星光结晶").and_then(Value::as_u64).unwrap_or(0);
-            metrics.particles_gained += items.get("闪光粒子").and_then(Value::as_u64).unwrap_or(0);
+            for (name, raw_qty) in items {
+                let Some(qty) = raw_qty.as_u64() else {
+                    continue;
+                };
+                if qty == 0 {
+                    continue;
+                }
+                match name.as_str() {
+                    "噗灵" => metrics.bling_gained += qty,
+                    "星光结晶" => metrics.starlight_crystals_gained += qty,
+                    "闪光粒子" => metrics.particles_gained += qty,
+                    _ => {}
+                }
+                if cat == Some("open_world") {
+                    metrics.open_world_pickups += qty;
+                } else if cat == Some("realm") && name != "噗灵" {
+                    metrics.realm_materials_gained += qty;
+                } else if cat == Some("combat") && name != "噗灵" {
+                    metrics.combat_materials_gained += qty;
+                }
+            }
         }
-        if let Some(score) = entry
-            .get("meta")
-            .and_then(|meta| meta.get("score"))
-            .and_then(Value::as_u64)
-        {
-            match entry.get("task").and_then(Value::as_str) {
-                Some("zhaoxi") => {
-                    metrics.zhaoxi_score =
-                        Some(metrics.zhaoxi_score.map_or(score, |v| v.max(score)));
+        if let Some(meta) = entry.get("meta").and_then(Value::as_object) {
+            if let Some(remaining) = meta.get("energy_remaining").and_then(Value::as_u64) {
+                metrics.energy_remaining = Some(remaining);
+            }
+            if let Some(score) = meta.get("score").and_then(Value::as_u64) {
+                match entry.get("task").and_then(Value::as_str) {
+                    Some("zhaoxi") => {
+                        metrics.zhaoxi_score =
+                            Some(metrics.zhaoxi_score.map_or(score, |v| v.max(score)));
+                    }
+                    Some("xinghai") => {
+                        metrics.xinghai_score =
+                            Some(metrics.xinghai_score.map_or(score, |v| v.max(score)));
+                    }
+                    _ => {}
                 }
-                Some("xinghai") => {
-                    metrics.xinghai_score =
-                        Some(metrics.xinghai_score.map_or(score, |v| v.max(score)));
-                }
-                _ => {}
             }
         }
         if let Some(title) = entry
@@ -623,32 +749,48 @@ fn summarize_entries(entries: &[&Value]) -> Vec<String> {
         }
     }
 
-    let lines = metrics.format_lines("");
-    if !lines.is_empty() {
-        return lines;
-    }
-    if titles.is_empty() {
-        vec![format!("本轮记录 {} 条", entries.len())]
-    } else {
-        vec![format!(
-            "本轮记录 {} 条：{}",
-            entries.len(),
-            titles.join("、")
-        )]
-    }
+    (metrics, titles)
 }
 
-fn summarize_day_fallback(day_doc: &Value) -> Vec<String> {
+fn summarize_entries(entries: &[&Value]) -> (Vec<String>, RunMetrics) {
+    let (metrics, titles) = collect_entry_metrics(entries);
+    let mut lines = metrics.format_lines("");
+    if lines.is_empty() {
+        lines = if titles.is_empty() {
+            vec![format!("本轮记录 {} 条", entries.len())]
+        } else {
+            vec![format!("本轮记录 {} 条：{}", entries.len(), titles.join("、"))]
+        };
+    }
+    (lines, metrics.to_run_metrics(false))
+}
+
+fn summarize_day_fallback(day_doc: &Value) -> (Vec<String>, Option<RunMetrics>) {
     let Some(summary) = day_doc.get("summary").and_then(Value::as_object) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
+    let entry_count = summary
+        .get("entry_count")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| {
+            day_doc
+                .get("entries")
+                .and_then(Value::as_array)
+                .map_or(0, |items| items.len() as u64)
+        });
     let metrics = DayMetrics {
+        entry_count,
         energy_spent: summary
             .get("energy_spent")
             .and_then(Value::as_u64)
             .unwrap_or(0),
+        energy_remaining: summary.get("energy_remaining").and_then(Value::as_u64),
         realm_runs: summary
             .get("realm_runs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        combat_runs: summary
+            .get("combat_runs")
             .and_then(Value::as_u64)
             .unwrap_or(0),
         bling_gained: summary
@@ -663,28 +805,45 @@ fn summarize_day_fallback(day_doc: &Value) -> Vec<String> {
             .get("particles_gained")
             .and_then(Value::as_u64)
             .unwrap_or(0),
+        realm_materials_gained: summary
+            .get("realm_materials_gained")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        combat_materials_gained: summary
+            .get("combat_materials_gained")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        open_world_pickups: summary
+            .get("open_world_pickups")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         zhaoxi_score: summary.get("zhaoxi_score").and_then(Value::as_u64),
         xinghai_score: summary.get("xinghai_score").and_then(Value::as_u64),
     };
-    metrics.format_lines("（当日汇总）")
+    (
+        metrics.format_lines("（当日汇总）"),
+        Some(metrics.to_run_metrics(true)),
+    )
 }
 
-/// 按 `entry.at >= started_at` 过滤本轮新增条目生成 `summary_lines`；为空时回退当日汇总并标注。
-pub fn summarize_adventure_day(
+/// 按 `entry.at >= started_at` 过滤本轮新增条目生成 `(summary_lines, metrics)`；为空时回退当日汇总并标注。
+pub fn summarize_adventure_day_with_metrics(
     adventure_report: Option<&Value>,
     game_day: &str,
     started_at: &str,
-) -> Vec<String> {
+) -> (Vec<String>, Option<RunMetrics>) {
     let Some(day_doc) = adventure_report
         .and_then(|report| report.get("days"))
         .and_then(|days| days.get(game_day))
     else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
 
     let started_dt = DateTime::parse_from_rfc3339(started_at).ok();
-    let filtered: Vec<&Value> = match (started_dt, day_doc.get("entries").and_then(Value::as_array))
-    {
+    let filtered: Vec<&Value> = match (
+        started_dt,
+        day_doc.get("entries").and_then(Value::as_array),
+    ) {
         (Some(start), Some(entries)) => entries
             .iter()
             .filter(|entry| {
@@ -699,10 +858,20 @@ pub fn summarize_adventure_day(
     };
 
     if !filtered.is_empty() {
-        summarize_entries(&filtered)
+        let (lines, metrics) = summarize_entries(&filtered);
+        (lines, Some(metrics))
     } else {
         summarize_day_fallback(day_doc)
     }
+}
+
+/// 按 `entry.at >= started_at` 过滤本轮新增条目生成 `summary_lines`；为空时回退当日汇总并标注。
+pub fn summarize_adventure_day(
+    adventure_report: Option<&Value>,
+    game_day: &str,
+    started_at: &str,
+) -> Vec<String> {
+    summarize_adventure_day_with_metrics(adventure_report, game_day, started_at).0
 }
 
 /// 提取当日已确认发现的 `giant_meteor` 观测写入 `highlights`。
@@ -723,15 +892,34 @@ pub fn extract_highlights(giant_meteor: Option<&Value>, game_day: &str) -> Vec<S
     }
 }
 
-/// 纯函数构建 `RunReport v1` 结构，支持注入文本脱敏器。
+fn sanitize_duration_secs(raw: Option<f64>) -> Option<f64> {
+    raw.filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| (value * 100.0).round() / 100.0)
+}
+
+fn compute_duration_secs(started_at: &str, finished_at: &str) -> f64 {
+    if let (Ok(start_dt), Ok(end_dt)) = (
+        DateTime::parse_from_rfc3339(started_at),
+        DateTime::parse_from_rfc3339(finished_at),
+    ) {
+        let millis = end_dt.signed_duration_since(start_dt).num_milliseconds();
+        return (millis.max(0) as f64) / 1000.0;
+    }
+    0.0
+}
+
+/// 纯函数构建指定版本（`1` 或 `2`）的 `RunReport`，支持注入文本脱敏器。
 ///
 /// 满足跨仓冻结不变量：`instance_name` 恒为非空字符串，`finished_at` 不早于 `started_at`。
-pub fn build_run_report_with_redactor(
+/// 当 `schema_version == 1` 时，不序列化任何 v2 扩展字段，保证旧版插件 100% 兼容。
+pub fn build_run_report_versioned_with_redactor(
     request: &FinalizeRunRequest,
     mut finished_at: String,
     snapshot: &ReportDataSnapshot,
+    schema_version: u32,
     redact: impl Fn(&str) -> String,
 ) -> RunReport {
+    let effective_version = if schema_version == 2 { 2 } else { 1 };
     let started_at = request
         .started_at
         .clone()
@@ -751,7 +939,7 @@ pub fn build_run_report_with_redactor(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or("unknown")
         .to_string();
-    let summary_lines = summarize_adventure_day(
+    let (summary_lines, metrics) = summarize_adventure_day_with_metrics(
         snapshot.adventure_report.as_ref(),
         &snapshot.game_day,
         &started_at,
@@ -766,19 +954,56 @@ pub fn build_run_report_with_redactor(
         })
         .collect();
 
+    let (duration_secs, report_metrics, report_tasks) = if effective_version == 2 {
+        let tasks = request
+            .tasks
+            .iter()
+            .map(|task| RunTaskSummary {
+                label: redact(&task.label),
+                status: task.status,
+                duration_secs: sanitize_duration_secs(task.duration_secs),
+                detail: task
+                    .detail
+                    .as_deref()
+                    .map(|text| redact(text))
+                    .filter(|text| !text.trim().is_empty()),
+            })
+            .collect();
+        (
+            Some(compute_duration_secs(&started_at, &finished_at)),
+            metrics,
+            Some(tasks),
+        )
+    } else {
+        (None, None, None)
+    };
+
     RunReport {
-        schema_version: 1,
+        schema_version: effective_version,
         outcome: request.outcome,
         exit_code: request.outcome.exit_code(),
         instance_name,
         started_at,
         finished_at,
+        duration_secs,
         message: redact(&request.message),
         summary_lines,
         highlights,
         failed_tasks,
         diagnostics_dir: request.diagnostics_dir.clone(),
+        metrics: report_metrics,
+        tasks: report_tasks,
     }
+}
+
+/// 纯函数构建 `RunReport v1` 结构，支持注入文本脱敏器。
+pub fn build_run_report_with_redactor(
+    request: &FinalizeRunRequest,
+    finished_at: String,
+    snapshot: &ReportDataSnapshot,
+    redact: impl Fn(&str) -> String,
+) -> RunReport {
+    build_run_report_versioned_with_redactor(request, finished_at, snapshot, 1, redact)
 }
 
 /// 纯函数构建 `RunReport v1` 结构（不做额外文本替换）。
@@ -789,6 +1014,7 @@ pub fn build_run_report(
 ) -> RunReport {
     build_run_report_with_redactor(request, finished_at, snapshot, |text| text.to_string())
 }
+
 
 fn write_report_if_configured(request: &FinalizeRunRequest) -> Result<Option<PathBuf>, String> {
     let Some(path) = get_run_report_path() else {
@@ -816,10 +1042,11 @@ fn write_report_if_configured(request: &FinalizeRunRequest) -> Result<Option<Pat
             game_day: game_day_for_utc(Utc::now()),
         });
     let finished_at = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
-    let report = build_run_report_with_redactor(
+    let report = build_run_report_versioned_with_redactor(
         &effective_request,
         finished_at,
         &snapshot,
+        get_run_report_version(),
         redact_report_text,
     );
     write_json_atomic(path, &report)?;
@@ -942,10 +1169,7 @@ mod tests {
 
     #[test]
     fn list_instances_json_handles_empty_and_rejects_invalid_shape() {
-        assert_eq!(
-            list_instances_json(&json!({ "instances": [] })).unwrap(),
-            "[]"
-        );
+        assert_eq!(list_instances_json(&json!({ "instances": [] })).unwrap(), "[]");
         assert!(list_instances_json(&json!({ "instances": "oops" })).is_err());
         assert!(list_instances_json(&json!({})).is_err());
         assert!(list_instances_json(&json!({ "instances": [{ "id": "missing-name" }] })).is_err());
@@ -1023,12 +1247,20 @@ mod tests {
                 detail: "挖掘位冷却中".to_string(),
             }],
             diagnostics_dir: Some("debug/on_error/case1".to_string()),
+            tasks: vec![],
         };
 
         let report = build_run_report(&request, "2026-12-26T08:18:12+08:00".to_string(), &snapshot);
         assert_eq!(report.schema_version, 1);
         assert_eq!(report.outcome, RunOutcome::Partial);
         assert_eq!(report.exit_code, 2);
+        assert!(report.duration_secs.is_none());
+        assert!(report.metrics.is_none());
+        assert!(report.tasks.is_none());
+        let serialized = serde_json::to_value(&report).unwrap();
+        assert!(serialized.get("duration_secs").is_none());
+        assert!(serialized.get("metrics").is_none());
+        assert!(serialized.get("tasks").is_none());
         assert_eq!(
             report.summary_lines,
             vec![
@@ -1037,10 +1269,7 @@ mod tests {
             ]
         );
         assert_eq!(report.highlights, vec!["giant_meteor_found".to_string()]);
-        assert_eq!(
-            report.diagnostics_dir.as_deref(),
-            Some("debug/on_error/case1")
-        );
+        assert_eq!(report.diagnostics_dir.as_deref(), Some("debug/on_error/case1"));
     }
 
     #[test]
@@ -1083,6 +1312,7 @@ mod tests {
             message: "任务执行完成".to_string(),
             failed_tasks: vec![],
             diagnostics_dir: None,
+            tasks: vec![],
         };
 
         let report = build_run_report(&request, "2026-12-26T09:05:00+08:00".to_string(), &snapshot);
@@ -1140,15 +1370,13 @@ mod tests {
                 detail: "path C:\\Users\\Alice\\foo token=secret456".to_string(),
             }],
             diagnostics_dir: None,
+            tasks: vec![],
         };
         let report = build_run_report_with_redactor(
             &request,
             "2026-12-26T09:01:00+08:00".to_string(),
             &snapshot,
-            |s| {
-                s.replace("secret123", "<redacted>")
-                    .replace("secret456", "<redacted>")
-            },
+            |s| s.replace("secret123", "<redacted>").replace("secret456", "<redacted>"),
         );
         assert!(!report.message.contains("secret123"));
         assert!(!report.failed_tasks[0].detail.contains("secret456"));
@@ -1168,6 +1396,7 @@ mod tests {
             message: "启动失败".to_string(),
             failed_tasks: vec![],
             diagnostics_dir: None,
+            tasks: vec![],
         };
 
         let report = build_run_report(&request, "2026-12-26T09:00:01+08:00".to_string(), &snapshot);
@@ -1231,8 +1460,10 @@ mod tests {
 
     #[test]
     fn write_and_cleanup_control_info_verify_pid_and_token_ownership() {
-        let dir =
-            std::env::temp_dir().join(format!("maanikki-control-info-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "maanikki-control-info-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("ctrl").join("control.json");
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1281,4 +1512,97 @@ mod tests {
         assert!(is_external_stop_in_progress());
         assert!(!try_begin_external_stop());
     }
+
+    #[test]
+    fn run_report_v2_emits_metrics_duration_and_redacted_tasks() {
+        let snapshot = ReportDataSnapshot {
+            game_day: "2026-12-26".to_string(),
+            adventure_report: Some(json!({
+                "schema_version": 1,
+                "days": {
+                    "2026-12-26": {
+                        "summary": {
+                            "energy_spent": 999,
+                            "energy_remaining": 40,
+                            "realm_runs": 99,
+                            "bling_gained": 999999,
+                            "zhaoxi_score": 500
+                        },
+                        "entries": [
+                            {
+                                "at": "2026-12-26T08:05:00+08:00",
+                                "category": "daily",
+                                "task": "zhaoxi",
+                                "title": "朝夕心愿",
+                                "meta": { "score": 500 }
+                            },
+                            {
+                                "at": "2026-12-26T08:12:00+08:00",
+                                "category": "realm",
+                                "task": "double_jihua",
+                                "title": "幻境挑战",
+                                "energy_spent": 200,
+                                "runs": 20,
+                                "items": { "噗灵": 340000, "纯真丝线": 15 },
+                                "meta": { "energy_remaining": 120 }
+                            }
+                        ]
+                    }
+                }
+            })),
+            giant_meteor: None,
+        };
+        let request = FinalizeRunRequest {
+            outcome: RunOutcome::Partial,
+            instance_name: Some("全套日常".to_string()),
+            started_at: Some("2026-12-26T08:00:00+08:00".to_string()),
+            message: "token=abc".to_string(),
+            failed_tasks: vec![FailedTaskSummary {
+                label: "美鸭梨挖掘".to_string(),
+                detail: "secret=xyz".to_string(),
+            }],
+            diagnostics_dir: None,
+            tasks: vec![
+                RunTaskSummary {
+                    label: "朝夕心愿".to_string(),
+                    status: RunTaskStatus::Succeeded,
+                    duration_secs: Some(42.567),
+                    detail: None,
+                },
+                RunTaskSummary {
+                    label: "美鸭梨挖掘".to_string(),
+                    status: RunTaskStatus::Failed,
+                    duration_secs: Some(-1.0),
+                    detail: Some("secret=xyz".to_string()),
+                },
+            ],
+        };
+        let report = build_run_report_versioned_with_redactor(
+            &request,
+            "2026-12-26T08:18:12+08:00".to_string(),
+            &snapshot,
+            2,
+            |s| s.replace("abc", "<r>").replace("xyz", "<r>"),
+        );
+        assert_eq!(report.schema_version, 2);
+        assert_eq!(report.duration_secs, Some(1092.0));
+        let metrics = report.metrics.expect("metrics present");
+        assert!(!metrics.is_day_summary);
+        assert_eq!(metrics.entry_count, 2);
+        assert_eq!(metrics.energy_spent, 200);
+        assert_eq!(metrics.energy_remaining, Some(120));
+        assert_eq!(metrics.zhaoxi_score, Some(500));
+        assert_eq!(metrics.realm_runs, 20);
+        assert_eq!(metrics.bling_gained, 340000);
+        assert_eq!(metrics.realm_materials_gained, 15);
+        let tasks = report.tasks.expect("tasks present");
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].duration_secs, Some(42.57));
+        assert_eq!(tasks[1].duration_secs, None);
+        assert_eq!(tasks[1].detail.as_deref(), Some("secret=<r>"));
+        assert!(parse_run_report_version(1).is_ok());
+        assert!(parse_run_report_version(2).is_ok());
+        assert!(parse_run_report_version(3).is_err());
+    }
+
 }

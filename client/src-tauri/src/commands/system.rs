@@ -49,6 +49,8 @@ pub struct Cli {
     pub list_instances: bool,
     #[arg(long = "run-report")]
     pub run_report: Option<std::path::PathBuf>,
+    #[arg(long = "run-report-version", default_value_t = 1)]
+    pub run_report_version: u32,
     #[arg(long = "control-file")]
     pub control_file: Option<std::path::PathBuf>,
     #[arg(long = "check-update")]
@@ -137,6 +139,12 @@ pub fn init_cli() -> &'static Cli {
                 }
             }
         }
+        if let Err(err) =
+            crate::automation_contract::parse_run_report_version(cli.run_report_version)
+        {
+            write_cli_stream(&format!("{err}\n"), true);
+            std::process::exit(crate::automation_contract::RunOutcome::Failed.exit_code());
+        }
         cli
     })
 }
@@ -178,8 +186,12 @@ MXU 命令行参数
       当本次启动触发自动执行后，按标准退出码自动退出
 
   --run-report <路径>
-      在 --quit-after-run（或外部停机）退出收口前，向指定路径原子写入 RunReport v1 UTF-8 JSON
+      在 --quit-after-run（或外部停机）退出收口前，向指定路径原子写入 RunReport UTF-8 JSON
+      默认输出 schema_version: 1；配合 --run-report-version 2 输出扩展统计与子任务耗时
       仅在退出收口路径落盘；自动创建父目录；跨 04:00（UTC+8）换日按结束时刻所在游戏日汇总
+
+  --run-report-version <1|2>
+      协商 --run-report 输出的 schema 版本（默认 1 以兼容旧版调用方）
 
   --check-update
       无界面检查更新，向 stdout 输出 UpdateCheckResult v1 JSON（成功退出 0，失败退出 1）
@@ -1615,11 +1627,13 @@ mod cli_tests {
             "-q",
             r"--control-file=D:\自动 代理\control.json",
             r"--run-report=D:\自动 代理\report.json",
+            "--run-report-version=2",
         ])
         .unwrap();
         assert!(equals.autostart);
         assert_eq!(equals.instance.as_deref(), Some("全套 日常"));
         assert!(equals.quit_after_run);
+        assert_eq!(equals.run_report_version, 2);
         assert_eq!(
             equals.control_file.as_deref(),
             Some(std::path::Path::new(r"D:\自动 代理\control.json"))

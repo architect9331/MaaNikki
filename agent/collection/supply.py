@@ -131,6 +131,7 @@ class CollectionSupply:
                     detail=f"消耗 {spent_energy} 活跃能量 · {max(1, spent_energy // 40)} 次",
                     energy_spent=spent_energy,
                     runs=max(1, spent_energy // 40),
+                    meta={"energy_remaining": int(remaining)},
                 )
                 return {"status": "reward_confirmed", "kind": kind, "source": candidate,
                         "energy_before": energy, "energy_after": remaining}
@@ -182,6 +183,7 @@ class CollectionSupply:
                 energy_spent=spent_energy,
                 runs=max(1, spent_energy // 10),
                 items={"噗灵": bling_gain} if bling_gain > 0 else {},
+                meta={"energy_remaining": int(after)},
             )
         return {"status": "bling_confirmed" if after < before else "not_spent", "ok": ok,
                 "energy_before": before, "energy_after": after}

@@ -161,6 +161,7 @@ test('AutostartQuitController is single-shot and forwards exact payload fields',
       {
         outcome: 'restart_required',
         message: '检测到待安装更新',
+        tasks: [{ label: '朝夕心愿', status: 'succeeded', duration_secs: 12.5 }],
       },
       async (req) => {
         captured.push(req);
@@ -189,6 +190,7 @@ test('AutostartQuitController is single-shot and forwards exact payload fields',
       message: '检测到待安装更新',
       failed_tasks: [],
       diagnostics_dir: null,
+      tasks: [{ label: '朝夕心愿', status: 'succeeded', duration_secs: 12.5 }],
     },
   ]);
 

@@ -487,7 +487,8 @@ macOS 上依次改用 `9`、`0`、`-`、`=`、`[`：Mac 键盘的 F 键要按住
 | `--autostart` | 触发自动执行逻辑 |
 | `-i, --instance <实例名>` | 精确指定自动执行实例（仅 `--autostart` 生效；未找到或重名时跳过并按失败退出） |
 | `-q, --quit-after-run` | 在任务结束、主动停止、启动失败、实例无效或检测到待安装更新时按标准退出码自动退出 |
-| `--run-report <路径>` | 配合 `--quit-after-run`（或外部停机）在退出收口前向指定路径原子写入 `RunReport v1` UTF-8 JSON（仅在退出收口路径落盘，自动创建父目录；建议放在当前用户私有目录） |
+| `--run-report <路径>` | 配合 `--quit-after-run`（或外部停机）在退出收口前向指定路径原子写入 `RunReport` UTF-8 JSON（默认 `schema_version: 1`；自动创建父目录；建议放在当前用户私有目录） |
+| `--run-report-version <1\|2>` | 协商 `--run-report` 输出版本（默认 `1` 以兼容旧版调用方；设为 `2` 时额外输出 `duration_secs`、`metrics`、`tasks` 公开统计与子任务耗时） |
 | `--check-update` | 无界面检查更新，向 stdout 输出 `UpdateCheckResult v1` JSON（成功退出 `0`，失败退出 `1`；不修改本地文件、不弹 UAC） |
 | `--apply-update` | 无界面检查、下载（强制 HTTPS 白名单与 64 位 SHA-256 校验，增量失败自动回退完整包）并安装更新，输出 `UpdateApplyResult v1` JSON（`0` 已最新 / `10` 已安装待重启 / `1` 失败） |
 | `--update-source <auto\|github\|mirrorchyan>` | 指定无头更新源（默认 `auto`）；凭据请通过环境变量 `MAANIKKI_MIRRORCHYAN_CDK` / `MAANIKKI_GITHUB_PAT` / `MAANIKKI_UPDATE_PROXY` 传入，绝不经由命令行参数或日志泄露 |
@@ -496,7 +497,7 @@ macOS 上依次改用 `9`、`0`、`-`、`=`、`[`：Mac 键盘的 F 键要按住
 
 启用 `--control-file` 后，独立控制服务仅暴露 3 个受 `Host`、回环 IP 与 `X-Stop-Token: <stop_token>` 保护的端点：`POST /api/system/stop-and-quit`（通过校验返回 `202` `{"ok": true}` 并同步回收任务、Agent 与活跃 Pretask 子进程、释放前台键鼠、落盘 `cancelled` 报告后以 `130` 退出）及只读 `GET /api/maa/state`、`GET /api/logs`；未带或令牌错误/非回环请求一律返回 `403`。需配合 `--autostart` 与配置中已存在的唯一实例使用（首次启动尚未完成预设初始化、或 `--instance` 缺失/重名时不发布控制文件）；出于安全考虑，请将 `--control-file` 与 `--run-report` 置于当前用户私有目录，每次运行使用独立路径或在启动前清理陈旧文件。
 
-`--run-report` 按本轮 `started_at` 过滤结束时刻所在游戏日（UTC+8 04:00 换日）的 `adventure_reports` 新增条目生成 `summary_lines`（无新增条目时回退当日汇总并标注 `（当日汇总）`），并在当日已确认发现巨陨星时于 `highlights` 中写入 `"giant_meteor_found"`；报告中的错误消息与失败任务详情会自动脱敏。
+`--run-report` 按本轮 `started_at` 过滤结束时刻所在游戏日（UTC+8 04:00 换日）的 `adventure_reports` 新增条目生成 `summary_lines`（无新增条目时回退当日汇总并标注 `（当日汇总）`），并在当日已确认发现巨陨星时于 `highlights` 中写入 `"giant_meteor_found"`；报告中的错误消息与失败任务详情会自动脱敏。使用 `--run-report-version 2` 时额外写入 `duration_secs`、`metrics`（不含 UID / region / account_key 等私有标识）与脱敏后的 `tasks` 子任务状态/耗时数组。
 
 | 退出码 | `outcome` | 语义 |
 | --- | --- | --- |

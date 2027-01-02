@@ -146,6 +146,11 @@ pub fn run() {
                     chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
                 );
                 automation_contract::configure_run_report(cli.run_report.clone());
+                if let Err(err) =
+                    automation_contract::configure_run_report_version(cli.run_report_version)
+                {
+                    log::error!("{err}");
+                }
                 automation_contract::configure_cli_instance_name(cli.instance.clone());
                 automation_contract::set_text_redactor(Arc::new(commands::redaction::redact_text));
                 automation_contract::set_report_snapshot_provider(Arc::new(|| {
