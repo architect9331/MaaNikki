@@ -488,6 +488,10 @@ macOS 上依次改用 `9`、`0`、`-`、`=`、`[`：Mac 键盘的 F 键要按住
 | `-i, --instance <实例名>` | 精确指定自动执行实例（仅 `--autostart` 生效；未找到或重名时跳过并按失败退出） |
 | `-q, --quit-after-run` | 在任务结束、主动停止、启动失败、实例无效或检测到待安装更新时按标准退出码自动退出 |
 | `--run-report <路径>` | 配合 `--quit-after-run`（或外部停机）在退出收口前向指定路径原子写入 `RunReport v1` UTF-8 JSON（仅在退出收口路径落盘，自动创建父目录；建议放在当前用户私有目录） |
+| `--check-update` | 无界面检查更新，向 stdout 输出 `UpdateCheckResult v1` JSON（成功退出 `0`，失败退出 `1`；不修改本地文件、不弹 UAC） |
+| `--apply-update` | 无界面检查、下载（强制 HTTPS 白名单与 64 位 SHA-256 校验，增量失败自动回退完整包）并安装更新，输出 `UpdateApplyResult v1` JSON（`0` 已最新 / `10` 已安装待重启 / `1` 失败） |
+| `--update-source <auto\|github\|mirrorchyan>` | 指定无头更新源（默认 `auto`）；凭据请通过环境变量 `MAANIKKI_MIRRORCHYAN_CDK` / `MAANIKKI_GITHUB_PAT` / `MAANIKKI_UPDATE_PROXY` 传入，绝不经由命令行参数或日志泄露 |
+| `--update-channel <stable\|beta>` | 指定无头更新频道（省略时读取本机设置，默认 `stable`） |
 | `--control-file <路径>` | 启动独立的极简 `127.0.0.1` 动态端口本地控制服务（不启用或影响 `webServerEnabled` / `allowLanAccess` 与常规 WebUI），绑定端口且确认目标实例后以防符号链接、随机临时文件方式原子写入 `ControlInfo v1`（Unix 强制 `0o600` 权限），退出时仅在 PID 与令牌匹配后自动清理 |
 
 启用 `--control-file` 后，独立控制服务仅暴露 3 个受 `Host`、回环 IP 与 `X-Stop-Token: <stop_token>` 保护的端点：`POST /api/system/stop-and-quit`（通过校验返回 `202` `{"ok": true}` 并同步回收任务、Agent 与活跃 Pretask 子进程、释放前台键鼠、落盘 `cancelled` 报告后以 `130` 退出）及只读 `GET /api/maa/state`、`GET /api/logs`；未带或令牌错误/非回环请求一律返回 `403`。需配合 `--autostart` 与配置中已存在的唯一实例使用（首次启动尚未完成预设初始化、或 `--instance` 缺失/重名时不发布控制文件）；出于安全考虑，请将 `--control-file` 与 `--run-report` 置于当前用户私有目录，每次运行使用独立路径或在启动前清理陈旧文件。
