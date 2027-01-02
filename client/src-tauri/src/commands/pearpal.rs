@@ -536,7 +536,7 @@ fn classify_map_user_info_failure(
     if is_no_character_failure(response) {
         let message = match server {
             PearpalServer::Global => {
-                "当前 Infold 账号下未检测到国际服角色。Steam 玩家请使用该 Steam 账号已绑定的 Infold 邮箱登录，切勿在登录页直接注册新账号。"
+                "当前 Infold 账号下未检测到国际服角色。Steam 国际服（海外区）玩家请使用该 Steam 账号已绑定的 Infold 邮箱登录，切勿在登录页直接注册新账号；Steam 国服（国区）账号无法通过国际服登录。"
             }
             PearpalServer::Cn => {
                 "当前账号下未检测到国服游戏角色，请确认登录的是正在游玩的国服账号。"
