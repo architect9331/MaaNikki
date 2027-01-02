@@ -398,40 +398,13 @@ def _reward_amount(rt, page, icon):
 def exit_to_menu(rt, focus, box):
     if rt.stopped or rt._focus_generation != focus:
         return False
-    target = box
-    for retry in range(3):
-        if rt.stopped or rt._focus_generation != focus:
-            return False
-        if not rt.ui.click_box(target, focus_generation=focus):
-            return False
-        if retry == 2:
-            if _wait_for_menu(rt, focus):
-                rt.log("已返回萌兽排排走选关页。")
-                return True
-            break
-        still_box = None
-        for attempt in range(8):
-            if rt.stopped or rt._focus_generation != focus:
-                return False
-            page = _Page(rt, rt.capture(), scan=attempt in (0, 4, 7))
-            if page.menu():
-                if rt.stopped or rt._focus_generation != focus:
-                    return False
-                rt.log("已返回萌兽排排走选关页。")
-                return True
-            still_box = page.exit_button()
-            if not rt.pause(.3):
-                return False
-        if still_box:
-            # Click was swallowed while the victory panel remained active; retry once.
-            target = still_box
-            continue
-        if _wait_for_menu(rt, focus):
-            rt.log("已返回萌兽排排走选关页。")
-            return True
-        break
-    rt.log("已点击「退出」，未确认返回萌兽排排走选关页。")
-    return False
+    if not rt.ui.click_box(box, focus_generation=focus):
+        return False
+    if not _wait_for_menu(rt, focus):
+        rt.log("已点击「退出」，未确认返回萌兽排排走选关页。")
+        return False
+    rt.log("已返回萌兽排排走选关页。")
+    return True
 
 
 def close_reward_and_exit(rt, focus):
