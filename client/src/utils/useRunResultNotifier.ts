@@ -10,6 +10,7 @@ import {
   classifyRunCompletion,
   finalizeRunWithWebhook,
   type FailedTaskSummary,
+  type RunTaskSummary,
 } from '@/utils/autostartQuit';
 
 const log = loggers.app;
@@ -17,6 +18,8 @@ const log = loggers.app;
 interface RunResult {
   succeeded: string[];
   failed: FailedTaskSummary[];
+  tasks: RunTaskSummary[];
+  taskStartedAt: Record<number, number>;
 }
 
 const failureDetailKeys = ['error', 'message', 'reason', 'detail'] as const;
@@ -44,7 +47,13 @@ export function useRunResultNotifier(): void {
     let unlisten: (() => void) | undefined;
 
     void maaService.onCallback((message, details) => {
-      if (message !== 'Tasker.Task.Succeeded' && message !== 'Tasker.Task.Failed') return;
+      if (
+        message !== 'Tasker.Task.Starting' &&
+        message !== 'Tasker.Task.Succeeded' &&
+        message !== 'Tasker.Task.Failed'
+      ) {
+        return;
+      }
       if (details.task_id === undefined || details.entry === 'MaaTaskerPostStop') return;
       const configState = useConfigStore.getState();
       const runtimeState = useRuntimeStore.getState();
@@ -54,11 +63,38 @@ export function useRunResultNotifier(): void {
         const task = configState.instances.find((item) => item.id === instanceId)?.selectedTasks.find((item) => item.id === selectedId);
         if (!task) continue;
         const label = runtimeState.taskIdToName[details.task_id] ?? task.customName ?? task.taskName;
-        const result = results.get(instanceId) ?? { succeeded: [], failed: [] };
-        if (message === 'Tasker.Task.Succeeded') {
-          result.succeeded.push(label);
+        const result = results.get(instanceId) ?? {
+          succeeded: [],
+          failed: [],
+          tasks: [],
+          taskStartedAt: {},
+        };
+        if (message === 'Tasker.Task.Starting') {
+          result.taskStartedAt[details.task_id] = Date.now();
         } else {
-          result.failed.push({ label, detail: extractFailureDetail(details) });
+          const startedAt = result.taskStartedAt[details.task_id];
+          const durationSecs =
+            startedAt !== undefined
+              ? Math.max(0, Math.round(((Date.now() - startedAt) / 1000) * 100) / 100)
+              : null;
+          delete result.taskStartedAt[details.task_id];
+          if (message === 'Tasker.Task.Succeeded') {
+            result.succeeded.push(label);
+            result.tasks.push({
+              label,
+              status: 'succeeded',
+              duration_secs: durationSecs,
+            });
+          } else {
+            const detail = extractFailureDetail(details);
+            result.failed.push({ label, detail });
+            result.tasks.push({
+              label,
+              status: 'failed',
+              duration_secs: durationSecs,
+              ...(detail ? { detail } : {}),
+            });
+          }
         }
         results.set(instanceId, result);
       }
@@ -118,6 +154,7 @@ export function useRunResultNotifier(): void {
                     message: decision.message,
                     instanceName: instance.name,
                     failedTasks: decision.failedTasks,
+                    tasks: result?.tasks ?? [],
                   },
                   (request) => invoke('finalize_autostart_run', { request }),
                 )

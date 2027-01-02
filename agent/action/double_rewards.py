@@ -404,6 +404,7 @@ def _run_double_jihua(
             energy_spent=spent,
             runs=actual_runs,
             items={item_name: gained} if gained > 0 else {},
+            meta={"energy_remaining": int(energy_after)} if energy_after is not None else None,
         )
         stop_further = bool(
             run_flags["jihua_material_capped"]
@@ -530,6 +531,7 @@ def _run_double_jihua(
                     energy_spent=spent,
                     runs=actual_runs,
                     items={meta["name"]: gained} if gained > 0 else {},
+                    meta={"energy_remaining": int(energy_after)} if energy_after is not None else None,
                 )
                 if gained > 0:
                     inventory[mid] = int(inventory.get(mid, 0)) + gained
@@ -605,6 +607,7 @@ def _run_double_bless(
                 detail=f"消耗 {spent_energy} 活跃能量 · {actual_runs} 次",
                 energy_spent=spent_energy,
                 runs=actual_runs,
+                meta={"energy_remaining": int(energy_after)} if energy_after is not None else None,
             )
             return True, energy_after, bool(game.blessing_overflow)
         if game.blessing_overflow:
@@ -766,6 +769,7 @@ def _run_double_monster(
             energy_spent=spent,
             runs=total_runs,
             items={meta["name"]: gained} if meta.get("name") and gained > 0 else {},
+            meta={"energy_remaining": int(energy_after)} if energy_after is not None else None,
         )
         return True, energy_after
 
@@ -875,6 +879,7 @@ def _run_double_monster(
                     energy_spent=spent,
                     runs=total_runs,
                     items={meta["name"]: gained} if gained > 0 else {},
+                    meta={"energy_remaining": int(energy_after)} if energy_after is not None else None,
                 )
                 if gained > 0:
                     inventory[mid] = int(inventory.get(mid, 0)) + gained

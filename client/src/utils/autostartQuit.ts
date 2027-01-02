@@ -20,6 +20,15 @@ export const RUN_EXIT_CODES: Record<RunOutcome, number> = {
   cancelled: 130,
 };
 
+export type RunTaskStatus = 'succeeded' | 'failed' | 'skipped' | 'cancelled';
+
+export interface RunTaskSummary {
+  label: string;
+  status: RunTaskStatus;
+  duration_secs?: number | null;
+  detail?: string | null;
+}
+
 export interface FailedTaskSummary {
   label: string;
   detail: string;
@@ -32,6 +41,7 @@ export interface FinalizeRunRequest {
   message: string;
   failed_tasks: FailedTaskSummary[];
   diagnostics_dir: string | null;
+  tasks?: RunTaskSummary[];
 }
 
 export interface RunCompletionInput {
@@ -140,6 +150,7 @@ export interface FinalizeParams {
   instanceName?: string | null;
   failedTasks?: FailedTaskSummary[];
   diagnosticsDir?: string | null;
+  tasks?: RunTaskSummary[];
 }
 
 /** 管理单次 `--quit-after-run` 自动执行会话的退出状态，避免重复退出或竞态。 */
@@ -226,6 +237,7 @@ export class AutostartQuitController {
       message: params.message,
       failed_tasks: params.failedTasks ?? [],
       diagnostics_dir: params.diagnosticsDir ?? null,
+      ...(params.tasks ? { tasks: params.tasks } : {}),
     };
     await invokeFinalize(request);
     return true;

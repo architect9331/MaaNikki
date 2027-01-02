@@ -128,6 +128,7 @@ def _recompute_day(day_doc: dict) -> dict:
     open_world_pickups = 0
     zhaoxi_score: int | None = None
     xinghai_score: int | None = None
+    energy_remaining: int | None = None
 
     for entry in entries:
         if not isinstance(entry, dict):
@@ -161,6 +162,9 @@ def _recompute_day(day_doc: dict) -> dict:
 
         meta = entry.get("meta")
         if isinstance(meta, dict):
+            rem = meta.get("energy_remaining")
+            if isinstance(rem, int) and not isinstance(rem, bool) and rem >= 0:
+                energy_remaining = rem
             score = meta.get("score")
             if isinstance(score, int) and not isinstance(score, bool):
                 if task == "zhaoxi":
@@ -170,6 +174,7 @@ def _recompute_day(day_doc: dict) -> dict:
 
     summary = {
         "energy_spent": energy_spent,
+        "energy_remaining": energy_remaining,
         "realm_runs": realm_runs,
         "combat_runs": combat_runs,
         "bling_gained": merged_items.get("噗灵", 0),

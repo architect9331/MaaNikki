@@ -246,6 +246,7 @@ fn run_graceful_stop_blocking(
             message: "收到外部 stop-and-quit 停止请求".to_string(),
             failed_tasks: Vec::new(),
             diagnostics_dir: None,
+            tasks: Vec::new(),
         },
     );
 }
