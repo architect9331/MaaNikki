@@ -440,6 +440,127 @@ async fn fetch_releases(
         .map_err(|e| format!("版本索引无效: {e}"))
 }
 
+/// 无 GUI 路径查询 MirrorChyan 元数据（不记录包含 CDK 的请求 URL）。
+pub async fn fetch_mirrorchyan_json(
+    url: &str,
+    proxy_url: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    update_mirrors::validate_download_url(url, false)?;
+    let client = build_http_client(
+        proxy_url,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(12),
+        None,
+    )?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| format!("MirrorChyan 连接失败: {}", err.without_url()))?;
+    if !response.status().is_success() {
+        return Err(format!("MirrorChyan HTTP 错误: {}", response.status()));
+    }
+    if response.content_length().unwrap_or(0) > 4 * 1024 * 1024 {
+        return Err("MirrorChyan 响应体积超出安全限制".into());
+    }
+    response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|err| format!("MirrorChyan 响应 JSON 无效: {err}"))
+}
+
+/// 无 GUI 路径流式下载并强制校验 SHA-256（仅允许写入应用 `cache/` 目录，拒绝缺少校验值）。
+pub async fn download_verified_update_file(
+    url: &str,
+    save_path: &Path,
+    expected_sha256: &str,
+    proxy_url: Option<&str>,
+) -> Result<PathBuf, String> {
+    use futures_util::StreamExt;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    update_mirrors::validate_download_url(url, false)?;
+    let expected = expected_sha256
+        .trim()
+        .strip_prefix("sha256:")
+        .or_else(|| expected_sha256.trim().strip_prefix("SHA256:"))
+        .unwrap_or(expected_sha256.trim())
+        .to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("拒绝下载：缺少有效的 64 位十六进制 SHA-256 校验值".into());
+    }
+    let save_str = save_path.to_string_lossy();
+    let scoped_path = resolve_scoped_cache_path(&save_str)?;
+    if let Some(parent) = scoped_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("无法创建缓存目录: {err}"))?;
+    }
+
+    let client = build_http_client(
+        proxy_url,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(1800),
+        Some(std::time::Duration::from_secs(20)),
+    )?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| format!("下载请求失败: {}", err.without_url()))?;
+    if !response.status().is_success() {
+        return Err(format!("下载 HTTP 错误: {}", response.status()));
+    }
+    if response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("text/html"))
+    {
+        return Err("下载线路返回了网页而非更新包".into());
+    }
+
+    let tmp_path = scoped_path.with_extension("downloading");
+    let _ = std::fs::remove_file(&tmp_path);
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+    let mut file =
+        std::fs::File::create(&tmp_path).map_err(|err| format!("创建临时下载文件失败: {err}"))?;
+    let mut hasher = Sha256::new();
+    let mut stream = response.bytes_stream();
+    let mut total: u64 = 0;
+    const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|err| format!("读取下载流失败: {}", err.without_url()))?;
+        total = total
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| "下载文件体积溢出".to_string())?;
+        if total > MAX_DOWNLOAD_BYTES {
+            return Err("更新包下载体积超出安全上限".into());
+        }
+        hasher.update(&bytes);
+        file.write_all(&bytes)
+            .map_err(|err| format!("写入下载文件失败: {err}"))?;
+    }
+    file.flush()
+        .map_err(|err| format!("刷新下载文件失败: {err}"))?;
+    file.sync_all()
+        .map_err(|err| format!("同步下载文件失败: {err}"))?;
+    drop(file);
+
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != expected {
+        return Err(format!(
+            "更新包 SHA-256 校验失败（期望 {expected}，实际 {actual}）"
+        ));
+    }
+    if scoped_path.exists() {
+        let _ = std::fs::remove_file(&scoped_path);
+    }
+    std::fs::rename(&tmp_path, &scoped_path)
+        .map_err(|err| format!("重命名更新包失败: {err}"))?;
+    guard.disarm();
+    Ok(scoped_path)
+}
+
 /// 根据版本号获取 GitHub Release，供 Mirror酱查询版本后的下载流程复用。
 #[tauri::command]
 pub async fn get_github_release_by_version(

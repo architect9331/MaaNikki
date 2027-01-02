@@ -1123,6 +1123,8 @@ pub fn finalize_autostart_run(
     finalize_with_report(&app, request)
 }
 
+mod update;
+pub use update::*;
 
 #[cfg(test)]
 mod tests {

@@ -273,6 +273,15 @@ fn apply(extract: &Path, target: &Path, new_version: &str) -> Result<(), String>
     Ok(())
 }
 
+/// 供无头 CLI 调用的同步补丁应用入口（复用完整校验、备份与回滚逻辑）。
+pub fn apply_patch_sync(extract_dir: &Path, target_dir: &Path, new_version: &str) -> Result<(), String> {
+    let extract = super::update::validate_app_scoped_path(extract_dir)?;
+    let target = super::update::validate_app_scoped_path(target_dir)?;
+    let extract = std::fs::canonicalize(&extract).map_err(|e| e.to_string())?;
+    let target = std::fs::canonicalize(&target).map_err(|e| e.to_string())?;
+    apply(&extract, &target, new_version)
+}
+
 #[tauri::command]
 pub async fn apply_project_patch(
     extract_dir: String,
